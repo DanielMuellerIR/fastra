@@ -6392,8 +6392,10 @@ extension MarkdownVisualTests {
               const p = document.querySelector('#fastra-visual p'), r = document.createRange();
               r.selectNodeContents(p); getSelection().removeAllRanges(); getSelection().addRange(r);
               fastraVisual.command('highlight');
+              getSelection().collapseToEnd();
               const orig = fastraVisual.inspectAppearance;
-              fastraVisual.inspectAppearance = (s, rev, html) => ({outcome:'format', diff:{test:true}, revision:rev, anomalies:[]});
+              fastraVisual.inspectAppearance = (session, revision, html) =>
+                orig(session, revision, html.replace(/<\\/?mark>/g, ''));
               window.__origInspect = orig;
               document.execCommand('insertText', false, '!');
               fastraVisual.flush();
