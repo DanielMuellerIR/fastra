@@ -15650,22 +15650,21 @@ $$`;
       const afterAttrs = isOrdered ? { ...listNode.attrs, mdContext: "", mdBlockId: null, order: baseOrder + lastIdx + 1 } : { ...listNode.attrs, mdContext: "", mdBlockId: null };
       replacements.push(listNode.type.create(afterAttrs, afterItems));
     }
-    const tr = state.tr.replaceWith(listPos, listPos + listNode.nodeSize, replacements);
+    const tr = closeHistory(state.tr).replaceWith(listPos, listPos + listNode.nodeSize, replacements);
     let liftedStart = listPos;
     if (beforeItems.length) liftedStart += replacements[0].nodeSize;
     const liftedSize = liftedBlocks.reduce((sum, b) => sum + b.nodeSize, 0);
     const liftedEnd = liftedStart + liftedSize;
-    if (empty2) {
-      const targetPos = Math.min(liftedEnd, liftedStart + itemRelFrom);
-      tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos)));
+    const $start = tr.doc.resolve(Math.min(liftedEnd, liftedStart + itemRelFrom));
+    const selectedNode = $start.nodeAfter;
+    if (state.selection instanceof NodeSelection && selectedNode?.type === state.selection.node.type && NodeSelection.isSelectable(selectedNode)) {
+      tr.setSelection(new NodeSelection($start));
+    } else if (empty2) {
+      tr.setSelection(TextSelection.near($start));
     } else {
-      const selStart = Math.min(liftedEnd, liftedStart + itemRelFrom);
-      const selEnd = Math.max(selStart, liftedEnd - itemRelEndFromEnd);
+      const $end = tr.doc.resolve(Math.max($start.pos, liftedEnd - itemRelEndFromEnd));
       const backwards = state.selection.anchor > state.selection.head;
-      tr.setSelection(TextSelection.between(
-        tr.doc.resolve(backwards ? selEnd : selStart),
-        tr.doc.resolve(backwards ? selStart : selEnd)
-      ));
+      tr.setSelection(TextSelection.between(backwards ? $end : $start, backwards ? $start : $end));
     }
     return tr;
   }
@@ -16876,7 +16875,10 @@ $$`;
         listStarts.push(startAttr && /^[+-]?\d+$/.test(startAttr) ? Number(startAttr) : 1);
       }
       if (tag === "A" && node.hasAttribute("href")) {
-        href = node.getAttribute("href").replace(/[\x00-\x20"<>\[\\\]^`{|}\x7F-\uD7FF\uE000-\u{10FFFF}]/gu, encodeURIComponent);
+        const target = node.getAttribute("href");
+        const ipv6 = /^(https?:\/\/(?:[^/?#@]*@)?)(\[[0-9a-f:.]+\])(?=[:/?#]|$)/i.exec(target);
+        const escape = (value) => value.replace(/[\x00-\x20"<>\[\\\]^\x60{|}\x7F-\uD7FF\uE000-\u{10FFFF}]/gu, encodeURIComponent);
+        href = ipv6 ? escape(ipv6[1]) + ipv6[2] + escape(target.slice(ipv6[0].length)) : escape(target);
       }
       if (node.classList?.contains("fastra-pm-li-content") || tag === "DIV" && node.classList?.contains("ProseMirror")) {
         for (const child of node.childNodes) visit(child, style, tableCell, href);
@@ -19546,17 +19548,19 @@ $$`;
         if (isNative) {
           snapshot.session = session;
           snapshot.actionID = actionID;
+          snapshot.mutationVersion = docMutationVersion;
           if (trackUnresolvedImages) snapshot.unresolvedImageSources = [...unresolvedImageSources];
         }
         return snapshot;
       },
-      compareSaveAppearance(expectedSession, actionID, expectedRevision, html) {
+      compareSaveAppearance(expectedSession, actionID, expectedRevision, html, expectedMutationVersion) {
         if (expectedSession !== session || !nativeActionIDs.has(actionID) || revision !== expectedRevision) return null;
-        return diagnostics.compareSave(html);
+        if (docMutationVersion !== expectedMutationVersion) return null;
+        return { outcome: diagnostics.compareSave(html), mutationVersion: docMutationVersion };
       },
       inspectAppearance(expectedSession, expectedRevision, html) {
         if (expectedSession !== session || revision !== expectedRevision || composing || pendingEmitTimer !== null || docMutationVersion !== publishedMutationVersion) return null;
-        return diagnostics.inspect(html);
+        return { ...diagnostics.inspect(html), mutationVersion: docMutationVersion };
       },
       diagnosticReport(includeContent = false) {
         return diagnostics.report(includeContent);

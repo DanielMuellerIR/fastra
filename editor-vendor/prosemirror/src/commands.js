@@ -272,22 +272,24 @@ function liftSelectedListItemsWithOrder(state, schema) {
     replacements.push(listNode.type.create(afterAttrs, afterItems));
   }
 
-  const tr = state.tr.replaceWith(listPos, listPos + listNode.nodeSize, replacements);
+  // Der Ersatz umfasst auch unberührte Einträge. Durch den überlappenden
+  // Bereich würde ProseMirror vorherige Eingaben derselben Undo-Gruppe zuordnen.
+  const tr = closeHistory(state.tr).replaceWith(listPos, listPos + listNode.nodeSize, replacements);
   let liftedStart = listPos;
   if (beforeItems.length) liftedStart += replacements[0].nodeSize;
   const liftedSize = liftedBlocks.reduce((sum, b) => sum + b.nodeSize, 0);
   const liftedEnd = liftedStart + liftedSize;
-  if (empty) {
-    const targetPos = Math.min(liftedEnd, liftedStart + itemRelFrom);
-    tr.setSelection(TextSelection.near(tr.doc.resolve(targetPos)));
+  const $start = tr.doc.resolve(Math.min(liftedEnd, liftedStart + itemRelFrom));
+  const selectedNode = $start.nodeAfter;
+  if (state.selection instanceof NodeSelection && selectedNode?.type === state.selection.node.type &&
+      NodeSelection.isSelectable(selectedNode)) {
+    tr.setSelection(new NodeSelection($start));
+  } else if (empty) {
+    tr.setSelection(TextSelection.near($start));
   } else {
-    const selStart = Math.min(liftedEnd, liftedStart + itemRelFrom);
-    const selEnd = Math.max(selStart, liftedEnd - itemRelEndFromEnd);
+    const $end = tr.doc.resolve(Math.max($start.pos, liftedEnd - itemRelEndFromEnd));
     const backwards = state.selection.anchor > state.selection.head;
-    tr.setSelection(TextSelection.between(
-      tr.doc.resolve(backwards ? selEnd : selStart),
-      tr.doc.resolve(backwards ? selStart : selEnd)
-    ));
+    tr.setSelection(TextSelection.between(backwards ? $end : $start, backwards ? $start : $end));
   }
   return tr;
 }

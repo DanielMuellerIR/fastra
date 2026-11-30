@@ -1797,6 +1797,7 @@ final class Workspace: ObservableObject {
     struct VisualSaveRevision: Equatable {
         let session: String
         let inputRevision: Int
+        let mutationVersion: Int
         let documentID: UUID
         let contentRevision: UInt64
         let outcome: MarkdownVisualCoordinator.SaveCheck
@@ -1852,13 +1853,15 @@ final class Workspace: ObservableObject {
         contentRevision: UInt64,
         candidate: String,
         outcome: MarkdownVisualCoordinator.SaveCheck,
-        session: String? = nil, inputRevision: Int = 0,
+        session: String? = nil, inputRevision: Int = 0, mutationVersion: Int? = nil,
         redactedDiagnostic: String? = nil,
         fullDiagnostic: String? = nil
     ) {
         visualSaveChecks[tabID] = VisualSaveCheckRecord(
-            visualRevision: session.map { VisualSaveRevision(session: $0, inputRevision: inputRevision,
-                documentID: documentID, contentRevision: contentRevision, outcome: outcome) },
+            visualRevision: session.flatMap { session in
+                mutationVersion.map { VisualSaveRevision(session: session, inputRevision: inputRevision,
+                    mutationVersion: $0, documentID: documentID, contentRevision: contentRevision, outcome: outcome) }
+            },
             documentID: documentID,
             contentRevision: contentRevision,
             candidate: candidate,

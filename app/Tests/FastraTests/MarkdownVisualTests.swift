@@ -395,6 +395,63 @@ struct MarkdownVisualTests {
         #expect(writes == 1)
     }
 
+    @Test("Schließen fragt nach neuer visueller Änderung bei gleichen Markdown-Bytes")
+    @MainActor
+    func closeRequiresConfirmationAfterAnotherVisualOnlyEdit() async throws {
+        let file = testTemporaryDirectory().appendingPathComponent("visual-close-\(UUID().uuidString).md")
+        let source = "A\u{2003}B\u{2003}C\n"
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let (workspace, coordinator, web, window) = try await editor(source, documentURL: file)
+        defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close(); withExtendedLifetime(coordinator) {} }
+        workspace.tabs[0].diskSnapshot = try FileSnapshot.readSnapshotOnly(from: file)
+        var warnings: [MarkdownVisualCoordinator.SaveCheck] = []
+        workspace.markdownSaveWarningHandler = { check, canSave in
+            warnings.append(check)
+            return canSave
+        }
+        func highlightSpace(after letter: String) async throws {
+            _ = try await web.callAsyncJavaScript("""
+                const p = document.querySelector('#fastra-visual p');
+                const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+                while (walker.nextNode()) {
+                    const text = walker.currentNode;
+                    const index = text.data.indexOf(letter + '\\u2003');
+                    if (index === -1) continue;
+                    const range = document.createRange();
+                    range.setStart(text, index + 1);
+                    range.setEnd(text, index + 2);
+                    getSelection().removeAllRanges();
+                    getSelection().addRange(range);
+                    return fastraVisual.command('highlight');
+                }
+                throw new Error('Missing EM SPACE');
+                """, arguments: ["letter": letter], in: nil, in: .page)
+        }
+        try await highlightSpace(after: "A")
+        workspace.saveActiveTab()
+        try #require(await waitUntil { workspace.activeTab?.acknowledgedVisualSave != nil })
+        #expect(warnings == [.format])
+        try #require(try Data(contentsOf: file) == Data(source.utf8))
+        let savedRevision = try #require(workspace.activeTab?.acknowledgedVisualSave)
+        try await highlightSpace(after: "B")
+        try #require(try await web.evaluateJavaScript("document.querySelectorAll('#fastra-visual mark').length") as? Int == 2)
+
+        var confirmations = 0
+        workspace.confirmCloseHandler = { _ in
+            confirmations += 1
+            return .cancel
+        }
+        let tabID = try #require(workspace.activeTabID)
+        workspace.closeTab(id: tabID)
+        try #require(await waitUntil(timeout: visualCloseTimeout) { confirmations > 0 || workspace.activeTabID != tabID })
+        #expect(confirmations == 1)
+        #expect(workspace.activeTabID == tabID)
+        #expect(workspace.activeTab?.acknowledgedVisualSave == savedRevision)
+        #expect(workspace.activeTab?.contentRevision == savedRevision.contentRevision)
+        #expect(try Data(contentsOf: file) == Data(source.utf8))
+    }
+
     @Test("Alle Markdown-Werkzeuge erhalten ihre sichtbare Wirkung nach Speichern und Wiederöffnen",
           arguments: MarkdownFormatCommand.allCases, [false, true])
     @MainActor
@@ -419,8 +476,9 @@ struct MarkdownVisualTests {
             source = "ErgebnisDanach\n"
             expectation = "document.querySelector('p')?.querySelectorAll('br').length === 1"
         case .link:
-            value = "https://example.invalid/ziel"
-            expectation = "document.querySelector('a')?.getAttribute('href') === 'https://example.invalid/ziel'"
+            let target = dark ? "http://[2001:db8::1]:8080/" : "https://example.invalid/ziel"
+            value = target
+            expectation = "document.querySelector('a')?.getAttribute('href') === '\(target)' && !!new URL(document.querySelector('a').href).hostname"
         case .insertTable:
             source = "Ergebnis\n"
             value = ["rows": 2, "columns": 2]

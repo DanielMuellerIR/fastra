@@ -597,7 +597,7 @@ enum MarkdownRichText {
         // der Renderer unten läuft mit `CMARK_OPT_UNSAFE`, würde es also
         // unverändert an WebKit weiterreichen. Deshalb hier derselbe sichere
         // Ausweg wie bei einem Parser-Fehler: escapeter Klartext.
-        guard MarkdownHTMLSanitizing.apply(to: document) else {
+        guard MarkdownHTMLSanitizing.apply(to: document, linkRenderer: markExtension) else {
             return MarkdownRenderedFragment(html: escapedPlainText(markdown), imageURLs: [:])
         }
 

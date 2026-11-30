@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { EditorState, TextSelection, Selection } from 'prosemirror-state';
+import { EditorState, NodeSelection, TextSelection, Selection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import { history, undo as pmUndo, redo as pmRedo } from 'prosemirror-history';
 
@@ -202,6 +202,58 @@ test('Finding #2: diagnosticReport redacts snippets/summaries when includeConten
 
   const full = diag.report(true);
   assert.ok(JSON.stringify(full).includes('Geheimer Text'));
+});
+
+test('Shift-Tab preserves numbering and keeps typing in another item in its own undo group', t => {
+  const { document, window, root } = createDOMEnv(t);
+  const doc = schema.nodes.doc.create(null, parseHTMLToNodes(
+    '<ol start="4"><li>One</li><li>Two</li><li>Three</li><li>Four</li></ol>',
+    { schema, ownerDocument: document }
+  ));
+  const view = makeView(root, doc);
+  t.after(() => view.destroy());
+
+  view.dispatch(view.state.tr.insertText('!', 6).setTime(Date.now()));
+  const list = view.state.doc.firstChild;
+  const third = 3 + list.child(0).nodeSize + list.child(1).nodeSize;
+  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, third)));
+  view.dom.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+
+  assert.equal(view.state.doc.child(1).textContent, 'Three');
+  assert.equal(view.state.doc.child(2).attrs.order, 7);
+  assert.equal(pmUndo(view.state, tr => view.dispatch(tr)), true);
+  assert.equal(view.state.doc.firstChild.childCount, 4);
+  assert.equal(view.state.doc.firstChild.firstChild.textContent, 'One!');
+  assert.equal(pmUndo(view.state, tr => view.dispatch(tr)), true);
+  assert.ok(view.state.doc.eq(doc));
+});
+
+test('Shift-Tab preserves the selected image when lifting a middle list item', t => {
+  const { document, window, root } = createDOMEnv(t);
+  const doc = schema.nodes.doc.create(null, parseHTMLToNodes(
+    '<ul><li>Before</li><li>Left <img src="image.png" alt="Image"> right</li><li>After</li></ul>',
+    { schema, ownerDocument: document }
+  ));
+  const view = makeView(root, doc);
+  t.after(() => view.destroy());
+  doc.descendants((node, pos) => {
+    if (node.type === schema.nodes.image) view.dispatch(view.state.tr.setSelection(NodeSelection.create(doc, pos)));
+  });
+  view.dom.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+
+  assert.equal(view.state.doc.child(1).type, schema.nodes.paragraph);
+  assert.ok(view.state.selection instanceof NodeSelection);
+  assert.equal(view.state.selection.node, view.state.doc.child(1).child(1));
+});
+
+test('save diagnostics preserve IPv6 host delimiters and normalize brackets in the path', t => {
+  const { document, root } = createDOMEnv(t, '<p><a href="http://[::1]:8080/a[0]">link</a></p>');
+  const saved = document.createElement('div');
+  saved.innerHTML = '<p><a href="http://[::1]:8080/a%5B0%5D">link</a></p>';
+  const live = saveAppearance(root);
+  assert.equal(diffAppearance(live, saveAppearance(saved)).outcome, 'ok');
+  saved.querySelector('a').setAttribute('href', 'http://%5B::1%5D:8080/a%5B0%5D');
+  assert.equal(diffAppearance(live, saveAppearance(saved)).diff.kind, 'links');
 });
 
 test('diagnostics track block-type mismatches (paragraph vs heading2 / list) as format diff', t => {

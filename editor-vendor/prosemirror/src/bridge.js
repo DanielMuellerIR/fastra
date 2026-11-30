@@ -1955,13 +1955,15 @@ export function installFastraVisualBridge() {
       if (isNative) {
         snapshot.session = session;
         snapshot.actionID = actionID;
+        snapshot.mutationVersion = docMutationVersion;
         if (trackUnresolvedImages) snapshot.unresolvedImageSources = [...unresolvedImageSources];
       }
       return snapshot;
     },
-    compareSaveAppearance(expectedSession, actionID, expectedRevision, html) {
+    compareSaveAppearance(expectedSession, actionID, expectedRevision, html, expectedMutationVersion) {
       if (expectedSession !== session || !nativeActionIDs.has(actionID) || revision !== expectedRevision) return null;
-      return diagnostics.compareSave(html);
+      if (docMutationVersion !== expectedMutationVersion) return null;
+      return { outcome: diagnostics.compareSave(html), mutationVersion: docMutationVersion };
     },
     inspectAppearance(expectedSession, expectedRevision, html) {
       if (
@@ -1971,7 +1973,7 @@ export function installFastraVisualBridge() {
         pendingEmitTimer !== null ||
         docMutationVersion !== publishedMutationVersion
       ) return null;
-      return diagnostics.inspect(html);
+      return { ...diagnostics.inspect(html), mutationVersion: docMutationVersion };
     },
     diagnosticReport(includeContent = false) {
       return diagnostics.report(includeContent);

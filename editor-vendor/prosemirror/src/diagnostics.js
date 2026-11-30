@@ -212,8 +212,13 @@ export function saveAppearance(container, inputType = '') {
     }
     if (tag === 'A' && node.hasAttribute('href')) {
       // cmark kodiert unsichere URL-Zeichen byteweise als UTF-8.
-      // Bereits kodierte Trennzeichen wie %26 bleiben unverändert.
-      href = node.getAttribute('href').replace(/[\x00-\x20"<>\[\\\]^`{|}\x7F-\uD7FF\uE000-\u{10FFFF}]/gu, encodeURIComponent);
+      // Im IPv6-Host sind die Klammern Teil der URL-Syntax.
+      const target = node.getAttribute('href');
+      const ipv6 = /^(https?:\/\/(?:[^/?#@]*@)?)(\[[0-9a-f:.]+\])(?=[:/?#]|$)/i.exec(target);
+      const escape = value => value.replace(/[\x00-\x20"<>\[\\\]^\x60{|}\x7F-\uD7FF\uE000-\u{10FFFF}]/gu, encodeURIComponent);
+      href = ipv6
+        ? escape(ipv6[1]) + ipv6[2] + escape(target.slice(ipv6[0].length))
+        : escape(target);
     }
     if (node.classList?.contains('fastra-pm-li-content') || (tag === 'DIV' && node.classList?.contains('ProseMirror'))) {
       for (const child of node.childNodes) visit(child, style, tableCell, href);

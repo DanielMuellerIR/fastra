@@ -1,7 +1,77 @@
 #include "FastraMarkdownMark.h"
 
+#include <arpa/inet.h>
 #include <stdint.h>
 #include <string.h>
+#include <strings.h>
+#include <houdini.h>
+#include <render.h>
+
+static const char *ipv6_host(const char *url, const char **end) {
+    const char *authority;
+    if (strncasecmp(url, "http://", 7) == 0) {
+        authority = url + 7;
+    } else if (strncasecmp(url, "https://", 8) == 0) {
+        authority = url + 8;
+    } else {
+        return NULL;
+    }
+
+    size_t length = strcspn(authority, "/?#");
+    const char *start = authority;
+    const char *limit = authority + length;
+    for (const char *p = authority; p < limit; ++p) {
+        if (*p == '@') start = p + 1;
+    }
+    if (start == limit || *start != '[') return NULL;
+    const char *close = memchr(start, ']', limit - start);
+    if (close == NULL || (close + 1 < limit && close[1] != ':')) return NULL;
+
+    char address[INET6_ADDRSTRLEN];
+    size_t size = close - start - 1;
+    if (size >= sizeof(address)) return NULL;
+    memcpy(address, start + 1, size);
+    address[size] = '\0';
+    struct in6_addr parsed;
+    if (inet_pton(AF_INET6, address, &parsed) != 1) return NULL;
+    *end = close + 1;
+    return start;
+}
+
+/// cmarks Escape-Regeln gelten für die ganze URL außer dem IPv6-Hostliteral.
+static void render_ipv6_link(cmark_syntax_extension *extension,
+                             cmark_html_renderer *renderer, cmark_node *node,
+                             cmark_event_type event, int options) {
+    (void)extension;
+    (void)options;
+    cmark_strbuf *html = renderer->html;
+    if (event == CMARK_EVENT_EXIT) {
+        cmark_strbuf_puts(html, "</a>");
+        return;
+    }
+    const char *url = cmark_node_get_url(node);
+    const char *end;
+    const char *host = url == NULL ? NULL : ipv6_host(url, &end);
+    cmark_strbuf_puts(html, "<a href=\"");
+    if (host != NULL) {
+        houdini_escape_href(html, (const uint8_t *)url, host - url);
+        cmark_strbuf_put(html, (const uint8_t *)host, end - host);
+        houdini_escape_href(html, (const uint8_t *)end, strlen(end));
+    }
+    const char *title = cmark_node_get_title(node);
+    if (title != NULL && *title) {
+        cmark_strbuf_puts(html, "\" title=\"");
+        houdini_escape_html(html, (const uint8_t *)title, strlen(title));
+    }
+    cmark_strbuf_puts(html, "\">");
+}
+
+int fastra_preserve_ipv6_link(cmark_node *node, cmark_syntax_extension *extension) {
+    const char *url = cmark_node_get_url(node);
+    const char *end;
+    return url == NULL || ipv6_host(url, &end) == NULL ||
+           cmark_node_set_syntax_extension(node, extension);
+}
 
 /// Liest einen vollständigen Lauf von Gleichheitszeichen. Nur exakt zwei
 /// Zeichen werden zum Delimiter; längere Läufe bleiben normaler Text.
@@ -109,6 +179,7 @@ cmark_syntax_extension *fastra_mark_extension_new(void) {
     }
 
     cmark_syntax_extension_set_match_inline_func(extension, match_mark);
+    cmark_syntax_extension_set_html_render_func(extension, render_ipv6_link);
     cmark_syntax_extension_set_inline_from_delim_func(extension, insert_mark);
     cmark_syntax_extension_set_special_inline_chars(extension, special_characters);
     cmark_syntax_extension_set_emphasis(extension, 1);

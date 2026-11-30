@@ -463,7 +463,8 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
                     else { return }
                     guard case .success(let value) = result, let body = value as? [String: Any],
                           let rawOutcome = body["outcome"] as? String,
-                          let outcome = SaveCheck(rawValue: rawOutcome) else { return }
+                          let outcome = SaveCheck(rawValue: rawOutcome),
+                          let mutationVersion = body["mutationVersion"] as? Int else { return }
                     self.lastLiveCheckedState = (request, expectedRevision)
                     var eventDetails: [String: Any] = ["outcome": outcome.rawValue]
                     if let diff = body["diff"] as? [String: Any] {
@@ -499,6 +500,7 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
                                 candidate: candidate,
                                 outcome: outcome,
                                 session: state.session, inputRevision: state.revision,
+                                mutationVersion: mutationVersion,
                                 redactedDiagnostic: redacted,
                                 fullDiagnostic: full
                             )
@@ -1297,14 +1299,15 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
                 hold.prepared = accepted && current
                 guard hold.prepared, checkingSave else { respond(hold.prepared); return }
                 guard let tab = workspace.tabs.first(where: { $0.id == tabID }),
-                      tab.content.utf8.elementsEqual(content.utf8) else { respond(false); return }
+                      tab.content.utf8.elementsEqual(content.utf8),
+                      let mutationVersion = snapshot["mutationVersion"] as? Int else { respond(false); return }
                 checkSaveAppearance(tab: tab, candidate: tab.textForSaving(relocatedMarkdown ?? content),
-                                    inputRevision: revision, hold: hold, completion: respond)
+                                    inputRevision: revision, mutationVersion: mutationVersion, hold: hold, completion: respond)
             })
         }
     }
 
-    private func checkSaveAppearance(tab: EditorTab, candidate: String, inputRevision: Int,
+    private func checkSaveAppearance(tab: EditorTab, candidate: String, inputRevision: Int, mutationVersion: Int,
                                      hold: ActionHold, completion: @escaping (Bool) -> Void) {
         guard let state = captureCurrentState(),
               state.revision == inputRevision,
@@ -1318,13 +1321,24 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
             let html = MarkdownVisualDocument.render(candidate, documentURL: url).fragment.html
             DispatchQueue.main.async { [self] in
                 guard hold.isCurrent(for: self), isCurrentState(state), let web else { completion(false); return }
-                web.callAsyncJavaScript("return window.fastraVisual.compareSaveAppearance(session, actionID, revision, html);",
-                    arguments: ["session": hold.session, "actionID": hold.id, "revision": inputRevision, "html": html],
+                web.callAsyncJavaScript("return window.fastraVisual.compareSaveAppearance(session, actionID, revision, html, mutationVersion);",
+                    arguments: ["session": hold.session, "actionID": hold.id, "revision": inputRevision,
+                                "html": html, "mutationVersion": mutationVersion],
                     in: nil, in: .page) { [self] result in
                         guard hold.isCurrent(for: self), isCurrentState(state),
                               workspace?.tabs.contains(where: { $0.id == tab.id && $0.documentID == documentID && $0.contentRevision == contentRevision }) == true
                         else { completion(false); return }
-                        let outcome = ((try? result.get()) as? String).flatMap(SaveCheck.init(rawValue:)) ?? .unavailable
+                        let body: [String: Any]?
+                        switch result {
+                        case .success(let value):
+                            guard let check = value as? [String: Any],
+                                  check["mutationVersion"] as? Int == mutationVersion else { completion(false); return }
+                            body = check
+                        case .failure:
+                            body = nil
+                        }
+                        let outcome = (body?["outcome"] as? String).flatMap(SaveCheck.init(rawValue:)) ?? .unavailable
+                        let checkedMutationVersion = body == nil ? nil : mutationVersion
                         saveChecks[hold.id] = VerifiedAppearance(generation: hold.generation, documentID: documentID, revision: contentRevision,
                                                                  candidate: candidate, outcome: outcome)
                         recordSwiftEvent("saveCheck", details: ["outcome": outcome.rawValue])
@@ -1336,6 +1350,7 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
                                 candidate: candidate,
                                 outcome: .ok,
                                 session: state.session, inputRevision: state.revision,
+                                mutationVersion: checkedMutationVersion,
                                 redactedDiagnostic: nil
                             )
                             workspace?.endVisualSaveCheck(tabID: tab.id, holdID: hold.id)
@@ -1358,6 +1373,7 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
                                     candidate: candidate,
                                     outcome: outcome,
                                     session: state.session, inputRevision: state.revision,
+                                    mutationVersion: checkedMutationVersion,
                                     redactedDiagnostic: redacted,
                                     fullDiagnostic: full
                                 )

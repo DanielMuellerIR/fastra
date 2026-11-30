@@ -164,6 +164,13 @@ struct MarkdownHTMLWhitelistRejectedTests {
         }
     }
 
+    @Test("Vorschau erhält IPv6-Hostklammern und kodiert Klammern im Pfad")
+    func preservesIPv6HostDelimiters() {
+        let html = render(#"[**Link**](<https://[2001:db8::1]:8080/a[0]?x=1&y=2> "A & B") [Kodiert](https://%5B::1%5D/)"#)
+        #expect(html.contains(#"<a href="https://[2001:db8::1]:8080/a%5B0%5D?x=1&amp;y=2" title="A &amp; B"><strong>Link</strong></a>"#))
+        #expect(html.contains(#"<a href="https://%5B::1%5D/">Kodiert</a>"#))
+    }
+
     @Test("Ungequotete Attributwerte gelten als nicht verstanden")
     func unquotedAttributesAreRejected() {
         // HTML erlaubt sie, diese Grammatik nicht. Ungequotete Werte sind eine

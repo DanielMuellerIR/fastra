@@ -31,6 +31,7 @@
 
 import Foundation
 import cmark_gfm
+import FastraMarkdownMark
 
 enum MarkdownHTMLWhitelist {
 
@@ -394,7 +395,8 @@ enum MarkdownHTMLSanitizing {
     /// `cmark_node_set_literal` und
     /// `cmark_node_set_url` melden Erfolg mit `1`.
     @discardableResult
-    static func apply(to document: UnsafeMutablePointer<cmark_node>) -> Bool {
+    static func apply(to document: UnsafeMutablePointer<cmark_node>,
+                      linkRenderer: UnsafeMutablePointer<cmark_syntax_extension>) -> Bool {
         var sanitizer = MarkdownHTMLWhitelist.Sanitizer()
         var lastHTMLNode: UnsafeMutablePointer<cmark_node>?
 
@@ -422,6 +424,8 @@ enum MarkdownHTMLSanitizing {
                     // Dasselbe für ein unsicheres Linkziel: Bleibt es stehen,
                     // landet `javascript:` unverändert im Renderer.
                     guard cmark_node_set_url(node, "") == 1 else { return false }
+                } else if cmark_node_get_type(node) == CMARK_NODE_LINK {
+                    guard fastra_preserve_ipv6_link(node, linkRenderer) == 1 else { return false }
                 }
             default:
                 break

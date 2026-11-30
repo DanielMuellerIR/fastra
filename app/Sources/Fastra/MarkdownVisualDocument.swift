@@ -78,7 +78,7 @@ struct MarkdownVisualDocument {
                 cmark_node_free(node)
             }
         }
-        guard MarkdownHTMLSanitizing.apply(to: document) else {
+        guard MarkdownHTMLSanitizing.apply(to: document, linkRenderer: mark) else {
             return fallback(markdown, documentURL: documentURL)
         }
         // Erlaubtes Inline-HTML kann ebenfalls h1–h6 erzeugen. Solche Tags

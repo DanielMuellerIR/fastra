@@ -7,6 +7,14 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.6] — 2026-11-30
+
+### Behoben
+
+- Nach „Trotzdem speichern“ fragt macOS beim Schließen erneut nach, wenn sich die visuelle Formatierung seit der Bestätigung geändert hat.
+- Der Markdown-Editor und die macOS-Vorschau erhalten gültige IPv6-Linkziele.
+- Beim Ausrücken von Listenpunkten bleiben ausgewählte Inline-Bilder ausgewählt. Das Ausrücken lässt sich unabhängig von vorherigen Eingaben in anderen Listenpunkten rückgängig machen.
+
 ## [v1.243.5] — 2026-11-28
 
 ### Behoben
