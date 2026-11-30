@@ -7,6 +7,12 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.7] — 2026-11-30
+
+### Behoben
+
+- Im macOS-Editor bleiben Text und Zeilennummern sichtbar, wenn nach Ausschneiden und Einfügen mehrere Leerzeilen am Dokumentanfang gelöscht werden.
+
 ## [v1.243.6] — 2026-11-30
 
 ### Behoben

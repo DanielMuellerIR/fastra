@@ -1,6 +1,6 @@
 [package]
 name = "fastra-linux"
-version = "1.243.6"
+version = "1.243.7"
 edition.workspace = true
 license.workspace = true
 

@@ -1123,6 +1123,25 @@ erneuten, idempotenten Aufbau nach diesem Anschluss.
 Andernfalls ist die Auswahl korrekt gespeichert, erscheint aber erst nach einem
 Fensterwechsel. Patch 4z29 und `BracketSelectionTests` prüfen diesen Unterschied.
 
+## Leerer Editor nach dem Löschen führender Leerzeilen (2026-11-30)
+
+Nach Ausschneiden, Einfügen und Backspace lieferte der Textspeicher weiterhin
+alle 34 Zeilen. Die Suche nach der obersten sichtbaren Zeile bei y = 0 lieferte
+jedoch keinen Treffer. Beim Entfernen von Baumknoten blieb in der aufsummierten
+Höhe eines inzwischen leeren linken Teilbaums ein positiver Rundungsrest.
+Der Zeichenlauf übersprang dadurch Text und Zeilennummern im ganzen Fenster.
+Auch mitten im Dokument konnte eine Suche genau am berechneten Zeilenanfang
+die vorhergehende Zeile treffen.
+
+Patch 4z37 berechnet Zeilenanfänge für Y-Koordinaten, Zeilennummern und
+UTF-16-Offsets vom selben Teilbaumursprung aus. Die Höhensuche liefert die
+letzte Zeile, deren Anfang am oder vor dem gesuchten Punkt liegt. Editor,
+Umbruchfragmente und Minimap verwenden dafür denselben Baum.
+`cutPasteDeleteBlankLinesKeepsEditorVisible` prüft nach der Eingabefolge den
+Text, sichtbare Fragment-Views und die im Fenster gezeichneten Zeilennummern.
+`fractionalLineBoundariesAfterDeletion` prüft auch den unmittelbar vor und
+nach jeder Grenze darstellbaren Punkt.
+
 ## Diff-Umbruch: Textbreite gehört zur SwiftUI-Messung
 
 SwiftUI kann eine native Diff-Zeile mit mehreren Breiten messen, bevor ihr

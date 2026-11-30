@@ -1,6 +1,6 @@
 import AppKit
 import CodeEditLanguages
-import CodeEditSourceEditor
+@testable import CodeEditSourceEditor
 @testable import CodeEditTextView
 import Testing
 @testable import Fastra
@@ -520,6 +520,81 @@ struct SoftWrapLayoutTests {
         #expect(visibleRect.contains(activeRect))
     }
 
+    @Test("Ausschneiden, Einfügen und Löschen führender Leerzeilen erhält Text und Zeilennummern")
+    @MainActor
+    func cutPasteDeleteBlankLinesKeepsEditorVisible() throws {
+        let lines = Array(repeating: "", count: 10) + (10..<36).map { "Absatz \($0) mit Text." }
+        let original = lines.joined(separator: "\n")
+        let editor = controller(text: original, column: nil)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 800),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentViewController = editor
+        editor.view.frame = try #require(window.contentView).bounds
+        editor.view.layoutSubtreeIfNeeded()
+        let view = try #require(editor.textView)
+        let gutter = try #require(editor.gutterView)
+        view.layoutManager.layoutLines()
+
+        let block = lines[1..<18].joined(separator: "\n") + "\n"
+        view.selectionManager.setSelectedRange(NSRange(location: 1, length: block.utf16.count))
+        try copyingToPasteboard { pasteboard in
+            view.cut(view)
+            #expect(pasteboard.string(forType: .string) == block)
+            view.paste(view)
+        }
+        #expect(view.string == original)
+        view.selectionManager.setSelectedRange(NSRange(location: 0, length: 2))
+        view.deleteBackward(view)
+        editor.view.layoutSubtreeIfNeeded()
+        view.layoutManager.layoutLines()
+
+        let expectedText = String(original.dropFirst(2))
+        #expect(view.string == expectedText)
+        let fragments = view.subviews.compactMap { $0 as? LineFragmentView }
+        #expect(fragments.contains {
+            !$0.isHidden && $0.frame.intersects(view.visibleRect)
+                && ($0.lineFragment?.documentRange.length ?? 0) > 1
+        })
+        let image = try #require(gutter.bitmapImageRepForCachingDisplay(in: gutter.visibleRect))
+        gutter.cacheDisplay(in: gutter.visibleRect, to: image)
+        #expect(gutter.lastDrawnLineNumbers.first?.index == 0)
+        let expectedIndices = (0..<34).filter { index in
+            guard let line = view.layoutManager.lineStorage.getLine(atIndex: index) else { return false }
+            return line.yPos < view.visibleRect.maxY
+        }
+        #expect(expectedIndices.contains(8))
+        #expect(gutter.lastDrawnLineNumbers.map(\.index) == expectedIndices)
+
+        view.selectAll(nil)
+        try copyingToPasteboard { pasteboard in
+            view.copy(view)
+            #expect(pasteboard.string(forType: .string) == expectedText)
+        }
+    }
+
+    @Test("Zeilensuche trifft nach Löschungen jede gebrochene Punkthöhe von beiden Seiten")
+    func fractionalLineBoundariesAfterDeletion() throws {
+        let storage = TextLineStorage<TextLine>()
+        for index in 0..<36 {
+            storage.insert(line: TextLine(), atOffset: storage.length, length: index % 4 + 1,
+                           height: 18.37265625)
+        }
+        for index in (1..<18).reversed() {
+            let line = try #require(storage.getLine(atIndex: index))
+            storage.delete(lineAt: line.range.location)
+        }
+        for index in 0..<storage.count {
+            let line = try #require(storage.getLine(atIndex: index))
+            let top = line.yPos
+            #expect(storage.getLine(atOffset: line.range.location)?.yPos == top)
+            #expect(storage.getLine(atPosition: top.nextDown)?.index == (index == 0 ? nil : index - 1))
+            #expect(storage.getLine(atPosition: top)?.index == index)
+            #expect(storage.getLine(atPosition: top.nextUp)?.index == index)
+        }
+        #expect(storage.getLine(atPosition: 0)?.index == 0)
+        #expect(storage.getLine(atPosition: storage.height)?.index == storage.count - 1)
+    }
+
     @Test("CSS-Vollauswahl verbinden und Undo halten Text und Layout sichtbar")
     @MainActor
     func joinLinesAndUndoKeepTextVisible() throws {
@@ -624,7 +699,7 @@ struct SoftWrapLayoutTests {
                     width: max(1, fragment.data.width),
                     height: fragment.height
                 )
-                return !fragment.range.isEmpty && rect.intersects(visible)
+                return fragment.range.length > 0 && rect.intersects(visible)
             }
         }
     }

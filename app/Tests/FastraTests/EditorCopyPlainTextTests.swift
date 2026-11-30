@@ -14,32 +14,39 @@ import Testing
 import CodeEditTextView
 @testable import Fastra
 
-/// Kopiert über ein eigenes Pasteboard-Fenster: Das allgemeine Pasteboard
-/// gehört dem Nutzer und wird gesichert und wiederhergestellt.
+/// Jeder Aufrufer ersetzt die Zwischenablage genau einmal. Auch mehrere
+/// ursprüngliche Items behalten ihre eigenen Typen und ihre Reihenfolge.
 @MainActor
-private func copyingToPasteboard(_ body: (NSPasteboard) -> Void) {
+func copyingToPasteboard(_ body: (NSPasteboard) -> Void) throws {
     let pasteboard = NSPasteboard.general
-    let backup: [(NSPasteboard.PasteboardType, Data)] = (pasteboard.types ?? [])
-        .compactMap { type in pasteboard.data(forType: type).map { (type, $0) } }
-    defer {
-        pasteboard.clearContents()
-        if !backup.isEmpty {
-            pasteboard.declareTypes(backup.map(\.0), owner: nil)
-            for (type, data) in backup { pasteboard.setData(data, forType: type) }
+    let initialCount = pasteboard.changeCount
+    let backup = try (pasteboard.pasteboardItems ?? []).map { source in
+        let item = NSPasteboardItem()
+        for type in source.types {
+            let data = try #require(source.data(forType: type))
+            try #require(item.setData(data, forType: type))
         }
+        return item
     }
+    try #require(pasteboard.changeCount == initialCount)
     body(pasteboard)
+    // Eine inzwischen fremde Kopie gehört dem Nutzer.
+    try #require(pasteboard.changeCount == initialCount &+ 1)
+    pasteboard.clearContents()
+    if !backup.isEmpty {
+        try #require(pasteboard.writeObjects(backup))
+    }
 }
 
 @Test("Editor-Copy legt reinen Text ohne RTF aufs Clipboard")
 @MainActor
-func editorCopyWritesPlainText() {
+func editorCopyWritesPlainText() throws {
     let textView = CodeEditTextView.TextView(string: "Pause ⏸️ Ende\n")
     textView.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
     textView.layoutManager.layoutLines()
     textView.selectionManager.setSelectedRange(NSRange(location: 6, length: 2))
 
-    copyingToPasteboard { pasteboard in
+    try copyingToPasteboard { pasteboard in
         textView.copy(textView)
         let types = pasteboard.types ?? []
         #expect(!types.contains(.rtf), "Ein Plaintext-Editor darf kein RTF anbieten")
@@ -49,7 +56,7 @@ func editorCopyWritesPlainText() {
 
 @Test("Mehrere Einfügemarken kommen zeilenweise verbunden an")
 @MainActor
-func editorCopyJoinsMultipleSelections() {
+func editorCopyJoinsMultipleSelections() throws {
     let textView = CodeEditTextView.TextView(string: "alpha\nbeta\ngamma\n")
     textView.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
     textView.layoutManager.layoutLines()
@@ -58,7 +65,7 @@ func editorCopyJoinsMultipleSelections() {
         NSRange(location: 11, length: 5)    // gamma
     ])
 
-    copyingToPasteboard { pasteboard in
+    try copyingToPasteboard { pasteboard in
         textView.copy(textView)
         // Upstream schrieb hier zwei getrennte Pasteboard-Objekte; beim
         // Einfügen kam nur das erste an.
@@ -68,13 +75,13 @@ func editorCopyJoinsMultipleSelections() {
 
 @Test("Copy ohne Auswahl lässt das Clipboard unangetastet")
 @MainActor
-func editorCopyKeepsClipboardWithoutSelection() {
+func editorCopyKeepsClipboardWithoutSelection() throws {
     let textView = CodeEditTextView.TextView(string: "alpha\n")
     textView.frame = NSRect(x: 0, y: 0, width: 400, height: 200)
     textView.layoutManager.layoutLines()
     textView.selectionManager.setSelectedRange(NSRange(location: 2, length: 0))
 
-    copyingToPasteboard { pasteboard in
+    try copyingToPasteboard { pasteboard in
         pasteboard.clearContents()
         pasteboard.setString("vorher", forType: .string)
         textView.copy(textView)
@@ -84,14 +91,14 @@ func editorCopyKeepsClipboardWithoutSelection() {
 
 @Test("Quelltext-Copy und Paste erhalten Protokolllisten mit Gleichheitszeichen bytegenau")
 @MainActor
-func editorCopyPastePreservesProtocolEquals() {
+func editorCopyPastePreservesProtocolEquals() throws {
     let source = "- Weitere Funktionen =\n    - Kopierte Feldinhalte = OK\n    - Export als CSV =\n"
     let textView = CodeEditTextView.TextView(string: source)
     textView.frame = NSRect(x: 0, y: 0, width: 700, height: 400)
     textView.layoutManager.layoutLines()
     textView.selectionManager.setSelectedRange(NSRange(location: 0, length: (source as NSString).length))
 
-    copyingToPasteboard { pasteboard in
+    try copyingToPasteboard { pasteboard in
         textView.copy(textView)
         #expect(pasteboard.string(forType: .string) == source)
         textView.selectionManager.setSelectedRange(NSRange(location: (source as NSString).length, length: 0))

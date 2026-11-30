@@ -2098,6 +2098,13 @@ if [ "$BRACKET_EMPHASIS_WINDOW_PATCH" = "changed" ]; then
   rm -f .build/*/{debug,release}/Modules/CodeEditSourceEditor.swiftmodule
 fi
 
+# 4z37. Rundungsreste an Zeilengrenzen dürfen den sichtbaren Bereich nicht leeren.
+LINE_HEIGHT_LOOKUP_PATCH=$(/usr/bin/python3 Patches/CodeEditTextView/line-height-lookup.py "$CHECKOUTS/CodeEditTextView")
+if [ "$LINE_HEIGHT_LOOKUP_PATCH" = "changed" ]; then
+  rm -rf .build/*/{debug,release}/CodeEditTextView.build
+  rm -f .build/*/{debug,release}/Modules/CodeEditTextView.swiftmodule
+fi
+
 # Die `rm .build/*/{debug,release}/<Modul>.build`-Zeilen gelten für das alte
 # Buildsystem `native`. Swift 6.4 verwendet standardmäßig `swiftbuild`
 # (`.build/out/Intermediates.noindex/`), das Checkout-Änderungen selbst neu
