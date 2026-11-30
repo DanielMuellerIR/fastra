@@ -1061,7 +1061,24 @@ struct MarkdownVisualTests {
             _ = try await web.evaluateJavaScript("fastraVisual.redo();fastraVisual.flush();")
             try #require(await waitUntil { workspace.activeTab?.content == inserted })
             #expect(try Data(contentsOf: fixture.first) == fixture.bytes)
-            _ = try await web.evaluateJavaScript("const end=document.createRange();end.selectNodeContents(document.getElementById('fastra-visual'));end.collapse(false);getSelection().removeAllRanges();getSelection().addRange(end);document.execCommand('insertText',false,' Ende');fastraVisual.flush();")
+            // Der Modelltext kann vor WebKits Freigabe der Eingabe eintreffen.
+            try #require(await waitForVisualJavaScript(
+                "document.getElementById('fastra-visual').isContentEditable", in: web))
+            let typed = try await web.evaluateJavaScript("""
+                (() => {
+                    const root = document.getElementById('fastra-visual');
+                    root.focus();
+                    const end = document.createRange();
+                    end.selectNodeContents(root.querySelector('p:last-of-type'));
+                    end.collapse(false);
+                    getSelection().removeAllRanges();
+                    getSelection().addRange(end);
+                    const inserted = document.execCommand('insertText', false, ' Ende');
+                    fastraVisual.flush();
+                    return inserted;
+                })()
+                """)
+            try #require(typed as? Bool == true)
             try #require(await waitUntil { workspace.activeTab?.content.contains("Ende") == true })
             #expect(try await web.evaluateJavaScript("fastraVisual.markdown()") as? String == workspace.activeTab?.content)
             try #require(await fixture.drain())
