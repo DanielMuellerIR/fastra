@@ -339,7 +339,9 @@ func everyDeferInSelfTestIsAccountedFor() throws {
 func knownSelfTestNamesMatchDispatch() throws {
     let descriptors = try SelfTest.launchDescriptors()
     let names = descriptors.map(\.name)
-    #expect(names.count == 173)
+    #expect(names.count == 175)
+    #expect(names.contains("tabreorder"))
+    #expect(names.contains("tabtransfer"))
     #expect(Set(names).count == names.count)
 }
 
