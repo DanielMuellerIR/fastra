@@ -7,6 +7,7 @@
 .chrome-icon image { -gtk-icon-size: 13px; }
 .window-chrome .fastra-app-menu > button { padding: 0 6px; color: @fastra_text; }
 .chrome-tabs { padding: 4px 10px; }
+.tab-insertion-mark { background: @fastra_accent; border-radius: 1px; min-width: 3px; min-height: 23px; }
 .tab-pill { background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 0 7px; min-height: 26px; }
 .tab-pill.active { background: @fastra_control; border-color: @fastra_line; }
 .tab-pill label { font-size: 12px; }

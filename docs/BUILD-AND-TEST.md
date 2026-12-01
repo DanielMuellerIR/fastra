@@ -2129,7 +2129,7 @@ die vorhandene erklärte Grenze. Die Tests protokollieren außerdem die
 Laufzeiten beider Kerne auf derselben deterministischen Eingabe; die Messung
 ersetzt keine Zuordnungsprüfung.
 
-### Datei vom Dokument-Tab ziehen
+### Dokument-Tabs ziehen
 
 Der gezielte Fenster-Selbsttest `tabfiledrag` erwartet `FASTRA_TABDRAG_DIR`.
 Er erzeugt eine isolierte Datei mit Leerzeichen, Raute und Emoji im Namen und
@@ -2140,6 +2140,19 @@ die gespeicherte Fassung. Der Test endet nach erfolgreichem Drop oder 30 Sekunde
 Er gehört zum gezielten Abnahmelauf; der Standardlauf benötigt keinen Maus-Treiber.
 Klick-/Schließen-/Shift-Auswahl prüfen zusätzlich `tabswitch`, `tabclosehit`
 und `tabcompare`. Der Aufnahmestand `tab.png` zeigt den unveränderten dirty Tab.
+
+`tabreorder` erwartet `FASTRA_TABREORDER_DIR` und stellt dort `ready-1.json`
+bis `ready-3.json` bereit. Der Fenstertest verfolgt Ziehen in beide Richtungen
+und über die Scrollkante. Er vergleicht sichtbare Reihenfolge und Tab-Modell
+und überprüft Dokumentidentität, ungespeicherte Inhalte und Tab-Auswahl.
+`swift app/tools/tab-drag-mouse.swift <ready-Dateien>` fährt die bereitgestellten
+Punkte nacheinander an. Der Treiber benötigt Bedienungshilfen und prüft vor jeder
+Geste, ob die erwartete Testinstanz im Vordergrund ist.
+
+`tabtransfer` schreibt dieselben drei Eingabedateien in
+`FASTRA_TABTRANSFER_DIR`. Zwei echte Fenster prüfen Einfügeposition, Inhalt,
+Undo/Redo im Ziel, Rücktransfer in ein leeres Fenster und die Ablehnung einer
+bereits im Zielfenster offenen Datei.
 
 ### Diff-Bericht und Herkunftsübernahme
 
@@ -2424,6 +2437,15 @@ einmal. Normale Dateien und Ordner behalten den regulären Öffnungsweg.
 und `en` sowie `GTK_THEME=Adwaita` und `Adwaita:dark` wiederholen. Für das
 Hauptfenster 760 und 1100 logische Pixel prüfen, einschließlich leerem Tab,
 Projekt, Quelltext und Markdown. Dateisuche zusätzlich bei 520 Pixeln prüfen.
+`./linux/test.sh tab-reorder` prüft das Umsortieren mit nativen Mausereignissen,
+die Einfügemarke, Randscrollen, den Abbruch mit Escape sowie aktives Dokument,
+Auswahl, Rücknahme und ungespeicherte Änderungen. GTK bietet beim gemeinsamen
+Tab- und Dateidrag die Aktion COPY an, damit externe Dateimanager nur kopieren
+können. Im eigenen Fenster setzt Fastra den Tab an die markierte Position.
+GTK kann dabei weiterhin den Kopiercursor zeigen.
+`./linux/test.sh tab-move` verwendet dieselbe native Geste über zwei Fenster.
+Es prüft die Aufnahme eines Tabs an der Zielposition, den leeren
+Quell-Platzhalter und die unveränderten Dokumente bei Abbruch oder Duplikat.
 Die native Dateizugprüfung bleibt `./linux/test.sh tab-file-drag`; sie muss den
 sichtbaren Griff der kompakten Tab-Leiste und echte externe Empfänger verwenden.
 Dateigriffe dürfen keinen `GtkWindowHandle` als Vorfahren besitzen: Dessen
@@ -2946,3 +2968,23 @@ Die neue Positionskennzeichnung verhindert eine zweite Umrechnung. Alte Dateien
 enthalten keinen damaligen Maßstab; ihre physischen Koordinaten werden deshalb
 mit dem aktuellen X11-Maßstab umgerechnet. Ein zwischenzeitlicher Wechsel des
 Maßstabs lässt sich aus dem alten Dateiformat nicht rekonstruieren.
+
+### WYSIWYG-Langzeittests über mehrere Speicherzyklen (2026-11-27)
+
+Kurze Einzeltests reichen nicht gegen schleichende Dokumentdrift („Aufschaukeln“).
+WYSIWYG-Tests müssen längere Dokumente über wiederholtes Einfügen, Formatieren,
+Undo/Redo, Speichern und Wiederöffnen prüfen — kombiniert aus deterministischer
+ProseMirror-Simulation und echten WKWebView-Läufen.
+
+### Xcode-26.6-SDK und `removefileat` in CI (2026-11-28)
+
+Das in GitHub-CI verwendete Xcode-26.6-SDK enthält `removefileat`, bietet die
+Funktion aber nicht über Swifts `Darwin`-Import an. Der zugehörige SDK-Header
+muss für Builds gegen dieses SDK ausdrücklich eingebunden werden.
+
+### Schließtests mit verdeckten WebViews auf CI-Runnern (2026-11-28)
+
+Auf GitHub-Runnern liefen Schließtests mit verdeckter WebView bei einer
+Fünf-Sekunden-Frist ab, obwohl sie lokal bestanden. Betroffene Schließtests
+nutzen die Zwölf-Sekunden-Frist und warten im Fall „Trotzdem sichern“ den
+abgeschlossenen Schreibvorgang ab, bevor der Tab geschlossen wird.

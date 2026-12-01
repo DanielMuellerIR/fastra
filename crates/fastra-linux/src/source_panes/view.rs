@@ -9,7 +9,7 @@ mod imp {
         pub buffer: RefCell<Option<gtk::TextBuffer>>,
         pub detached: Cell<bool>,
         pub disposed: Cell<bool>,
-        pub(super) return_owner: RefCell<Weak<Ui>>,
+        pub(super) return_owner: RefCell<Option<crate::DocumentOwner>>,
         pub(super) folds: RefCell<Weak<folding::Folds>>,
         pub(super) fold_pane: Cell<usize>,
         pub(super) search_caret: RefCell<Option<gtk::TextMark>>,
@@ -35,7 +35,8 @@ mod imp {
             let linear = self
                 .return_owner
                 .borrow()
-                .upgrade()
+                .as_ref()
+                .and_then(crate::DocumentOwner::upgrade)
                 .and_then(|ui| ui.active())
                 .is_none_or(|doc| {
                     doc.rectangles
@@ -202,8 +203,8 @@ impl View {
         *view.imp().buffer.borrow_mut() = Some(buffer.clone().upcast());
         view
     }
-    pub(super) fn bind_return_owner(&self, ui: &Rc<Ui>) {
-        *self.imp().return_owner.borrow_mut() = Rc::downgrade(ui);
+    pub(super) fn bind_return_owner(&self, ui: &crate::DocumentOwner) {
+        *self.imp().return_owner.borrow_mut() = Some(ui.clone());
     }
     #[cfg(debug_assertions)]
     pub(super) fn bind(&self, buffer: &impl IsA<gtk::TextBuffer>) {

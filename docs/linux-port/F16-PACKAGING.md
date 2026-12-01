@@ -314,3 +314,10 @@ isolierten Prüfeinstieg `linux/external-diff-test.sh BINARY_DIRECTORY NEW_OUTPU
 Ältere Laufzeitmanifeste mit zwei Executables bleiben zulässig. Neue Pakete ab
 1.182.0 müssen auch den Diff-Helfer enthalten; ein Rückwechsel entfernt nur dessen
 eigenen Launcher und stellt ihn bei einem Fehler wieder her.
+
+## Titelleisten-Klickpunkt im Linux-Smoke-Test (2026-11-27)
+
+Im 1400×900-Titelleistenlayout ab 1.243.0 traf der frühere Standardpunkt
+`1348 18` in `smoke.sh` das Maximieren-Symbol statt des Vorschau-Buttons. Mit
+`FASTRA_SMOKE_MARKDOWN_POINT="1209 18"` erreichen sowohl das installierte DEB
+als auch das verschobene TAR-Paket die sichtbare Markdown-Vorschau.

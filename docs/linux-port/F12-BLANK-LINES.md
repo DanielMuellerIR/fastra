@@ -43,3 +43,11 @@ verwendet echte native Copy-/Paste-/Cut-Ereignisse und tatsächliche GDK-Daten.
 Die versionsgebundene Gesamtabnahme wird im jeweiligen Paketprotokoll geführt.
 Ein unlesbares Erstbild ist kein Sichtbeleg; eine passende neue Aufnahme muss
 nach sichtbar positioniertem Testfenster erfolgen.
+
+## Quelltext-Konvention für sichtbare Leerzeilen (2026-11-25)
+
+Im Fließtext hat sauberer, HTML-freier Markdown-Quelltext Vorrang, auch wenn
+fremde Editoren zusätzliche Leerzeilen abweichend darstellen. Eine sichtbare
+Extra-Leerzeile wird als eigene Zeile mit zwei Leerzeichen serialisiert; ein
+einzelner harter Zeilenumbruch verwendet zwei Leerzeichen am Zeilenende statt
+eines nachgestellten Backslash.

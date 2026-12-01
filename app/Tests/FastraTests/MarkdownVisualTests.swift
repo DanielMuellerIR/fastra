@@ -2532,6 +2532,48 @@ struct MarkdownVisualTests {
         return try await editor(in: workspace, tab: tab, darkMode: false)
     }
 
+    @Test("Fenstertransfer sichert aktuelle visuelle Markdown-Eingaben beider Fenster im Modell")
+    @MainActor
+    func transferBetweenVisualEditors() async throws {
+        let (source, sourceCoordinator, sourceWeb, sourceWindow) = try await editor("Quelle\n")
+        defer {
+            sourceWeb.configuration.userContentController.removeAllScriptMessageHandlers()
+            sourceWindow.close()
+            withExtendedLifetime(sourceCoordinator) {}
+        }
+        let (target, targetCoordinator, targetWeb, targetWindow) = try await editor("Ziel\n")
+        defer {
+            targetWeb.configuration.userContentController.removeAllScriptMessageHandlers()
+            targetWindow.close()
+            withExtendedLifetime(targetCoordinator) {}
+        }
+        let moved = try #require(source.activeTab)
+        let neighbor = try #require(target.activeTab)
+        for web in [sourceWeb, targetWeb] {
+            let inserted = try await web.evaluateJavaScript("""
+                (() => {
+                    const r = document.createRange();
+                    r.selectNodeContents(document.querySelector('#fastra-visual p'));
+                    r.collapse(false);
+                    getSelection().removeAllRanges();
+                    getSelection().addRange(r);
+                    return document.execCommand('insertText', false, ' bearbeitet');
+                })()
+                """)
+            try #require(inserted as? Bool == true)
+        }
+        var result: Bool?
+        try #require(source.transferTab(id: moved.id, documentID: moved.documentID, to: target, before: neighbor.id) {
+            true
+        } completion: { result = $0 })
+        try #require(await waitUntil { result != nil })
+        #expect(result == true)
+        #expect(source.isWelcomeScreen)
+        #expect(target.activeTabID == moved.id)
+        #expect(target.tabs.map(\.content) == ["Quelle bearbeitet\n", "Ziel bearbeitet\n"])
+        #expect(target.tabs.map(\.hasUnsavedChanges) == [true, true])
+    }
+
     @MainActor
     private func reopenEditor(
         at file: URL, savedBytes: Data, darkMode: Bool = false

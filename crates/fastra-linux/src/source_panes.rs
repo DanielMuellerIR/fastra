@@ -30,7 +30,7 @@ pub(super) struct Panes {
     pub(super) buffers: [sourceview5::Buffer; 2],
     views: [glib::WeakRef<sourceview5::View>; 2],
     doc: Weak<Document>,
-    ui: Weak<Ui>,
+    ui: crate::DocumentOwner,
     busy: Cell<bool>,
     history: Cell<bool>,
     active: Cell<usize>,
@@ -62,7 +62,7 @@ impl Panes {
             buffers: views.map(|v| v.buffer().downcast::<sourceview5::Buffer>().unwrap()),
             views: views.map(|v| v.downgrade()),
             doc: Rc::downgrade(doc),
-            ui: Rc::downgrade(ui),
+            ui: doc.owner.clone(),
             busy: Cell::new(false),
             history: Cell::new(false),
             active: Cell::new(0),
@@ -76,7 +76,7 @@ impl Panes {
         });
         for (index, view) in views.iter().enumerate() {
             let buffer = &this.buffers[index];
-            commit_query::install(view, ui);
+            commit_query::install(view, &doc.owner);
             let weak = Rc::downgrade(&this);
             buffer.connect_mark_set(move |_, _, mark| {
                 if matches!(mark.name().as_deref(), Some("insert" | "selection_bound")) {
@@ -413,7 +413,7 @@ pub(super) fn capture(doc: &Document) -> Option<Target> {
     let index = p.active.get();
     let view = p.views[index].upgrade().filter(|v| v.is_mapped())?;
     Some(Target {
-        ui: p.ui.clone(),
+        ui: Rc::downgrade(&p.ui.upgrade()?),
         view,
         buffer: p.buffers[index].clone(),
         doc: p.doc.clone(),
@@ -430,6 +430,11 @@ pub(super) fn buffer(doc: &Document) -> sourceview5::Buffer {
         .as_ref()
         .map(|p| p.buffers[p.active.get()].clone())
         .unwrap_or_else(|| doc.buffer.clone())
+}
+pub(super) fn active_view(doc: &Document) -> Option<sourceview5::View> {
+    let held = doc.source_panes.borrow();
+    let panes = held.as_ref()?;
+    panes.views[panes.active.get()].upgrade()
 }
 pub(super) fn search_caret(doc: &Document, offset: Option<i32>) {
     if let Some(panes) = doc.source_panes.borrow().as_ref() {
@@ -500,9 +505,9 @@ pub(super) fn delay_reply() {
 
 // Kanonische interne Rich-/Save-Rezepte bleiben erlaubt. Die zweite Quelle darf
 // außerhalb eines gerade gespiegelten Deltas ausschließlich ihren lebenden Owner ändern.
-pub(super) fn guard(ui: &Rc<Ui>, doc: &Rc<Document>, view: &sourceview5::View) {
+pub(super) fn guard(doc: &Rc<Document>, view: &sourceview5::View) {
     let allowed: Rc<dyn Fn() -> bool> = {
-        let ui = Rc::downgrade(ui);
+        let ui = doc.owner.clone();
         let doc = Rc::downgrade(doc);
         let view = view.downgrade();
         Rc::new(move || {

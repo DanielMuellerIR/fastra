@@ -102,7 +102,7 @@ impl<'a> Markers<'a> {
 
 #[derive(Default)]
 pub(super) struct Binding {
-    ui: RefCell<Weak<Ui>>,
+    ui: RefCell<Option<crate::DocumentOwner>>,
     doc: RefCell<Weak<Document>>,
     source: glib::WeakRef<sourceview5::View>,
     unfold: glib::WeakRef<gtk::Button>,
@@ -120,7 +120,7 @@ impl Binding {
         self.reveal.set(None);
     }
     pub(super) fn owner(&self, preview: &MarkdownView) -> Option<(Rc<Ui>, Rc<Document>)> {
-        let ui = self.ui.borrow().upgrade()?;
+        let ui = self.ui.borrow().as_ref()?.upgrade()?;
         let doc = self.doc.borrow().upgrade()?;
         (preview.visible.get()
             && preview.view.is_mapped()
@@ -144,12 +144,11 @@ impl Binding {
 }
 pub(crate) fn bind(
     preview: &Rc<MarkdownView>,
-    ui: &Rc<Ui>,
     doc: &Rc<Document>,
     source: &glib::WeakRef<sourceview5::View>,
     unfold: &glib::WeakRef<gtk::Button>,
 ) {
-    *preview.positions.ui.borrow_mut() = Rc::downgrade(ui);
+    *preview.positions.ui.borrow_mut() = Some(doc.owner.clone());
     *preview.positions.doc.borrow_mut() = Rc::downgrade(doc);
     preview.positions.source.set(source.upgrade().as_ref());
     preview.positions.unfold.set(unfold.upgrade().as_ref());
@@ -201,12 +200,12 @@ pub(super) fn ready(preview: &Rc<MarkdownView>) {
         .view
         .evaluate_javascript(&code, None, None, None::<&gio::Cancellable>, |_| {});
 }
-pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, view: &sourceview5::View) {
+pub(crate) fn install(doc: &Rc<Document>, view: &sourceview5::View) {
     let pointer = gtk::GestureClick::builder()
         .button(1)
         .propagation_phase(gtk::PropagationPhase::Capture)
         .build();
-    let weak_ui = Rc::downgrade(ui);
+    let weak_ui = doc.owner.clone();
     let weak_doc = Rc::downgrade(doc);
     let weak_view = view.downgrade();
     pointer.connect_pressed(move |gesture, _, x, y| {

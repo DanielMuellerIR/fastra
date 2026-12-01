@@ -110,6 +110,7 @@ struct EditorTab: Identifiable, Hashable {
     /// aktiven Dokument; er ist reiner Fensterzustand und wird nicht
     /// sitzungsübergreifend gespeichert.
     var initialSaveDirectory: URL?
+    var isWelcomePlaceholder = false
     var content: String {
         didSet {
             contentRevision &+= 1
@@ -425,6 +426,11 @@ struct EditorTab: Identifiable, Hashable {
     /// Hex-Änderungen besitzen eine eigene Vorschau- und Speichersemantik.
     var hasUnsavedChanges: Bool {
         isDirty || hexEditSession.hasChanges
+    }
+
+    var supportsWindowTransfer: Bool {
+        !isLoading && gitKind == nil && gitSnapshotRequest == nil && gitDiffRequest == nil
+            && fileDiffRequest == nil && folderComparison == nil
     }
 
     /// Ein normaler, vollständig geladener Textpuffer. Diese Grundgrenze bleibt
@@ -2140,10 +2146,12 @@ final class Workspace: ObservableObject {
     /// solange er unberührt ist (`isPristineScratch`), liegt der
     /// Willkommens-Platzhalter über seiner Editorfläche.
     static func makeScratchTab() -> EditorTab {
-        EditorTab(
+        var tab = EditorTab(
             title: Workspace.untitledBaseName,
             path: L10n.string("noch nicht gespeichert")
         )
+        tab.isWelcomePlaceholder = true
+        return tab
     }
 
     /// `true`, wenn dieses Fenster gerade den Willkommens-Platzhalter zeigt —
@@ -2276,6 +2284,124 @@ final class Workspace: ObservableObject {
     }
 
     // MARK: Tab-Verwaltung
+
+    func moveTab(id: UUID, before destinationID: UUID?) {
+        guard let source = tabs.firstIndex(where: { $0.id == id }),
+              let destination = tabInsertionIndex(before: destinationID) else { return }
+        guard destination != source, destination != source + 1 else { return }
+        tabs.move(fromOffsets: IndexSet(integer: source), toOffset: destination)
+    }
+
+    @MainActor
+    func canTransferTab(id: UUID, documentID: UUID, to target: Workspace) -> Bool {
+        guard target !== self, let tab = tabs.first(where: { $0.id == id && $0.documentID == documentID }),
+              tab.supportsWindowTransfer, !tab.hexEditSession.isSaving, hexSavePreviewRequestTabID != id,
+              !diskMutationIsActive, !target.diskMutationIsActive,
+              !fileMutationIsInFlight(for: tab.url), fourDMacroPostprocessTabID != id,
+              documentFileLoads?.isReading(tabID: id) != true,
+              !tabs.contains(where: { $0.undoHistory.isPerformingAction }),
+              target.activeTab?.isLoading != true,
+              !target.fileMutationIsInFlight(for: target.activeTab?.url),
+              target.activeTab?.undoHistory.isPerformingAction != true,
+              target.activeTab?.hexEditSession.isSaving != true,
+              target.hexSavePreviewRequestTabID == nil,
+              MarkdownImageUndoSideEffect.pendingIO.wait(timeout: .now()) == .success else { return false }
+        let path = tab.url?.standardizedFileURL
+        let fileIdentity = path.flatMap { _ in tab.diskSnapshot?.identity }
+        return !target.tabs.contains { candidate in
+            candidate.id == id || candidate.documentID == documentID
+                || (path != nil && candidate.url?.standardizedFileURL == path)
+                || (fileIdentity != nil && candidate.url != nil && candidate.diskSnapshot?.identity == fileIdentity)
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    func transferTab(id: UUID, documentID: UUID, to target: Workspace, before neighborID: UUID?,
+                     windowsAreCurrent: @escaping () -> Bool, completion: @escaping (Bool) -> Void) -> Bool {
+        guard windowsAreCurrent(), canTransferTab(id: id, documentID: documentID, to: target) else { return false }
+        let sourceActive = activeDocumentID
+        let targetActive = target.activeDocumentID
+        func isCurrent() -> Bool {
+            windowsAreCurrent() && activeDocumentID == sourceActive && target.activeDocumentID == targetActive
+                && canTransferTab(id: id, documentID: documentID, to: target)
+        }
+        // Beide sichtbaren Editoren können Eingaben enthalten, die ihr Modell
+        // noch nicht erreicht haben. Die Holds bleiben bis zur Übernahme aktiv.
+        holdEditorForTabTransfer(leavingActiveTab: id == activeTabID) { sourceReady, sourceHold in
+            guard sourceReady, isCurrent() else {
+                sourceHold?.finish()
+                completion(false)
+                return
+            }
+            target.holdEditorForTabTransfer(leavingActiveTab: true) { targetReady, targetHold in
+                defer { targetHold?.finish(); sourceHold?.finish() }
+                guard targetReady, isCurrent(),
+                      self.isCurrentTransferHold(sourceHold), target.isCurrentTransferHold(targetHold),
+                      let sourceIndex = self.tabs.firstIndex(where: { $0.id == id }),
+                      let targetIndex = target.tabInsertionIndex(before: neighborID) else {
+                    completion(false)
+                    return
+                }
+                var tab = self.tabs[sourceIndex]
+                tab.isPreview = false
+                self.sourcePanes.copyViewport(for: documentID, to: target.sourcePanes)
+                self.sessionRestoreGeneration &+= 1
+                target.sessionRestoreGeneration &+= 1
+                // Alle Voraussetzungen sind geprüft. Beide Editoransichten
+                // dürfen denselben Undo-Manager nie gleichzeitig übernehmen.
+                self.removeTabFromWorkspace(at: sourceIndex, previouslyActive: self.activeTabID)
+                if target.tabs.count == 1, target.tabs[0].isWelcomePlaceholder, target.tabs[0].isPristineScratch,
+                   !target.tabs[0].hasUnsavedChanges, !target.tabs[0].undoHistory.hasHistory {
+                    let placeholderID = target.tabs[0].id
+                    target.recentlyActiveTabIDs.removeAll { $0 == placeholderID }
+                    target.tabs = [tab]
+                } else {
+                    target.tabs.insert(tab, at: targetIndex)
+                }
+                target.clearMarkdownVisualDiagnostics()
+                target.activeTabID = id
+                if target.projectURL == nil { target.synchronizeProjectWithActiveTabIfNeeded() }
+                completion(true)
+            }
+        }
+        return true
+    }
+
+    private func tabInsertionIndex(before neighborID: UUID?) -> Int? {
+        guard let neighborID else { return tabs.endIndex }
+        return tabs.firstIndex { $0.id == neighborID }
+    }
+
+    @MainActor
+    private func isCurrentTransferHold(_ hold: MarkdownVisualCoordinator.ActionHold?) -> Bool {
+        guard let hold else { return true }
+        guard let visualMarkdownEditor else { return false }
+        return hold.isCurrent(for: visualMarkdownEditor)
+    }
+
+    @MainActor
+    private func holdEditorForTabTransfer(leavingActiveTab: Bool,
+                                          completion: @escaping (Bool, MarkdownVisualCoordinator.ActionHold?) -> Void) {
+        guard leavingActiveTab, let tab = activeTab else { completion(true, nil); return }
+        if [SourcePaneID.primary, .secondary].contains(where: {
+            sourcePanes.view(for: $0, documentID: tab.documentID)?.hasMarkedText() == true
+        }) {
+            completion(false, nil)
+            return
+        }
+        guard activeMarkdownIsVisual else { completion(true, nil); return }
+        guard let editor = visualMarkdownEditor, editor.ready, editor.tabID == tab.id,
+              !hasPendingVisualSaveCheck(for: tab.id) else { completion(false, nil); return }
+        editor.synchronize(holdingInput: true, checkingSave: true) { succeeded, hold in
+            guard succeeded, hold != nil, let current = self.activeTab, current.documentID == tab.documentID,
+                  self.visualSaveCheck(for: current, candidate: current.textForSaving(current.content)) == .ok else {
+                completion(false, hold)
+                return
+            }
+            completion(true, hold)
+        }
+    }
 
     /// Gemeinsamer Klickpfad der Tab-Leiste. Normaler Klick aktiviert genau
     /// einen Tab. Shift-Klick setzt oder ersetzt den zweiten Vergleichstab,
@@ -2557,6 +2683,11 @@ final class Workspace: ObservableObject {
             return                                          // Abbrechen → Tab bleibt
         }
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        removeTabFromWorkspace(at: idx, previouslyActive: previousActive)
+    }
+
+    private func removeTabFromWorkspace(at idx: Int, previouslyActive previousActive: UUID?) {
+        let id = tabs[idx].id
         withDocumentFileLoads { $0.remove(tabID: id) }
         documentLanguageDetector.cancel(tabID: id, documentID: tabs[idx].documentID)
         gitPreviewLoads.cancel(tabID: id)
@@ -2569,7 +2700,8 @@ final class Workspace: ObservableObject {
         if hexSavePreviewRequestTabID == id { hexSavePreviewRequestTabID = nil }
         clearVisualSaveCheck(for: id)
         if previousActive == id { clearMarkdownVisualDiagnostics() }
-        tabs.remove(at: idx)
+        if tabs.count == 1 { tabs = [Self.makeScratchTab()] }
+        else { tabs.remove(at: idx) }
         recentlyActiveTabIDs.removeAll { $0 == id }
         if comparisonTabID == id {
             comparisonTabID = nil

@@ -51,7 +51,7 @@ fn insert(
         &buffer_text(&doc.buffer),
         ui.lang,
     ));
-    editor_options::restore(ui, &doc);
+    editor_options::restore(&doc);
     if let Some(toggle) = doc.rich_toggle.borrow().as_ref() {
         toggle.set_sensitive(false);
     }

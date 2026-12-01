@@ -26,6 +26,10 @@ struct EditorCursorMemory {
         positionsByTab[tabID] = positions
     }
 
+    func positions(for documentID: UUID) -> [CursorPosition] {
+        positionsByTab[documentID] ?? []
+    }
+
     mutating func switchTab(
         from previousTabID: UUID?,
         currentPositions: [CursorPosition],
@@ -33,7 +37,7 @@ struct EditorCursorMemory {
     ) -> [CursorPosition] {
         remember(currentPositions, for: previousTabID)
         guard let nextTabID else { return [] }
-        return positionsByTab[nextTabID] ?? []
+        return positions(for: nextTabID)
     }
 }
 

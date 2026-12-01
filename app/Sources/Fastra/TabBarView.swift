@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Einzeiliger Fenster-Chrome nach dem Muster der Codex-Desktop-App.
@@ -18,6 +19,10 @@ struct TabBarView: View {
     private let dividerWidth: CGFloat = 11
 
     @State private var contentWidth: CGFloat = 0
+    @ObservedObject private var tabDragSession = TabDragSession.shared
+    @State private var tabFrames: [UUID: CGRect] = [:]
+    @State private var tabPointerX: CGFloat?
+    @State private var tabStripWidth: CGFloat = 0
 
     /// Dieselbe Regel wie in `EditorView`: Ohne Projekt keine Seitenleiste,
     /// also auch kein Vorlauf in Seitenleistenbreite und kein Umschalter.
@@ -220,22 +225,57 @@ private extension TabBarView {
                                 onCloseOthers: { workspace.closeOtherTabs(keeping: tab.id) }
                             )
                             .id(tab.id)
+                            .background {
+                                GeometryReader { geometry in
+                                    Color.clear.preference(
+                                        key: TabFramesKey.self,
+                                        value: [tab.id: geometry.frame(in: .named("tabStrip"))]
+                                    )
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 10)
                 }
+                .coordinateSpace(name: "tabStrip")
+                .background(SelfTestMarker(id: "tabStripFrame"))
+                .onPreferenceChange(TabFramesKey.self) { tabFrames = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { tabStripWidth = $0 }
+                .onDrop(of: [TabFileDrag.tabType], delegate: TabStripDrop(
+                    workspace: workspace, frames: $tabFrames,
+                    pointerX: $tabPointerX
+                ))
+                .overlay(alignment: .leading) {
+                    if let tabPointerX {
+                        let insertion = TabInsertion.at(tabPointerX, in: positionedTabs)
+                        Capsule()
+                            .fill(Theme.accentReadable)
+                            .frame(width: 3, height: 23 * uiScale)
+                            .offset(x: max(0, min(insertion.x - 1.5, tabStripWidth - 3)))
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .clipped()
+                .onChange(of: tabDragSession.current?.token) { _, _ in tabPointerX = nil }
+                .task(id: tabScrollEdge) {
+                    guard let edge = tabScrollEdge else { return }
+                    while !Task.isCancelled, tabScrollEdge == edge {
+                        guard let id = nextTabBeyond(edge) else { break }
+                        proxy.scrollTo(id, anchor: edge == .leading ? .leading : .trailing)
+                        try? await Task.sleep(for: .milliseconds(180))
+                    }
+                }
                 .onAppear { revealActiveTab(using: proxy) }
                 .onChange(of: workspace.activeTabID) { _, _ in
-                    revealActiveTab(using: proxy)
-                }
-                .onChange(of: workspace.tabs.map(\.id)) { _, _ in
                     revealActiveTab(using: proxy)
                 }
                 // Der flüchtige Vorschau-Tab behält absichtlich seine ID,
                 // wenn der nächste Dateiklick ihn ersetzt. Sein Name und
                 // damit seine Breite ändern sich trotzdem; auch dann muss der
                 // vollständige aktive Tab in den sichtbaren Bereich rücken.
-                .onChange(of: workspace.tabs.map(\.title)) { _, _ in
+                // Eine reine Umsortierung soll den Scrollstand beibehalten.
+                .onChange(of: Dictionary(uniqueKeysWithValues: workspace.tabs.map { ($0.id, $0.title) })) { _, _ in
                     revealActiveTab(using: proxy)
                 }
             }
@@ -252,6 +292,25 @@ private extension TabBarView {
             tabCountMenu
                 .padding(.trailing, 8)
         }
+    }
+
+    private var positionedTabs: [(UUID, CGRect)] {
+        TabInsertion.positioned(workspace.tabs, frames: tabFrames)
+    }
+
+    private var tabScrollEdge: HorizontalEdge? {
+        guard let tabPointerX else { return nil }
+        let edgeWidth = min(20 * uiScale, tabStripWidth / 4)
+        if tabPointerX < edgeWidth { return .leading }
+        if tabPointerX > tabStripWidth - edgeWidth { return .trailing }
+        return nil
+    }
+
+    private func nextTabBeyond(_ edge: HorizontalEdge) -> UUID? {
+        if edge == .leading {
+            return positionedTabs.last { $0.1.minX < -1 }?.0
+        }
+        return positionedTabs.first { $0.1.maxX > tabStripWidth + 1 }?.0
     }
 
     /// Tab-Übersicht neben der Leiste: Die Kapsel
@@ -336,6 +395,69 @@ private extension TabBarView {
     }
 }
 
+private struct TabFramesKey: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
+private struct TabStripDrop: DropDelegate {
+    let workspace: Workspace
+    @Binding var frames: [UUID: CGRect]
+    @Binding var pointerX: CGFloat?
+
+    func validateDrop(info: DropInfo) -> Bool {
+        TabDragSession.shared.current?.accepts(workspace) == true
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard validateDrop(info: info) else {
+            pointerX = nil
+            return DropProposal(operation: .cancel)
+        }
+        pointerX = info.location.x
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        pointerX = nil
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        pointerX = nil
+        guard let drag = TabDragSession.shared.current,
+              NSPasteboard(name: .drag).string(forType: TabFileDrag.pasteboardType) == drag.token.uuidString
+        else { return false }
+        let positioned = TabInsertion.positioned(workspace.tabs, frames: frames)
+        let insertion = TabInsertion.at(info.location.x, in: positioned)
+        return drag.drop(in: workspace, before: insertion.before)
+    }
+}
+
+private struct TabInsertion {
+    let before: UUID?
+    let x: CGFloat
+
+    static func positioned(_ tabs: [EditorTab], frames: [UUID: CGRect]) -> [(UUID, CGRect)] {
+        tabs.compactMap { tab in frames[tab.id].map { (tab.id, $0) } }
+    }
+
+    static func at(_ x: CGFloat, in positioned: [(UUID, CGRect)]) -> TabInsertion {
+        guard let last = positioned.last else { return TabInsertion(before: nil, x: 7) }
+        var preceding: CGRect?
+        for (id, frame) in positioned {
+            if x < frame.midX {
+                let marker = preceding.map { ($0.maxX + frame.minX) / 2 } ?? frame.minX - 3
+                return TabInsertion(before: id, x: marker)
+            }
+            preceding = frame
+        }
+        return TabInsertion(before: nil, x: last.1.maxX + 3)
+    }
+}
+
 private struct TabPill: View {
     let tab: EditorTab
     let displayTitle: String
@@ -382,8 +504,6 @@ private struct TabPill: View {
                             : isActive || isComparisonSelected
                                 ? Theme.textPrimary : Theme.textSecondary
                         )
-                        .help(TabFileDrag.fileURL(for: tab) == nil
-                              ? displayTitle : displayTitle + "\n" + TabFileDrag.hint(for: tab))
 
                     if !tab.isLoading, tab.hits > 0 {
                         Text("\(tab.hits)")
@@ -415,11 +535,12 @@ private struct TabPill: View {
             }
             .buttonStyle(.plain)
             .modifier(TabFileDragModifier(
-                url: TabFileDrag.fileURL(for: tab), closeAreaWidth: closeHitSide + 7,
+                tabID: tab.id, url: TabFileDrag.fileURL(for: tab), closeAreaWidth: closeHitSide + 7,
                 help: displayTitle + "\n" + TabFileDrag.hint(for: tab),
                 onSelect: onSelect, onExtendSelection: onExtendSelection,
                 onPathMenu: {
                     if let url = tab.url { TabPathMenuPresenter.shared.present(for: url) }
+                    else { onSelect() }
                 }
             ))
             .accessibilityHint(TabFileDrag.hint(for: tab))

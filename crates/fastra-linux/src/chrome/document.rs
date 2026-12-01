@@ -71,7 +71,7 @@ fn welcome(ui: &Rc<Ui>, doc: &Rc<Document>) -> gtk::Box {
         key.add_css_class("welcome-description");
         row.append(&key);
         button.set_child(Some(&row));
-        let weak = Rc::downgrade(ui);
+        let weak = doc.owner.clone();
         button.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
                 match action {
@@ -230,7 +230,7 @@ pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, controls: Controls<'_>) {
         let convert =
             gtk::Button::with_label(ui.lang.text("In Markdown umwandeln", "Convert to Markdown"));
         convert.set_has_frame(false);
-        let weak = Rc::downgrade(ui);
+        let weak = doc.owner.clone();
         let document = Rc::downgrade(doc);
         convert.connect_clicked(move |_| {
             if let (Some(ui), Some(doc)) = (weak.upgrade(), document.upgrade()) {
@@ -264,7 +264,7 @@ pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, controls: Controls<'_>) {
         ui.lang.text("Textbausteine …", "Text snippets …"),
     )));
     snippets.set_has_frame(false);
-    let weak = Rc::downgrade(ui);
+    let weak = doc.owner.clone();
     snippets.connect_clicked(move |_| {
         if let Some(ui) = weak.upgrade() {
             super::command(&ui, ui.lang.text("Textbausteine …", "Text snippets …"));
@@ -455,7 +455,7 @@ pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, controls: Controls<'_>) {
         "Gespeicherte Dateibytes in einem eigenen Hex-Tab öffnen. Ungespeicherter Text bleibt erhalten.",
         "Open saved file bytes in a separate Hex tab. Unsaved text is retained.",
     )));
-    let weak = Rc::downgrade(ui);
+    let weak = doc.owner.clone();
     hex.connect_clicked(move |_| {
         if let Some(ui) = weak.upgrade() {
             hex_routes::open(&ui);
@@ -510,7 +510,7 @@ pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, controls: Controls<'_>) {
         footer.append(toggle);
     }
     if let Some(preview) = doc.markdown_toggle.borrow().as_ref() {
-        let weak = Rc::downgrade(ui);
+        let weak = doc.owner.clone();
         preview.connect_sensitive_notify(move |_| {
             if let Some(ui) = weak.upgrade() {
                 super::refresh(&ui);
@@ -522,7 +522,7 @@ pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, controls: Controls<'_>) {
         "fastra-search-symbolic",
         ui.lang.text("Suchen", "Find"),
     )));
-    let weak = Rc::downgrade(ui);
+    let weak = doc.owner.clone();
     find.connect_clicked(move |_| {
         if let Some(ui) = weak.upgrade() {
             if let Some(editor) = ui.active().and_then(|doc| doc.rich.borrow().clone()) {

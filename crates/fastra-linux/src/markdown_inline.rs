@@ -128,7 +128,7 @@ pub(super) fn install(
         button.set_has_frame(false);
         button.set_size_request(26, 22);
         let owner = Rc::downgrade(doc);
-        let weak = Rc::downgrade(ui);
+        let weak = doc.owner.clone();
         button.connect_clicked(move |_| {
             if let (Some(ui), Some(doc)) = (weak.upgrade(), owner.upgrade()) {
                 command(&ui, &doc, id);
@@ -157,7 +157,7 @@ pub(super) fn install(
         let controller = gtk::EventControllerKey::new();
         controller.set_propagation_phase(gtk::PropagationPhase::Capture);
         let owner = Rc::downgrade(doc);
-        let weak = Rc::downgrade(ui);
+        let weak = doc.owner.clone();
         let editor = view.downgrade();
         controller.connect_key_pressed(move |_, key, _, state| {
             let (Some(ui), Some(doc), Some(view)) =

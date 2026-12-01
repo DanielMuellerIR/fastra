@@ -40,7 +40,7 @@ struct Loaded {
     recovery_missing: bool,
 }
 pub(super) struct Editor {
-    ui: Weak<Ui>,
+    ui: crate::DocumentOwner,
     doc: Weak<Document>,
     window: gtk::Window,
     path: PathBuf,
@@ -117,6 +117,9 @@ impl Editor {
             .map_or_else(|| self.path.clone(), Snapshot::path)
     }
     pub(super) fn pending(&self) -> bool {self.busy.get() || self.saving.get()}
+    pub(super) fn change_parent(&self, ui: &Ui) {
+        self.window.set_transient_for(Some(&ui.window));
+    }
     pub(super) fn can_print(&self) -> bool {
         !self.saving.get() && !self.unsubmitted()
     }
@@ -743,7 +746,7 @@ pub(super) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, view: &Rc<DocumentView>) 
     let button = gtk::Button::with_label(ui.lang.text("Hex bearbeiten …", "Edit hex …"));
     button.set_sensitive(source.identity().size() <= MAX_SOURCE as u64);
     button.set_tooltip_text(Some(ui.lang.text("Optionaler Hexentwurf bis 32 MiB. Bytes werden erst nach vollständiger Vorschau und Freigabe gespeichert.","Optional hex draft up to 32 MiB. Bytes are saved only after complete preview and approval.")));
-    let weak_ui = Rc::downgrade(ui);
+    let weak_ui = doc.owner.clone();
     let weak_doc = Rc::downgrade(doc);
     button.connect_clicked(move |_| {
         if let (Some(ui), Some(doc)) = (weak_ui.upgrade(), weak_doc.upgrade()) {
@@ -860,7 +863,7 @@ pub(super) fn open(ui: &Rc<Ui>, doc: &Rc<Document>, source: SectionDocument) -> 
     root.append(&status_scroll);
     window.set_child(Some(&root));
     let state = Rc::new(Editor {
-        ui: Rc::downgrade(ui),
+        ui: doc.owner.clone(),
         doc: Rc::downgrade(doc),
         window: window.clone(),
         path: source.path().to_path_buf(),

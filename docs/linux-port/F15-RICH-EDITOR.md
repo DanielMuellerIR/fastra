@@ -224,3 +224,11 @@ aller vorbereiteten Ziele wechseln die Ansichten synchron. Ein inzwischen
 geschlossenes Dokument verwirft die gesamte Vorbereitung. Der gemeinsame
 Ansichtsabschluss bewahrt die aktuelle appweite Vorschauwahl. Schreibgeschützte
 Texte sowie die bestehenden Größen-, Zeilen- und Ressourcengrenzen bleiben wirksam.
+
+## Pflichtfeld `base` in `change`-Nachrichten (2026-11-26)
+
+Die ProseMirror-Brücke muss in jeder `change`-Nachricht den vorherigen
+Markdown-Stand als `base` mitsenden. Fehlt das Feld, verwirft macOS die
+Änderung am `base`-Guard und Linux setzt den Editor auf „Synchronisation
+veraltet“. Gegenproben für Brückenänderungen verfolgen eine Bearbeitung bis in
+das native Dokumentmodell.

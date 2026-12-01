@@ -7,6 +7,18 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.12] — 2026-12-01
+
+### Hinzugefügt
+
+- Dokument-Tabs lassen sich per Ziehen in die Tab-Leiste eines anderen Fastra-Fensters verschieben. Ungespeicherte Inhalte ziehen mit. Ist dieselbe Datei im Zielfenster bereits offen, bleiben beide Tabs erhalten.
+
+## [v1.243.11] — 2026-12-01
+
+### Hinzugefügt
+
+- Dateitabs lassen sich unter macOS und Linux innerhalb ihres Fensters umsortieren. Eine Einfügemarke zeigt die Zielposition an. Die geöffnete Datei und ihre ungespeicherten Änderungen bleiben im selben Tab.
+
 ## [v1.243.10] — 2026-12-01
 
 ### Behoben

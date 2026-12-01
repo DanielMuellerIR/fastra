@@ -100,8 +100,8 @@ Capture Groups.
   AppleScript verwendet denselben Controller. Herkunftsgebundene Übergaben übernehmen
   eine eigene Sitzungskopie und zeigen Archivkette und Bindungsgrenzen.
 - **Diff-Bericht**: Fertige Datei- und Git-Vergleiche als UTF-8-Differenzen-Liste exportieren.
-- **Dateien vom Tab ziehen**: Gespeicherte Dokumente als Datei weitergeben; ungespeicherte
-  Editoränderungen bleiben im Editor.
+- **Tabs per Ziehen umsortieren oder in ein anderes Fenster verschieben.**
+  Beim Ziehen in andere Apps wird der letzte gespeicherte Stand der Datei weitergegeben.
 - **Gespeicherte Code-Erklärungen**: Vorbereitete Erklärungen neben syntaxgefärbten
   Quellsnapshots wiedergeben, mit Splitter, Schrittnavigation und Soft Wrap.
 - **Code-Faltung**: Methoden und Kontrollblöcke einklappen, auch in 4D-`.4dm`-Dateien.

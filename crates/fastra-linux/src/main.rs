@@ -11,7 +11,28 @@ use std::{
 mod language;
 use language::Language;
 
+// Das Editorwidget bleibt beim Fensterwechsel erhalten. Dokumentgebundene
+// Rückrufe lösen ihr Fenster über dieselbe schwache Bindung auf.
+#[derive(Clone)]
+struct DocumentOwner(Rc<RefCell<std::rc::Weak<Ui>>>);
+
+impl DocumentOwner {
+    fn new(ui: &Rc<Ui>) -> Self {
+        Self(Rc::new(RefCell::new(Rc::downgrade(ui))))
+    }
+
+    fn upgrade(&self) -> Option<Rc<Ui>> {
+        self.0.borrow().upgrade()
+    }
+
+    fn set(&self, ui: &Rc<Ui>) {
+        *self.0.borrow_mut() = Rc::downgrade(ui);
+    }
+}
+
 struct Document {
+    owner: DocumentOwner,
+    welcome_placeholder: Cell<bool>,
     chrome: RefCell<Option<Rc<chrome::DocumentChrome>>>,
     source_panes: RefCell<Option<Rc<source_panes::Panes>>>,
     syntax_folds: RefCell<Option<Rc<folding::Folds>>>,
@@ -273,6 +294,12 @@ impl Ui {
     fn add_document(self: &Rc<Self>, name: &str, text: &str) {
         self.add_document_with_source(name, text, None);
     }
+    fn add_welcome(self: &Rc<Self>) {
+        self.add_document(self.lang.text("Unbenannt", "Untitled"), "");
+        if let Some(doc) = self.active() {
+            doc.welcome_placeholder.set(true);
+        }
+    }
     fn add_document_with_source(
         self: &Rc<Self>,
         name: &str,
@@ -293,6 +320,8 @@ impl Ui {
             buffer.set_language(Some(&language));
         }
         let doc = Rc::new(Document {
+            owner: DocumentOwner::new(self),
+            welcome_placeholder: Cell::new(false),
             chrome: RefCell::new(None),
             source_panes: RefCell::new(None),
             syntax_folds: RefCell::new(None),
@@ -346,18 +375,18 @@ impl Ui {
         }
         first.upcast_ref::<gtk::Widget>().update_property(&[gtk::accessible::Property::Label(self.lang.text("Quelltext, Ansicht A", "Source text, pane A"))]);
         second.upcast_ref::<gtk::Widget>().update_property(&[gtk::accessible::Property::Label(self.lang.text("Quelltext, Ansicht B", "Source text, pane B"))]);
-        source_panes::guard(self,&doc,&second);
+        source_panes::guard(&doc,&second);
         four_d_completion_view::install(self, &doc, &first);
         four_d_completion_view::install(self, &doc, &second);
         let peers = Rc::new(RefCell::new(Vec::new()));
-        let weak = Rc::downgrade(self);
+        let weak = doc.owner.clone();
         let report: Rc<dyn Fn(rectangle::Error)> = Rc::new(move |error| {
             if let Some(ui) = weak.upgrade() {
                 ui.status.set_text(match error {rectangle::Error::Limit=>ui.lang.text("Rechteckgrenze erreicht: höchstens 2001 Zeilen, 4 MiB Gesamttext und 64 KiB je Ergebniszeile.","Rectangle limit reached: at most 2001 rows, 4 MiB total text and 64 KiB per resulting line."),rectangle::Error::Rows=>ui.lang.text("Spaltenpaste braucht eine Zeile oder genau eine Zeile je ausgewählter Zeile.","Column paste requires one line or exactly one line per selected row."),rectangle::Error::Selection=>ui.lang.text("Rechteckerweiterung benötigt eine Auswahl innerhalb einer logischen Zeile.","Rectangle extension needs a selection within one logical line."),rectangle::Error::Clipboard=>ui.lang.text("Die Zwischenablage konnte nicht übernommen werden. Der Quelltext bleibt unverändert.","The clipboard could not be transferred. Source text is unchanged.")});
             }
         });
         let document = Rc::downgrade(&doc);
-        let owner = Rc::downgrade(self);
+        let owner = doc.owner.clone();
         let ending: Rc<dyn Fn() -> Option<fastra_core::encoding::LineEnding>> = Rc::new(move || {
             let (Some(ui), Some(doc)) = (owner.upgrade(), document.upgrade()) else {
                 return None;
@@ -378,7 +407,7 @@ impl Ui {
         let first_rectangle = rectangle::Rectangle::attach(&first, peers.clone(), report.clone(), ending.clone());
         let second_rectangle = rectangle::Rectangle::attach(&second, peers, report, ending);
         *doc.source_panes.borrow_mut() = Some(source_panes::Panes::install(self,&doc, [&first, &second]));
-        linear_paste::install(self, &doc, [&first, &second]);
+        linear_paste::install(&doc, [&first, &second]);
         doc.rectangles
             .borrow_mut()
             .extend([first_rectangle.clone(), second_rectangle]);
@@ -407,7 +436,7 @@ impl Ui {
         doc.reopen.set_sensitive(false);
         doc.reopen.set_tooltip_text(Some(self.lang.text("Öffnet die Datei mit gewählter Kodierung in einem neuen Tab. Ungesicherte Änderungen im alten Tab bleiben erhalten.", "Opens the file with the selected encoding in a new tab. Unsaved changes in the old tab are retained.")));
         format_row.append(&doc.reopen);
-        let weak = Rc::downgrade(self);
+        let weak = doc.owner.clone();
         let document = Rc::downgrade(&doc);
         doc.reopen.connect_clicked(move |button| {
             let (Some(ui), Some(document)) = (weak.upgrade(), document.upgrade()) else {
@@ -471,8 +500,8 @@ impl Ui {
         let split_doc=Rc::downgrade(&doc);
         split_toggle.connect_toggled(move |b| {right.set_visible(b.is_active());if let Some(doc)=split_doc.upgrade(){source_panes::split(&doc,b.is_active());}});
         let fold_views = [first.downgrade(), second.downgrade()];
-        markdown::positions::install(self, &doc, &first);
-        markdown::positions::install(self, &doc, &second);
+        markdown::positions::install(&doc, &first);
+        markdown::positions::install(&doc, &second);
         let wrap = gtk::CheckButton::with_label(self.lang.text("Zeilenumbruch", "Wrap lines"));
         let navigation_view = first.clone();
         editor_options::install_wrap(&doc, &wrap);
@@ -506,7 +535,7 @@ impl Ui {
         });
         let fold = gtk::Button::with_label(self.lang.text("Auswahl falten", "Fold selection"));
         let document = Rc::downgrade(&doc);
-        let weak = Rc::downgrade(self);
+        let weak = doc.owner.clone();
         fold.connect_clicked(move |button| {
             if let (Some(doc), Some(ui)) = (document.upgrade(), weak.upgrade()) {
                 if !ui.source_read_allowed(&doc) {
@@ -574,7 +603,7 @@ impl Ui {
         let markdown_toggle =
             gtk::CheckButton::with_label(self.lang.text("Markdown-Vorschau", "Markdown preview"));
         let document = Rc::downgrade(&doc);
-        let weak = Rc::downgrade(self);
+        let weak = doc.owner.clone();
         let markdown_split = content.clone();
         let navigation_target = navigation_view.downgrade();
         let unfold_target = fold.downgrade();
@@ -588,7 +617,7 @@ impl Ui {
                 let first_preview = toggle.is_active() && doc.markdown.borrow().is_none();
                 if first_preview {
                     let preview = markdown::MarkdownView::new();
-                    markdown::positions::bind(&preview, &ui, &doc, &navigation_target, &unfold_target);
+                    markdown::positions::bind(&preview, &doc, &navigation_target, &unfold_target);
                     markdown_holder.append(&preview.widget);
                     *doc.markdown.borrow_mut() = Some(preview);
                 }
@@ -622,7 +651,7 @@ impl Ui {
             ))
             .build();
         let document = Rc::downgrade(&doc);
-        let weak = Rc::downgrade(self);
+        let weak = doc.owner.clone();
         refresh.connect_clicked(move |_| {
             if let (Some(doc), Some(ui)) = (document.upgrade(), weak.upgrade()) {
                 if let Some(preview) = doc.markdown.borrow().as_ref() {
@@ -635,7 +664,7 @@ impl Ui {
         let editing_modes = rich_editor::install(self, &doc, &content, &options);
         markdown_inline::install(self, &doc, &pane, [&first, &second]);
         pane.append(&editing_modes);
-        let ui = Rc::downgrade(self);
+        let ui = doc.owner.clone();
         let document = Rc::downgrade(&doc);
         buffer.connect_changed(move |_| {
             let Some(document) = document.upgrade() else {
@@ -652,7 +681,7 @@ impl Ui {
             }
         });
         for observed in [&buffer, &secondary] {
-            let owner = Rc::downgrade(self);
+            let owner = doc.owner.clone();
             observed.connect_mark_set(move |_,_,mark| {
                 if matches!(mark.name().as_deref(), Some("insert"|"selection_bound")) {
                     if let Some(ui) = owner.upgrade() { search_selection::refresh(&ui); }
@@ -671,7 +700,7 @@ impl Ui {
         chrome::document(self, &doc, chrome::DocumentControls { pane: &pane, format: &format_row, options: &options, editor: &editing_modes, split: &split_toggle, wrap: &wrap });
         let header = tab_close::header(self, &doc);
         let index = self.tabs.append_page(&pane, Some(&header));
-        editor_options::markdown_preview::register(self, &doc);
+        editor_options::markdown_preview::register(&doc);
         self.documents.borrow_mut().push(doc);
         self.tabs.set_current_page(Some(index));
         tab_close::remember_active(self);
@@ -699,7 +728,7 @@ impl Ui {
         ));
         *document.format.borrow_mut() = decoded;
         *document.snapshot.borrow_mut() = Some(snapshot);
-        editor_options::restore(self, &document);
+        editor_options::restore(&document);
         *document.watch.borrow_mut() = Some(watch::attach(self, &document));
         document.reopen.set_sensitive(true);
         document.update_label();
@@ -720,7 +749,7 @@ impl Ui {
         while let Some(child) = document.container.first_child() {
             document.container.remove(&child);
         }
-        let weak = Rc::downgrade(self);
+        let weak = document.owner.clone();
         let reopen: Rc<dyn Fn()> = Rc::new(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.load_path_as(reopen_path.clone(), encoding);
@@ -1008,14 +1037,14 @@ impl Ui {
                 while let Some(child) = document.container.first_child() {
                     document.container.remove(&child);
                 }
-                let weak = Rc::downgrade(&ui);
+                let weak = document.owner.clone();
                 let reopen_path = path.clone();
                 let reopen: Rc<dyn Fn()> = Rc::new(move || {
                     if let Some(ui) = weak.upgrade() {
                         ui.load_path(reopen_path.clone());
                     }
                 });
-                let weak_ui = Rc::downgrade(&ui);
+                let weak_ui = document.owner.clone();
                 let weak_doc = Rc::downgrade(&document);
                 let owner: Rc<dyn Fn() -> bool> = Rc::new(move || {
                     let (Some(ui), Some(doc)) = (weak_ui.upgrade(), weak_doc.upgrade())
@@ -2194,7 +2223,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         }
     });
 
-    ui.add_document(lang.text("Unbenannt", "Untitled"), "");
+    ui.add_welcome();
     ui.invalidate();
     chrome::mount(&ui, &toolbar, &document_search, &form, &search);
     go_to_target::install_window(&ui);

@@ -876,7 +876,7 @@ impl State {
                                 *doc.original.borrow_mut() = restored.decoded.text().to_owned();
                                 *doc.format.borrow_mut() = Arc::new(restored.decoded);
                                 *doc.snapshot.borrow_mut() = restored.snapshot;
-                                super::editor_options::restore(&ui, &doc);
+                                super::editor_options::restore(&doc);
                                 doc.buffer.set_modified(restored.record.dirty || stale);
                                 doc.reopen.set_sensitive(doc.snapshot.borrow().is_some());
                                 let format=super::document_view::format_text(&doc.format.borrow(),&restored.record.text,ui.lang);

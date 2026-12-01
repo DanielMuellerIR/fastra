@@ -50,6 +50,20 @@ final class SourcePaneRegistry: ObservableObject {
     @MainActor func select(_ pane: SourcePaneID) {
         if activePane != pane { activePane = pane }
     }
+
+    @MainActor func copyViewport(for documentID: UUID, to destination: SourcePaneRegistry) {
+        for pane in [SourcePaneID.primary, .secondary] {
+            let source = memory(for: pane)
+            let target = destination.memory(for: pane)
+            let positions = source.cursorMemoryTabID == documentID
+                ? (source.editorState.cursorPositions ?? []) : source.cursorMemory.positions(for: documentID)
+            let offset = view(for: pane, documentID: documentID)?.enclosingScrollView?.contentView.bounds.origin
+                ?? source.scrollMemory.offset(for: documentID)
+            target.cursorMemory.remember(positions, for: documentID)
+            target.scrollMemory.remember(offset, for: documentID)
+        }
+    }
+
     @MainActor func preferred(in root: NSView, documentID: UUID?) -> TextView? {
         if let first = root.window?.firstResponder as? TextView, first.isDescendant(of: root),
            allowsTargeting(first, documentID: documentID) { return first }

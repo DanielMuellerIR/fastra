@@ -14,7 +14,14 @@ pub(super) fn handle(ui: &Ui, doc: &Document) -> gtk::Widget {
     }
     panic!("missing native file drag icon")
 }
-fn xid(widget: &gtk::Widget) -> String {
+pub(super) fn title(ui: &Ui, doc: &Document) -> gtk::Widget {
+    let row = crate::chrome::tab_header(ui, doc);
+    crate::chrome::children(&row)
+        .into_iter()
+        .find(|child| child.has_css_class("tab-select"))
+        .expect("visible tab title")
+}
+pub(super) fn xid(widget: &gtk::Widget) -> String {
     let surface = widget.native().unwrap().surface().unwrap();
     let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_surface_get_xid".as_ptr()) };
     assert!(!symbol.is_null());
@@ -292,7 +299,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                 let target_id = std::fs::read_to_string(&ready).unwrap();
                 target_id.trim().parse::<u64>().unwrap();
                 native_drag(
-                    handle(&ui, &doc).upcast_ref(),
+                    &title(&ui, &doc),
                     target_id.trim().to_owned(),
                     "175".into(),
                     "75".into(),

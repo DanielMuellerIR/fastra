@@ -3,7 +3,7 @@ use super::*;
 use gtk::gio;
 mod controls;
 mod store;
-type Owner = (Weak<Ui>, Weak<Document>);
+type Owner = (crate::DocumentOwner, Weak<Document>);
 struct State {
     shown: Cell<bool>,
     loaded: Cell<bool>,
@@ -182,8 +182,8 @@ pub(crate) fn apply_document(ui: &Rc<Ui>, doc: &Rc<Document>) {
         state.set_document(ui, doc, state.shown.get());
     }
 }
-fn refresh_later(ui: &Rc<Ui>, doc: &Rc<Document>) {
-    let ui = Rc::downgrade(ui);
+fn refresh_later(doc: &Rc<Document>) {
+    let ui = doc.owner.clone();
     let doc = Rc::downgrade(doc);
     glib::idle_add_local_once(move || {
         if let (Some(ui), Some(doc)) = (ui.upgrade(), doc.upgrade()) {
@@ -192,28 +192,26 @@ fn refresh_later(ui: &Rc<Ui>, doc: &Rc<Document>) {
         }
     });
 }
-pub(crate) fn register(ui: &Rc<Ui>, doc: &Rc<Document>) {
+pub(crate) fn register(doc: &Rc<Document>) {
     {
         let state = state();
         let mut documents = state.documents.borrow_mut();
         documents.retain(|(ui, doc)| ui.upgrade().is_some() && doc.upgrade().is_some());
-        documents.push((Rc::downgrade(ui), Rc::downgrade(doc)));
+        documents.push((doc.owner.clone(), Rc::downgrade(doc)));
     }
-    let owner = Rc::downgrade(ui);
     let document = Rc::downgrade(doc);
     doc.container.connect_map(move |_| {
-        if let (Some(ui), Some(doc)) = (owner.upgrade(), document.upgrade()) {
-            refresh_later(&ui, &doc);
+        if let Some(doc) = document.upgrade() {
+            refresh_later(&doc);
         }
     });
-    let owner = Rc::downgrade(ui);
     let document = Rc::downgrade(doc);
     doc.buffer.connect_language_notify(move |_| {
-        if let (Some(ui), Some(doc)) = (owner.upgrade(), document.upgrade()) {
-            refresh_later(&ui, &doc);
+        if let Some(doc) = document.upgrade() {
+            refresh_later(&doc);
         }
     });
-    refresh_later(ui, doc);
+    refresh_later(doc);
 }
 pub(crate) fn record_toggle(ui: &Rc<Ui>, doc: &Rc<Document>) {
     let state = state();

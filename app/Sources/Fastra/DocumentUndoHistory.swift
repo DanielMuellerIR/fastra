@@ -27,6 +27,7 @@ final class DocumentUndoHistory: Hashable {
     }
 
     var isPerformingAction: Bool { storage?.isUndoing == true || storage?.isRedoing == true }
+    var hasHistory: Bool { storage?.canUndo == true || storage?.canRedo == true }
 
     func whenIdle(_ action: @escaping () -> Void) {
         if let storage { storage.fastraWhenIdle(action) }

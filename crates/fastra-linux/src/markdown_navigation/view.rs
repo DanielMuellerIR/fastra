@@ -12,9 +12,9 @@ pub(crate) struct View {
     pub popup: gtk::Popover,
     pub back: gtk::Button,
     pub forward: gtk::Button,
-    pub(super) ui: Weak<Ui>,
+    pub(super) ui: crate::DocumentOwner,
     pub(super) doc: Weak<Document>,
-    pub(super) history: Rc<History>,
+    history: RefCell<Rc<History>>,
     pub(super) rich: Option<Weak<rich_editor::RichEditor>>,
     pub(super) unfold: glib::WeakRef<gtk::Button>,
     pub(super) headings: RefCell<Vec<Heading>>,
@@ -137,9 +137,9 @@ impl View {
             popup,
             back,
             forward,
-            ui: Rc::downgrade(ui),
+            ui: doc.owner.clone(),
             doc: Rc::downgrade(doc),
-            history: history.clone(),
+            history: RefCell::new(history.clone()),
             unfold,
             rich,
             headings: RefCell::new(vec![]),
@@ -210,14 +210,16 @@ impl View {
             if let Some(view) = weak.upgrade() {
                 let heading = view.headings.borrow().get(position as usize).cloned();
                 if let Some(heading) = heading {
-                    view.history.jump(&view, heading);
+                    let history = view.history.borrow().clone();
+                    history.jump(&view, heading);
                 }
             }
         });
         for (button, delta) in [(&view.back, -1), (&view.forward, 1)] {
-            let weak = Rc::downgrade(&history);
+            let weak = Rc::downgrade(&view);
             button.connect_clicked(move |_| {
-                if let Some(history) = weak.upgrade() {
+                if let Some(view) = weak.upgrade() {
+                    let history = view.history.borrow().clone();
                     history.move_by(delta);
                 }
             });
@@ -375,11 +377,19 @@ impl View {
     }
     pub(super) fn controls(&self) {
         let supported = self.doc.upgrade().is_some_and(|d| supported(&d));
+        let history = self.history.borrow();
         self.menu.set_sensitive(supported);
         self.root
-            .set_visible(supported || (self.history.can_move(-1) || self.history.can_move(1)));
-        self.back.set_sensitive(self.history.can_move(-1));
-        self.forward.set_sensitive(self.history.can_move(1));
+            .set_visible(supported || history.can_move(-1) || history.can_move(1));
+        self.back.set_sensitive(history.can_move(-1));
+        self.forward.set_sensitive(history.can_move(1));
+    }
+    pub(crate) fn change_history(self: &Rc<Self>, ui: &Rc<Ui>) {
+        let history = history::get(ui);
+        let previous = self.history.replace(history.clone());
+        previous.views.borrow_mut().retain(|view| view.as_ptr() != Rc::as_ptr(self));
+        history.views.borrow_mut().push(Rc::downgrade(self));
+        self.controls();
     }
     pub(crate) fn rich_position(&self, index: Option<usize>) {
         self.set_current(index.filter(|n| *n < self.headings.borrow().len()));

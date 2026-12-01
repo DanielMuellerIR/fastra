@@ -122,6 +122,12 @@ final class DocumentFileLoads {
 
     func invalidateAll() { generations.removeAll() }
 
+    func isReading(tabID: UUID) -> Bool {
+        initialReads.values.contains { $0.tabID == tabID }
+            || hashReads.values.contains { $0.tabID == tabID }
+            || reloadReads.values.contains { $0.target.id == tabID }
+    }
+
     func remove(tabID: UUID) {
         cancelPreview(tabID: tabID)
         generations.removeValue(forKey: tabID)

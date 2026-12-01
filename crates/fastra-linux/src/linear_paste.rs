@@ -14,7 +14,7 @@ pub(super) fn test_counts() -> (u64, u64) {
 }
 
 struct Binding {
-    ui: Weak<Ui>,
+    ui: crate::DocumentOwner,
     doc: Weak<Document>,
     views: [glib::WeakRef<sourceview5::View>; 2],
     pane: Cell<usize>,
@@ -91,6 +91,7 @@ impl Binding {
         let target = view.buffer();
         let selection = selection(&target);
         let ticket = ui.close_ticket.borrow().clone();
+        let origin = Rc::downgrade(&ui);
         let request = rectangle::clipboard::Request::bounded(
             if primary_at.is_some() {
                 view.primary_clipboard()
@@ -127,7 +128,7 @@ impl Binding {
                 (Some(before), Some(after)) => Weak::ptr_eq(before, after),
                 _ => false,
             };
-            if doc.revision.get() != revision || view.buffer() != target || selection != self::selection(&target) || !same_ticket {
+            if origin.as_ptr() != Rc::as_ptr(&ui) || doc.revision.get() != revision || view.buffer() != target || selection != self::selection(&target) || !same_ticket {
                 return;
             }
             binding.pending.borrow_mut().take();
@@ -237,9 +238,9 @@ fn replacement(
     planned.push_str(&source[end..]);
     text_limits::validate(&planned, lang)
 }
-pub(super) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, views: [&sourceview5::View; 2]) {
+pub(super) fn install(doc: &Rc<Document>, views: [&sourceview5::View; 2]) {
     let binding = Rc::new(Binding {
-        ui: Rc::downgrade(ui),
+        ui: doc.owner.clone(),
         doc: Rc::downgrade(doc),
         views: views.map(|view| view.downgrade()),
         pane: Cell::new(0),

@@ -5,6 +5,7 @@ use gtk::glib;
 use std::rc::Rc;
 
 mod file_drag;
+pub(super) use file_drag::content as file_drag_content;
 
 fn position(ui: &Ui, doc: &Rc<Document>) -> Option<usize> {
     ui.documents
@@ -44,6 +45,7 @@ pub(super) fn header(ui: &Rc<Ui>, doc: &Rc<Document>) -> gtk::Box {
     let select = gtk::Button::builder().child(&label).has_frame(false).build();
     select.add_css_class("tab-select");
     super::tab_comparison::install_selection(ui, doc, &select, &row);
+    super::chrome::tab_reorder::install_source(ui, doc, &select, false);
     let weak_ui = Rc::downgrade(ui);
     let weak_doc = Rc::downgrade(doc);
     select.connect_clicked(move |_| {
@@ -317,11 +319,19 @@ mod drag_gui_test;
 #[cfg(debug_assertions)]
 mod view_drag_gui_test;
 #[cfg(debug_assertions)]
+mod reorder_gui_test;
+#[cfg(debug_assertions)]
+mod move_gui_test;
+#[cfg(debug_assertions)]
 pub(super) fn selftest(ui: Rc<Ui>) {
     if std::env::var_os("FASTRA_TAB_FILE_DRAG_VIEWS_SELFTEST").is_some() {
         view_drag_gui_test::run(ui);
     } else if std::env::var_os("FASTRA_TAB_FILE_DRAG_SELFTEST").is_some() {
         drag_gui_test::run(ui);
+    } else if std::env::var_os("FASTRA_TAB_REORDER_SELFTEST").is_some() {
+        reorder_gui_test::run(ui);
+    } else if std::env::var_os("FASTRA_TAB_MOVE_SELFTEST").is_some() {
+        move_gui_test::run(ui);
     } else if std::env::var_os("FASTRA_TAB_CLOSE_OTHERS_SELFTEST").is_some() {
         super::tab_close_others::selftest(ui);
     } else {

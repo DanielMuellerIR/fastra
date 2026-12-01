@@ -79,9 +79,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.243.10</string>
+	<string>1.243.12</string>
 	<key>CFBundleVersion</key>
-	<string>556</string>
+	<string>558</string>
 	<key>FastraVersionDate</key>
 	<string>2026-12-01</string>
 	<key>LSApplicationCategoryType</key>
@@ -108,5 +108,16 @@
 	<true/>
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>de.dm0.fastra.tab-reorder</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

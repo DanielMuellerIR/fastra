@@ -67,6 +67,9 @@ struct ContentView: View {
         // Dateien → Tabs, Ordner → Projekt. Der Hook sitzt an der gemeinsamen
         // Fensterwurzel und funktioniert in jedem Inhaltszustand.
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            // Ein Tab-Drag dieses Prozesses gehört der Tableiste, auch wenn
+            // diese den Tab wegen eines Konflikts ablehnt.
+            guard TabDragSession.shared.current == nil else { return false }
             loadDroppedItems(from: providers)
             return true
         }

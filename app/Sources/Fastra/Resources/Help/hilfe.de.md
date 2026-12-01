@@ -121,6 +121,17 @@ Die Fähigkeit zum sicheren atomaren Dateiaustausch wird unabhängig davon
 geprüft. Fehlt sie, erklärt Fastra den Abbruch und lässt die betroffene
 Ausgangsdatei erhalten; es gibt keinen unsicheren Schreib-Rückfall.
 
+Ziehe einen Tab innerhalb der Tab-Leiste an die gewünschte Stelle. Die
+Einfügemarke zeigt, wo er beim Loslassen landet. Das funktioniert auch mit
+ungespeicherten Tabs. Ziehe einen Dokument-Tab in die Tab-Leiste eines
+anderen Fensters, um ihn dorthin zu verschieben. Er wird dort aktiv und nimmt
+seine ungespeicherten Änderungen mit. Ist dieselbe Datei im Ziel schon offen,
+bleiben beide Tabs an ihrem Platz.
+
+Im visuellen Markdown-Editor beginnt die Rücknahme nach dem Fensterwechsel mit
+einem neuen Verlauf. Fastra übernimmt eine visuelle Bearbeitung nur, wenn sie
+sich ohne sichtbaren Verlust als Markdown übertragen lässt.
+
 Gespeicherte Dokumente kannst du direkt vom Tab in den Finder oder eine andere
 App ziehen. Bei ungespeicherten Änderungen wird die **gespeicherte Fassung**
 weitergegeben; der Tooltip erklärt das. Der Editor wird dabei nicht gespeichert.
@@ -2187,9 +2198,16 @@ Das Fastra-Menü rechts oben enthält die bisherigen Datei-, Werkzeug-, Hilfe- u
 
 ## Linux: Dateien ziehen und Markdown-Quelltext
 
-Gespeicherte Dateien aus Tabs ziehen
+Tabs umsortieren und gespeicherte Dateien weitergeben
 
-Der Dateigriff neben dem Namen eines gespeicherten Tabs lässt sich in den Dateimanager oder eine andere Anwendung ziehen. Übergeben wird die vorhandene Datei, nicht der ungesicherte Editorpuffer. Bei ungespeicherten Änderungen nennt der Hinweis ausdrücklich den letzten gespeicherten Stand. Ungespeicherte neue Tabs besitzen keinen Dateigriff. Bei Hex- und Abschnittsansichten wird die ganze gespeicherte Datei übergeben, nicht nur der sichtbare Ausschnitt. Ist die Quelle entfernt oder nicht mehr als Datei verfügbar, erklärt Fastra den Fehler.
+Ziehe einen Tab innerhalb der Tab-Leiste an die gewünschte Stelle. Die
+Einfügemarke zeigt, wo er beim Loslassen landet. Das funktioniert auch mit
+ungespeicherten Tabs. Ziehe einen Dokument-Tab in die Tab-Leiste eines
+anderen Fensters, um ihn dorthin zu verschieben. Er wird dort aktiv und nimmt
+seine ungespeicherten Änderungen mit. Ist dieselbe Datei im Ziel schon offen,
+bleiben beide Tabs an ihrem Platz.
+
+Ziehe den Tab-Namen oder den Dateigriff neben einem gespeicherten Tab in den Dateimanager oder eine andere Anwendung. Übergeben wird der letzte gespeicherte Stand der Datei. Bei Hex- und Abschnittsansichten wird die ganze gespeicherte Datei übergeben. Ist die Quelle entfernt oder nicht mehr als Datei verfügbar, erklärt Fastra den Fehler.
 
 Markdown-Auszeichnungen im Quelltext
 

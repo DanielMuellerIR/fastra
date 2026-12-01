@@ -130,7 +130,7 @@ fn allowed(buffer: &gtk::TextBuffer, edits: &[Edit]) -> bool {
     }
     true
 }
-pub(super) fn install(view: &sourceview5::View, ui: &Rc<Ui>) {
+pub(super) fn install(view: &sourceview5::View, ui: &crate::DocumentOwner) {
     if !super::native_input_enabled() {
         return;
     }
@@ -166,7 +166,7 @@ pub(super) fn install(view: &sourceview5::View, ui: &Rc<Ui>) {
         line_bytes
     );
     let weak = buffer.downgrade();
-    let ui = Rc::downgrade(ui);
+    let ui = ui.clone();
     buffer.connect_local("fastra-preflight-edits-v1", false, move |values| {
         let valid = (|| {
             let buffer = weak.upgrade()?;

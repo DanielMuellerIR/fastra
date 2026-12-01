@@ -343,7 +343,7 @@ pub struct RichEditor {
     pub view: webkit6::WebView,
     status: gtk::Label,
     document: std::rc::Weak<Document>,
-    ui: std::rc::Weak<Ui>,
+    ui: crate::DocumentOwner,
     session: String,
     source_preview: bool,
     expected: RefCell<String>,
@@ -483,7 +483,7 @@ impl RichEditor {
             view,
             status,
             document: Rc::downgrade(doc),
-            ui: Rc::downgrade(ui),
+            ui: doc.owner.clone(),
             session,
             source_preview: doc.markdown_toggle.borrow().as_ref().is_some_and(|preview|preview.is_active()),
             expected: RefCell::new(source),
@@ -501,7 +501,7 @@ impl RichEditor {
         asset_drop::install(&editor);
         navigation::install(&editor, &toolbar);
         let snippets = chrome::icon("fastra-snippets-symbolic", ui.lang.text("Textbausteine…", "Text snippets…"));
-        let owner = Rc::downgrade(ui);
+        let owner = doc.owner.clone();
         snippets.connect_clicked(move |_| {
             if let Some(ui) = owner.upgrade() { crate::workflow_view::show(&ui, true); }
         });
@@ -1112,6 +1112,11 @@ impl RichEditor {
         self.ready.get() && !self.busy.get() && !self.failed.get() && self.current().is_some()
     }
     pub(super) fn pending(&self) -> bool { self.busy.get() || self.clipboard_busy.get() }
+    pub(super) fn change_outline_history(&self, ui: &Rc<Ui>) {
+        if let Some(view) = self.outline.borrow().as_ref() {
+            view.change_history(ui);
+        }
+    }
     pub(super) fn close_stamp(&self) -> CloseStamp {
         (self.ready.get(),self.active.get(),self.busy.get(),self.failed.get(),self.revision.get(),self.input_revision.get(),self.operation.get(),self.clipboard_request.get(),self.clipboard_busy.get())
     }
@@ -1148,7 +1153,7 @@ pub fn install(
     stack.add_named(source, Some("source"));
     let toggle = gtk::CheckButton::with_label(ui.lang.text("Rich-Markdown", "Rich Markdown"));
     *doc.rich_toggle.borrow_mut() = Some(toggle.clone());
-    let weak_ui = Rc::downgrade(ui);
+    let weak_ui = doc.owner.clone();
     let weak_doc = Rc::downgrade(doc);
     let stack_copy = stack.clone();
     let source_options = options.clone();
@@ -1176,7 +1181,7 @@ pub fn install(
                     stack_copy.set_visible_child_name("rich");
                     let discard=gtk::Button::with_label(ui.lang.text("Rich-Ansicht verwerfen …","Discard rich view …"));
                     discard.set_tooltip_text(Some(ui.lang.text("Nur nach Bestätigung: zum aktuellen Quellpuffer wechseln; nicht synchronisierte Rich-Eingaben gehen verloren.","After confirmation only: return to the current source buffer; unsynchronized rich input is lost.")));
-                    let source_display=source_display.clone();let weak_editor=Rc::downgrade(&editor);let weak_doc=Rc::downgrade(&doc);let weak_ui=Rc::downgrade(&ui);
+                    let source_display=source_display.clone();let weak_editor=Rc::downgrade(&editor);let weak_doc=Rc::downgrade(&doc);let weak_ui=doc.owner.clone();
                     discard.connect_clicked(move |_|{
                         let (Some(editor),Some(doc),Some(ui))=(weak_editor.upgrade(),weak_doc.upgrade(),weak_ui.upgrade())else{return;};
                         if editor.busy.get()||doc.saving.get(){return;}

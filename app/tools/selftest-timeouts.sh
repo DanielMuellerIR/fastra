@@ -22,6 +22,8 @@ snippetfiles 180 -
 leakscenario 120 -
 controlhost 130 -
 tabfiledrag 60 -
+tabreorder 45 -
+tabtransfer 45 -
 diffexport 120 -
 githistory - FASTRA_GITHISTORY_REVIEW_DIR
 markdownimportui - FASTRA_MARKDOWN_IMPORT_REVIEW_DIR'

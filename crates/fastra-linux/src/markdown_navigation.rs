@@ -8,6 +8,15 @@ pub(super) use history::History;
 pub(crate) use history::{begin_request, prepare_point, PreparedPoint};
 pub(super) use view::View;
 
+pub(super) fn document_owner_changed(doc: &Document, target: &Rc<Ui>) {
+    if let Some(view) = doc.outline.borrow().as_ref() {
+        view.change_history(target);
+    }
+    if let Some(editor) = doc.rich.borrow().as_ref() {
+        editor.change_outline_history(target);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Heading {
     pub level: u8,

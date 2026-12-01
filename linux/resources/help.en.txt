@@ -372,9 +372,11 @@ The matching optional Linux runtime candidate checks final GTK text commits and 
 Ordinary Return with automatic indentation in a linear source view is also checked before changing the text and undone as one action. This applies to the built-in indenter and unconsumed input. Keys already handled by an input method remain outside this contract; rectangle Return keeps its previous behavior. Newly inserted Return characters remain LF internally, while existing CRLF bytes are preserved.
 
 
-Drag saved files from tabs
+Reorder tabs and share saved files
 
-The file handle beside a saved tab name can be dragged into the file manager or another application. It passes the existing file, not the unsaved editor buffer. When changes are unsaved, the hint explicitly identifies the last saved version. New unsaved tabs have no file handle. Hex and section views pass the whole saved file, not just the visible portion. Fastra explains when the source was removed or is no longer available as a file.
+Drag a tab along the tab bar to reorder it. The insertion marker shows where it will land. Drag a document tab to another window's tab bar to move it there. It becomes active and carries its unsaved changes. If the file is already open in the destination, both tabs stay where they are.
+
+Drag the tab name or the file handle beside a saved tab into the file manager or another application. This passes the last saved version. Hex and section views pass the whole saved file. Fastra explains when the source was removed or is no longer available as a file.
 
 Markdown formatting in source text
 

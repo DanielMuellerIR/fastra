@@ -95,3 +95,12 @@ Bereits die erste Anzeige und jede Einfügung binden die geprüften Bildbytes an
 eine versionierte Adresse. Trifft eine alte Kopiermeldung erst nach einem
 Bildwechsel ein, wird sie abgewiesen. Interne Adresswechsel verändern keinen
 ursprünglichen Markdown-Block.
+
+## History-Gruppen für Bildschritte vor `state.apply` trennen (2026-11-26)
+
+Für Bild-Undo kommt `closeHistory` aus `appendTransaction` zu spät, weil der
+Bildschritt zu diesem Zeitpunkt bereits der vorherigen Text-History-Gruppe
+zugeordnet wurde. Bild-ID-Änderungen deshalb vor `state.apply(tr)` erkennen und
+die History-Gruppe auf beiden Seiten des Bildschritts trennen, damit Undo ein
+gelöschtes Bild wiederherstellt, ohne die unmittelbar vorherige Texteingabe zu
+entfernen.

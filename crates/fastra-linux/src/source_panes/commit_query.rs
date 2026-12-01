@@ -86,13 +86,13 @@ fn allowed(buffer: &sourceview5::Buffer, text: &str, start: i32, end: i32) -> bo
     }
     line.checked_add(suffix).is_some_and(|n| n <= limit)
 }
-pub(super) fn install(view: &sourceview5::View, ui: &Rc<Ui>) {
+pub(super) fn install(view: &sourceview5::View, ui: &crate::DocumentOwner) {
     super::delete_query::install(view, ui);
     if !super::native_input_enabled() || !available() {
         return;
     }
     let weak = view.downgrade();
-    let ui = Rc::downgrade(ui);
+    let ui = ui.clone();
     view.connect_local("preflight-commit",false,move|values|{
         let valid=(||{let view=weak.upgrade()?;let buffer=view.buffer().downcast::<sourceview5::Buffer>().ok()?;let text=values[1].get::<String>().ok()?;let start=values[2].get::<i32>().ok()?;let end=values[3].get::<i32>().ok()?;Some(allowed(&buffer,&text,start,end))})().unwrap_or(false);
         if !valid{if let Some(ui)=ui.upgrade(){ui.status.set_text(ui.lang.text("Das Ergebnis überschreitet die Texteditorgrenze von 32 MiB oder 64 KiB je logischer Zeile. Keine Änderung übernommen.","The result exceeds the text editor limit of 32 MiB or 64 KiB per logical line. No change was applied."));}}

@@ -54,7 +54,7 @@ pub(super) fn reset(ui: &Rc<Ui>, project: Option<std::path::PathBuf>) {
                 permit.cancel();
                 return;
             }
-            ui.add_document(ui.lang.text("Unbenannt", "Untitled"), "");
+            ui.add_welcome();
             let scratch = ui.active().unwrap();
             tab_close::remove_approved_others(&ui, &scratch, &documents);
             let old_project = ui.project.borrow_mut().take();

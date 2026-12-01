@@ -1782,8 +1782,11 @@
 "Umwandlung abgebrochen. Es wurde nichts übernommen." = "Conversion cancelled. Nothing was imported.";
 "Die Umwandlung hat ihr Zeitlimit erreicht. Es wurde nichts übernommen." = "The conversion reached its time limit. Nothing was imported.";
 
-"Datei ziehen — verwendet die gespeicherte Fassung ohne die ungespeicherten Änderungen." = "Drag file — uses the saved version without the unsaved changes.";
-"Datei vom Tab in den Finder oder eine andere App ziehen." = "Drag the file from its tab into Finder or another app.";
+"Zum Umsortieren in der Tab-Leiste ziehen." = "Drag within the tab bar to reorder.";
+"Zum Umsortieren oder in die Tab-Leiste eines anderen Fensters ziehen." = "Drag to reorder or move to the tab bar of another window.";
+"In eine Tab-Leiste ziehen zum Verschieben. In andere Apps ziehen zum Weitergeben der gespeicherten Datei." = "Drag to a tab bar to move. Drag to another app to share the saved file.";
+"Tab konnte nicht verschoben werden" = "Could not move tab";
+"Der Tab bleibt im bisherigen Fenster. Schließe eine laufende Bearbeitung ab und versuche es erneut." = "The tab stays in its current window. Finish any editing in progress and try again.";
 
 "Fastra — Differenzen-Liste" = "Fastra — Differences List";
 

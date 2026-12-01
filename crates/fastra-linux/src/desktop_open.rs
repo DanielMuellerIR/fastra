@@ -222,6 +222,12 @@ pub(super) fn install(ui: &Rc<Ui>) {
         gtk::gdk::DragAction::COPY,
     );
     target.set_propagation_phase(gtk::PropagationPhase::Capture);
+    // Fastra-Tabs werden ausschließlich von der Tableiste angenommen.
+    target.connect_accept(move |target, drop| {
+        drop.actions().intersects(target.actions())
+            && drop.formats().contains_type(gtk::gdk::FileList::static_type())
+            && !super::chrome::tab_reorder::is_tab_drag(drop)
+    });
     let weak=Rc::downgrade(ui);
     target.connect_drop(move |_, value, x, y| {
         if crate::application_lifecycle::quit_prompt_active() {

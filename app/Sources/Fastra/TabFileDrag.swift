@@ -1,7 +1,11 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum TabFileDrag {
+    static let tabType = UTType(exportedAs: "de.dm0.fastra.tab-reorder")
+    static let pasteboardType = NSPasteboard.PasteboardType(tabType.identifier)
+
     static func fileURL(for tab: EditorTab) -> URL? {
         guard !tab.isLoading, !tab.externalFileUnavailable,
               tab.gitKind == nil, tab.gitSnapshotRequest == nil,
@@ -11,14 +15,89 @@ enum TabFileDrag {
     }
 
     static func hint(for tab: EditorTab) -> String {
-        guard fileURL(for: tab) != nil else { return "" }
-        return tab.hasUnsavedChanges
-            ? L10n.string("Datei ziehen — verwendet die gespeicherte Fassung ohne die ungespeicherten Änderungen.")
-            : L10n.string("Datei vom Tab in den Finder oder eine andere App ziehen.")
+        guard tab.supportsWindowTransfer else {
+            return L10n.string("Zum Umsortieren in der Tab-Leiste ziehen.")
+        }
+        guard fileURL(for: tab) != nil else {
+            return L10n.string("Zum Umsortieren oder in die Tab-Leiste eines anderen Fensters ziehen.")
+        }
+        return L10n.string("In eine Tab-Leiste ziehen zum Verschieben. In andere Apps ziehen zum Weitergeben der gespeicherten Datei.")
+    }
+}
+
+@MainActor
+final class TabDragSession: ObservableObject {
+    static let shared = TabDragSession()
+
+    @MainActor final class Drag {
+        let token = UUID()
+        let tabID: UUID
+        let documentID: UUID
+        weak var source: Workspace?
+        weak var window: NSWindow?
+
+        init(tab: EditorTab, source: Workspace, window: NSWindow) {
+            tabID = tab.id
+            documentID = tab.documentID
+            self.source = source
+            self.window = window
+        }
+
+        func accepts(_ target: Workspace) -> Bool {
+            guard let source, let window, window.isVisible,
+                  WorkspaceWindowRegistry.workspace(for: window) === source else { return false }
+            if source === target {
+                return source.tabs.contains { $0.id == tabID && $0.documentID == documentID }
+            }
+            return source.canTransferTab(id: tabID, documentID: documentID, to: target)
+        }
+
+        func drop(in target: Workspace, before neighbor: UUID?) -> Bool {
+            guard let source, accepts(target) else { return false }
+            if source === target {
+                source.moveTab(id: tabID, before: neighbor)
+                return true
+            }
+            guard let destinationWindow = CommandTargeting.documentWindow(for: target) else { return false }
+            return source.transferTab(id: tabID, documentID: documentID, to: target, before: neighbor) {
+                [weak window, weak destinationWindow] in
+                guard let window, let destinationWindow else { return false }
+                return window.isVisible && destinationWindow.isVisible
+                    && window.attachedSheet == nil && destinationWindow.attachedSheet == nil
+                    && WorkspaceWindowRegistry.workspace(for: window) === source
+                    && WorkspaceWindowRegistry.workspace(for: destinationWindow) === target
+            } completion: { [weak destinationWindow] succeeded in
+                guard let destinationWindow, destinationWindow.isVisible,
+                      WorkspaceWindowRegistry.workspace(for: destinationWindow) === target else { return }
+                if succeeded {
+                    destinationWindow.makeKeyAndOrderFront(nil)
+                } else {
+                    target.saveSafetyWarningHandler(
+                        L10n.string("Tab konnte nicht verschoben werden"),
+                        L10n.string("Der Tab bleibt im bisherigen Fenster. Schließe eine laufende Bearbeitung ab und versuche es erneut.")
+                    )
+                }
+            }
+        }
+    }
+
+    @Published private(set) var current: Drag?
+
+    func begin(tabID: UUID, in window: NSWindow?) -> Drag? {
+        guard let window, let source = WorkspaceWindowRegistry.workspace(for: window),
+              let tab = source.tabs.first(where: { $0.id == tabID }) else { return nil }
+        let drag = Drag(tab: tab, source: source, window: window)
+        current = drag
+        return drag
+    }
+
+    func end(_ drag: Drag?) {
+        if current === drag { current = nil }
     }
 }
 
 struct TabFileDragModifier: ViewModifier {
+    let tabID: UUID
     let url: URL?
     let closeAreaWidth: CGFloat
     let help: String
@@ -26,32 +105,27 @@ struct TabFileDragModifier: ViewModifier {
     let onExtendSelection: () -> Void
     let onPathMenu: () -> Void
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if let url {
-            content.overlay {
-                TabFileDragSurface(url: url, help: help) { flags in
-                    if flags.contains(.command) { onPathMenu() }
-                    else if flags.contains(.shift) { onExtendSelection() }
-                    else { onSelect() }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.trailing, closeAreaWidth)
+    func body(content: Content) -> some View {
+        content.overlay {
+            TabFileDragSurface(tabID: tabID, url: url, help: help) { flags in
+                if flags.contains(.command) { onPathMenu() }
+                else if flags.contains(.shift) { onExtendSelection() }
+                else { onSelect() }
             }
-        } else {
-            content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.trailing, closeAreaWidth)
         }
     }
 }
 
 private struct TabFileDragSurface: NSViewRepresentable {
-    let url: URL
+    let tabID: UUID
+    let url: URL?
     let help: String
     let onClick: (NSEvent.ModifierFlags) -> Void
 
     func makeNSView(context: Context) -> TabFileDragView {
-        let view = TabFileDragView(url: url, onClick: onClick)
-        view.toolTip = help
-        return view
+        TabFileDragView(tabID: tabID)
     }
 
     func updateNSView(_ view: TabFileDragView, context: Context) {
@@ -66,17 +140,19 @@ private struct TabFileDragSurface: NSViewRepresentable {
     }
 }
 
-/// Die Fläche bildet den sichtbaren Dateiteil des Tabs ab. SwiftUIs nativer
+/// Die Fläche bildet den sichtbaren Auswahlbereich des Tabs ab. SwiftUIs nativer
 /// Button bleibt für Darstellung, Tastatur und Bedienungshilfen erhalten.
 private final class TabFileDragView: NSView, NSDraggingSource {
-    var url: URL
-    var onClick: (NSEvent.ModifierFlags) -> Void
-    private var press: (point: NSPoint, url: URL)?
+    private let tabID: UUID
+    var url: URL?
+    var onClick: ((NSEvent.ModifierFlags) -> Void)?
+    private var drag: TabDragSession.Drag?
+    private var press: (point: NSPoint, url: URL?)?
+    private var exportsFile = false
     var onDragStart: (() -> Void)?
 
-    init(url: URL, onClick: @escaping (NSEvent.ModifierFlags) -> Void) {
-        self.url = url
-        self.onClick = onClick
+    init(tabID: UUID) {
+        self.tabID = tabID
         super.init(frame: .zero)
     }
 
@@ -103,7 +179,16 @@ private final class TabFileDragView: NSView, NSDraggingSource {
                     event.locationInWindow.y - press.point.y) >= 4 else { return }
         self.press = nil
         onDragStart?()
-        let item = NSDraggingItem(pasteboardWriter: press.url as NSURL)
+        // Die Tableiste akzeptiert nur den Tab-Typ. Finder und andere
+        // Dateiziele erhalten weiterhin die URL des gespeicherten Dokuments.
+        let payload = NSPasteboardItem()
+        drag = TabDragSession.shared.begin(tabID: tabID, in: window)
+        if let drag {
+            payload.setString(drag.token.uuidString, forType: TabFileDrag.pasteboardType)
+        }
+        if let url = press.url { payload.setString(url.absoluteString, forType: .fileURL) }
+        exportsFile = press.url != nil
+        let item = NSDraggingItem(pasteboardWriter: payload)
         let point = convert(event.locationInWindow, from: nil)
         let icon = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)
         item.setDraggingFrame(NSRect(x: point.x - 12, y: point.y - 12, width: 24, height: 24),
@@ -117,12 +202,21 @@ private final class TabFileDragView: NSView, NSDraggingSource {
         guard press != nil else { return }
         press = nil
         if bounds.contains(convert(event.locationInWindow, from: nil)) {
-            onClick(event.modifierFlags)
+            onClick?(event.modifierFlags)
         }
     }
 
     func draggingSession(_ session: NSDraggingSession,
-                         sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+                         sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        if context == .withinApplication, drag != nil { return exportsFile ? [.move, .copy] : .move }
+        return exportsFile ? .copy : []
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint,
+                         operation: NSDragOperation) {
+        TabDragSession.shared.end(drag)
+        drag = nil
+    }
 
     private func diagnose(_ event: String) {
         guard AppDefaults.launch.requestedSelfTest == "tabfiledrag" else { return }
@@ -132,7 +226,7 @@ private final class TabFileDragView: NSView, NSDraggingSource {
 
 /// AppKit trifft in der SwiftUI-Leiste den darunterliegenden Button auch
 /// über einer nativen Overlay-View. Ein gemeinsamer Monitor übernimmt daher
-/// nur Mausfolgen im sichtbaren Dateiteil; Schließen und leere Flächen bleiben
+/// nur Mausfolgen im sichtbaren Auswahlbereich; Schließen und leere Flächen bleiben
 /// beim normalen Routing. Weitere Drag-Ereignisse gehören sofort wieder AppKit.
 @MainActor
 private final class TabFileDragRouting {

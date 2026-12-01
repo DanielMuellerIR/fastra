@@ -1191,3 +1191,29 @@ ASCII-Leerzeichenzeilen aus. Sichtbare Leerzeilen nach einer Liste müssen in
 Quellreihenfolge hinter dem gesamten Listenblock eingefügt werden, damit sie
 weder verschluckt werden noch einen leeren Aufzählungspunkt erzeugen;
 WKWebView-Tests müssen die Zeilenhöhe gezielt hinter einer Liste messen.
+
+## WYSIWYG-SaveCheck: Revisionsrennen, Leerabsätze, Links und Entitäten (2026-11-27)
+
+- **Revisionsrennen bei 80-ms-Entprellung:** Während `pendingEmitTimer` aktiv
+  ist, darf `inspectAppearance` nicht das neuere ProseMirror-DOM gegen älteres
+  veröffentlichtes HTML prüfen. Vergleich bei ausstehender Veröffentlichung,
+  aktiver IME-Komposition oder abweichender `docMutationVersion` verwerfen; auf
+  Swift-Seite zusätzlich die `contentRevision` des Tabs prüfen.
+- **Erstspeicherung und Undo-Erhalt:** Leere ProseMirror-Absätze dürfen nicht
+  als bloße Absatzlücken verloren gehen; Serializer und SaveCheck müssen
+  sichtbare Leerabsätze ausdrücklich abbilden und mitzählen. Bei einer neuen
+  Datei ohne lokale Bilder übernimmt `adoptInitialDocumentURL` die Ziel-URL in
+  die laufende Session, sodass Undo/Redo erhalten bleiben.
+- **Geteilte Link-Anker und HTML-Entitäten:** ProseMirror teilt gemischt
+  formatierte Links (z. B. `[a **b** c](https://example.com)`) in mehrere
+  HTML-Anker; SaveCheck vergleicht wirksame Linkziele je Text-/Atombereich
+  statt roher Ankerzahlen. Rundreisen für Klartext-URLs (`&` vs. `&amp;`),
+  benannte/numerische Entitäten, Referenzlinks und Bildpfade getrennt prüfen.
+- **Revisionsgebundenes „Trotzdem speichern“:** Schlägt der Speichervergleich
+  fehl, bleibt eine ausdrückliche, an die geprüfte Revision gebundene Option
+  „Trotzdem speichern“ erforderlich; bei Abbruch bleiben alle Änderungen im
+  Editor erhalten.
+- **WebKit-Caret am Listenende:** Eine direkt hinter `</p>` kollabierte
+  `Range(li, 1)` kann WebKit noch vor JS-Listenern in eine nachfolgende Tabelle
+  verschieben. Selbsttests setzen die Auswahl gezielt auf das `<p>`-Kind im
+  `<li>`.

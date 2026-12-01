@@ -114,6 +114,14 @@ Support for safe atomic file replacement is checked separately. If it is
 unavailable, Fastra explains why the operation was stopped and preserves the
 affected original file; it does not use an unsafe write fallback.
 
+Drag a tab along the tab bar to reorder it. The insertion marker shows where
+it will land. Drag a document tab to another window's tab bar to move it there.
+It becomes active and carries its unsaved changes. If the file is already open
+in the destination, both tabs stay where they are.
+
+The visual Markdown editor starts a new undo history after a window move.
+Fastra transfers visual edits only when Markdown can preserve their appearance.
+
 Drag a saved document from its tab into Finder or another app. If it has
 unsaved changes, the drag passes on the **saved version**, as explained by the
 tooltip. The editor is not saved by dragging. New notes and comparison tabs
@@ -2063,9 +2071,14 @@ The Fastra menu at the top right contains the existing file, tool, help and upda
 
 ## Linux: file dragging and Markdown source
 
-Drag saved files from tabs
+Reorder tabs and share saved files
 
-The file handle beside a saved tab name can be dragged into the file manager or another application. It passes the existing file, not the unsaved editor buffer. When changes are unsaved, the hint explicitly identifies the last saved version. New unsaved tabs have no file handle. Hex and section views pass the whole saved file, not just the visible portion. Fastra explains when the source was removed or is no longer available as a file.
+Drag a tab along the tab bar to reorder it. The insertion marker shows where
+it will land. Drag a document tab to another window's tab bar to move it there.
+It becomes active and carries its unsaved changes. If the file is already open
+in the destination, both tabs stay where they are.
+
+Drag the tab name or the file handle beside a saved tab into the file manager or another application. This passes the last saved version. Hex and section views pass the whole saved file. Fastra explains when the source was removed or is no longer available as a file.
 
 Markdown formatting in source text
 

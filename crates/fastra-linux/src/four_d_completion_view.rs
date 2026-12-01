@@ -43,14 +43,13 @@ impl Drop for MenuActivation {
     }
 }
 struct State {
-    ui: Weak<Ui>,
+    ui: crate::DocumentOwner,
     doc: Weak<Document>,
     view: glib::WeakRef<sourceview5::View>,
     popup: gtk::Popover,
     list: gtk::ListBox,
     scroll: gtk::ScrolledWindow,
     status: gtk::Label,
-    cache: Rc<Cache>,
     job: Cell<u64>,
     menu_activation: RefCell<Option<MenuActivation>>,
     focus: Cell<u64>,
@@ -138,14 +137,16 @@ impl State {
             return;
         };
         self.close();
-        self.cache.cancel.borrow().cancel();
-        self.cache.methods.borrow_mut().clear();
-        self.cache.components.borrow_mut().clear();
-        self.cache.project.borrow_mut().take();
-        self.cache
+        let cache = cache(&ui);
+        let origin = Rc::downgrade(&ui);
+        cache.cancel.borrow().cancel();
+        cache.methods.borrow_mut().clear();
+        cache.components.borrow_mut().clear();
+        cache.project.borrow_mut().take();
+        cache
             .generation
-            .set(self.cache.generation.get().wrapping_add(1));
-        let generation = self.cache.generation.get();
+            .set(cache.generation.get().wrapping_add(1));
+        let generation = cache.generation.get();
         let cancel = Cancellation::default();
         let work = match binding.work(&cancel) {
             Ok(work) => work,
@@ -154,9 +155,8 @@ impl State {
                 return;
             }
         };
-        *self.cache.cancel.borrow_mut() = cancel.clone();
+        *cache.cancel.borrow_mut() = cancel.clone();
         let root = binding.root.path.clone();
-        let cache = self.cache.clone();
         let weak = Rc::downgrade(self);
         ui.status.set_text(ui.lang.text(
             "4D-Projekt und Komponenten werden gelesen …",
@@ -198,6 +198,7 @@ impl State {
                 let Some((ui, _, _)) = state.owner() else {
                     return;
                 };
+                if origin.as_ptr() != Rc::as_ptr(&ui) { return; }
                 match result {
                     Ok((methods, components, warnings, component_warnings)) => {
                         let detail = format!(
@@ -264,15 +265,16 @@ impl State {
             let cursor = target.buffer.cursor_position();
             let project_id =
                 project_view::current_binding(&ui).map(|binding| binding.owner_id());
-            let project_generation = state.cache.generation.get();
-            let current = state.cache.current(&ui);
+            let project_cache = cache(&ui);
+            let project_generation = project_cache.generation.get();
+            let current = project_cache.current(&ui);
             let methods = if current {
-                state.cache.methods.borrow().clone()
+                project_cache.methods.borrow().clone()
             } else {
                 Vec::new()
             };
             let components = if current {
-                state.cache.components.borrow().clone()
+                project_cache.components.borrow().clone()
             } else {
                 Vec::new()
             };
@@ -321,7 +323,7 @@ impl State {
                             if doc.revision.get() == revision
                                 && target.valid(&doc)
                                 && target.buffer.cursor_position() == cursor
-                                && state.cache.generation.get() == project_generation =>
+                                && project_cache.generation.get() == project_generation =>
                         {
                             let now = project_view::current_binding(&ui)
                                 .map(|binding| binding.owner_id());
@@ -482,7 +484,7 @@ impl State {
         if doc.revision.get() != pending.revision
             || !target.valid(&doc)
             || target.buffer.cursor_position() != pending.cursor
-            || self.cache.generation.get() != pending.project_generation
+            || cache(&ui).generation.get() != pending.project_generation
             || project_id != pending.project_id
         {
             self.close();
@@ -581,14 +583,13 @@ pub(super) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, view: &sourceview5::View)
     root.append(&refresh);
     popup.set_child(Some(&root));
     let state = Rc::new(State {
-        ui: Rc::downgrade(ui),
+        ui: doc.owner.clone(),
         doc: Rc::downgrade(doc),
         view: view.downgrade(),
         popup,
         list,
         scroll,
         status,
-        cache: cache(ui),
         job: Cell::new(0),
         menu_activation: RefCell::new(None),
         focus: Cell::new(0),

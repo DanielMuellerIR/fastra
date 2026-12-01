@@ -321,6 +321,8 @@ enum SelfTest {
             .init(name: "tabcommitfocus", route: .mainWindow { runTabCommitFocusTest() }),
             .init(name: "tabclosehit", route: .mainWindow { runTabCloseHitTest() }),
             .init(name: "tabfiledrag", route: .mainWindow { runTabFileDragTest() }),
+            .init(name: "tabreorder", route: .mainWindow { runTabReorderTest() }),
+            .init(name: "tabtransfer", route: .mainWindow { runTabTransferTest() }),
             .init(name: "diffexport", route: .mainWindow { runDiffExportTest() }),
             .init(name: "sourceprovenance", route: .mainWindow { runSourceProvenanceTest() }),
             .init(name: "tabvisibility", route: .mainWindow { runTabVisibilityTest() }),
@@ -3571,6 +3573,204 @@ enum SelfTest {
             } catch {
                 destination.close()
                 try? FileManager.default.removeItem(at: base)
+                finish(false, error.localizedDescription)
+            }
+        }
+    }
+
+    private static func runTabReorderTest() {
+        testLabel = "tabreorder"
+        Task { @MainActor in
+            guard let ws = Workspace.shared,
+                  let window = CommandTargeting.registeredWindow(for: ws),
+                  let path = ProcessInfo.processInfo.environment["FASTRA_TABREORDER_DIR"] else {
+                finish(.environment, "Tab-Sortierung benötigt FASTRA_TABREORDER_DIR und den externen Maus-Treiber")
+            }
+            let output = URL(fileURLWithPath: path, isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+                func fixture(_ title: String, dirty: Bool = false) throws -> EditorTab {
+                    let url = output.appendingPathComponent(title)
+                    try title.write(to: url, atomically: true, encoding: .utf8)
+                    let snapshot = try FileSnapshot.read(from: url).snapshot
+                    return EditorTab(title: title, path: "", url: url,
+                                     content: dirty ? "Ungespeichert\n" : title,
+                                     isDirty: dirty, diskSnapshot: snapshot)
+                }
+                let a = try fixture("Links.txt")
+                let b = try fixture("Mitte.txt", dirty: true)
+                let c = try fixture("Rechts.txt")
+                let scratch = EditorTab(title: "Notiz", path: "", content: "Entwurf\n", isDirty: true)
+                ws.tabs = [a, b, c, scratch]
+                ws.selectTab(id: a.id)
+                ws.selectTab(id: b.id, extendingComparison: true)
+                window.setContentSize(NSSize(width: 1100, height: 700))
+                window.makeKeyAndOrderFront(nil)
+                activateApplication(ignoringOtherApps: true)
+                try await Task.sleep(nanoseconds: 400_000_000)
+                let top = NSScreen.screens.first?.frame.maxY ?? 0
+
+                func point(in markerID: String, fraction: CGFloat) throws -> [CGFloat] {
+                    guard let root = window.contentView,
+                          let marker = markerView(id: markerID, in: root),
+                          marker.bounds.width > 0 else {
+                        throw CocoaError(.coderValueNotFound)
+                    }
+                    let local = NSPoint(x: marker.bounds.width * fraction, y: marker.bounds.midY)
+                    let screen = window.convertPoint(toScreen: marker.convert(local, to: nil))
+                    return [screen.x, top - screen.y]
+                }
+
+                func point(_ tab: EditorTab, fraction: CGFloat) throws -> [CGFloat] {
+                    try point(in: "documentTabFrame-\(tab.id.uuidString)", fraction: fraction)
+                }
+
+                func drag(_ step: Int, from: EditorTab, to target: [CGFloat],
+                          expected: [EditorTab], hold: Double = 0.25) async throws {
+                    let points: [String: Any] = ["source": try point(from, fraction: 0.25), "target": target,
+                                                 "hold": hold, "pid": ProcessInfo.processInfo.processIdentifier]
+                    try JSONSerialization.data(withJSONObject: points).write(
+                        to: output.appendingPathComponent("ready-\(step).json"), options: .atomic
+                    )
+                    let ids = expected.map(\.id)
+                    for _ in 0..<200 where ws.tabs.map(\.id) != ids {
+                        try await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                    try await Task.sleep(nanoseconds: 150_000_000)
+                    let visualOrder = try expected.map { try point($0, fraction: 0.5)[0] }
+                    guard ws.tabs.map(\.id) == ids,
+                          visualOrder == visualOrder.sorted(),
+                          ws.tabs.map(\.documentID) == expected.map(\.documentID),
+                          ws.tabs.map(\.content) == expected.map(\.content),
+                          ws.tabs.map(\.hasUnsavedChanges) == expected.map(\.hasUnsavedChanges),
+                          ws.activeTabID == a.id, ws.comparisonTabID == b.id else {
+                        throw NSError(domain: "TabReorder", code: step, userInfo: [
+                            NSLocalizedDescriptionKey: "Schritt \(step): Reihenfolge, Dokumentzustand oder Auswahl weicht ab (\(ws.tabs.map(\.title)))"
+                        ])
+                    }
+                }
+
+                try await drag(1, from: b, to: point(c, fraction: 0.75), expected: [a, c, b, scratch])
+                try await drag(2, from: scratch, to: point(a, fraction: 0.25), expected: [scratch, a, c, b])
+
+                let extraTabs = try (1...9).map { try fixture("Zusätzliche Datei \($0).txt") }
+                ws.tabs.append(contentsOf: extraTabs)
+                try await Task.sleep(nanoseconds: 300_000_000)
+                let edge = try point(in: "tabStripFrame", fraction: 0.99)
+                try await drag(3, from: scratch, to: edge, expected: [a, c, b] + extraTabs + [scratch], hold: 3)
+                finish(true, "Echte Tab-Drags nach rechts und links sowie über die Scrollkante erhalten Dokumente, ungespeicherte Änderungen und Auswahl")
+            } catch {
+                finish(false, error.localizedDescription)
+            }
+        }
+    }
+
+    private static func runTabTransferTest() {
+        testLabel = "tabtransfer"
+        Task { @MainActor in
+            guard let source = Workspace.shared, let sourceWindow = CommandTargeting.registeredWindow(for: source),
+                  let path = ProcessInfo.processInfo.environment["FASTRA_TABTRANSFER_DIR"],
+                  let screen = sourceWindow.screen, let screenTop = NSScreen.screens.first?.frame.maxY,
+                  screen.visibleFrame.width >= 1250 else {
+                finish(.environment, "Tab-Transfer benötigt einen Maus-Treiber und Platz für zwei Fenster")
+            }
+            let target = DocumentWindowController.openNewDocument(defaults: workspaceDefaults())
+            guard let targetWindow = CommandTargeting.registeredWindow(for: target) else {
+                finish(false, "Zweites Dokumentfenster fehlt")
+            }
+            let output = URL(fileURLWithPath: path, isDirectory: true)
+            let url = output.appendingPathComponent("Dokument.txt")
+            let saved = "Gespeicherte Zeile\n"
+            let edited = "Ungespeicherte Zeile\n"
+            do {
+                func require(_ condition: Bool, _ message: String) throws {
+                    if !condition {
+                        throw NSError(domain: "TabTransfer", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
+                    }
+                }
+                func waitFor(_ condition: () -> Bool, message: String) async throws {
+                    for _ in 0..<90 {
+                        if condition() { return }
+                        try await Task.sleep(for: .milliseconds(50))
+                    }
+                    try require(false, message)
+                }
+                func point(_ tab: EditorTab, in window: NSWindow, fraction: CGFloat) throws -> [CGFloat] {
+                    guard let root = window.contentView,
+                          let marker = markerView(id: "documentTabFrame-\(tab.id.uuidString)", in: root),
+                          marker.bounds.width > 0 else { throw CocoaError(.coderValueNotFound) }
+                    let local = NSPoint(x: marker.bounds.width * fraction, y: marker.bounds.midY)
+                    let point = window.convertPoint(toScreen: marker.convert(local, to: nil))
+                    return [point.x, screenTop - point.y]
+                }
+                func drag(_ step: Int, from tab: EditorTab, in origin: NSWindow,
+                          to neighbor: EditorTab, in destination: NSWindow) throws {
+                    let data: [String: Any] = [
+                        "source": try point(tab, in: origin, fraction: 0.25),
+                        "target": try point(neighbor, in: destination, fraction: 0.25),
+                        "pid": ProcessInfo.processInfo.processIdentifier
+                    ]
+                    try JSONSerialization.data(withJSONObject: data).write(
+                        to: output.appendingPathComponent("ready-\(step).json"), options: .atomic
+                    )
+                }
+
+                try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+                try saved.write(to: url, atomically: true, encoding: .utf8)
+                let snapshot = try FileSnapshot.read(from: url).snapshot
+                let document = EditorTab(title: "Dokument.txt", path: "", url: url, content: saved, diskSnapshot: snapshot)
+                let neighbor = EditorTab(title: "Notiz", path: "", content: "Vorhandene Notiz", isDirty: true)
+                source.tabs = [document]
+                source.selectTab(id: document.id)
+                target.tabs = [neighbor]
+                target.selectTab(id: neighbor.id)
+                try await Task.sleep(for: .milliseconds(350))
+                let visible = screen.visibleFrame
+                let width: CGFloat = 760
+                let height: CGFloat = 490
+                sourceWindow.setFrame(NSRect(x: visible.minX, y: visible.maxY - height, width: width, height: height), display: true)
+                targetWindow.setFrame(NSRect(x: visible.maxX - width, y: visible.maxY - height, width: width, height: height), display: true)
+                sourceWindow.makeKeyAndOrderFront(nil)
+                activateApplication(ignoringOtherApps: true)
+                try await Task.sleep(for: .milliseconds(350))
+                guard let editor = CommandTargeting.editorTextView(for: source) else { throw CocoaError(.coderValueNotFound) }
+                editor.insertText(edited, replacementRange: NSRange(location: 0, length: (saved as NSString).length))
+                try await waitFor({ source.activeTab?.content == edited }, message: "Die echte Eingabe fehlt im Quelltab")
+                try require(editor.undoManager?.canUndo == true, "Der Quelleditor hat keinen Undo-Schritt")
+                try drag(1, from: document, in: sourceWindow, to: neighbor, in: targetWindow)
+                try await waitFor({ target.activeTabID == document.id }, message: "Der Tab kam im Zielfenster nicht an")
+                try require(target.tabs.map(\.id) == [document.id, neighbor.id] && source.tabs.count == 1
+                            && source.isWelcomeScreen && sourceWindow.isVisible, "Ablageposition oder leeres Quellfenster stimmt nicht")
+                try require(target.activeTab?.documentID == document.documentID
+                            && target.activeTab?.undoHistory === document.undoHistory
+                            && target.activeTab?.content == edited && target.activeTab?.hasUnsavedChanges == true,
+                            "Dokument, Undo oder ungespeicherte Eingabe gingen verloren")
+                try await waitFor({
+                    target.sourcePanes.view(for: .primary, documentID: document.documentID)?.undoManager?.canUndo == true
+                }, message: "Undo ist im aktiven Zieleditor nicht verfügbar")
+                guard let receiver = target.sourcePanes.view(for: .primary, documentID: document.documentID),
+                      let placeholder = source.activeTab else { throw CocoaError(.coderValueNotFound) }
+                receiver.undoManager?.undo()
+                try await waitFor({ target.activeTab?.content == saved }, message: "Undo wirkt im Zielfenster nicht auf den übertragenen Text")
+                receiver.undoManager?.redo()
+                try await waitFor({ target.activeTab?.content == edited }, message: "Redo wirkt nicht im Zielfenster")
+                try drag(2, from: document, in: targetWindow, to: placeholder, in: sourceWindow)
+                try await waitFor({ source.activeTabID == document.id }, message: "Rücktransfer ins leere Fenster fehlt")
+                try require(source.tabs.map(\.id) == [document.id] && target.tabs.map(\.id) == [neighbor.id]
+                            && source.activeTab?.content == edited, "Platzhalter oder Nachbartab wurden falsch behandelt")
+
+                let duplicate = EditorTab(title: document.title, path: "", url: url, content: saved, diskSnapshot: snapshot)
+                target.tabs.append(duplicate)
+                try await Task.sleep(for: .milliseconds(250))
+                try drag(3, from: document, in: sourceWindow, to: neighbor, in: targetWindow)
+                try await Task.sleep(for: .milliseconds(1300))
+                try require(source.activeTab?.content == edited && source.tabs.map(\.id) == [document.id]
+                            && target.tabs.map(\.id) == [neighbor.id, duplicate.id]
+                            && target.activeTabID == neighbor.id && target.tabs.last?.content == saved,
+                            "Ein konfliktbehafteter Drop hat Quelle, Ziel oder Auswahl verändert")
+                try require(try String(contentsOf: url, encoding: .utf8) == saved, "Verschieben hat die Datei geschrieben")
+                finish(true, "Echter Drag zwischen zwei Fenstern erhält Dokument, Dirty und Undo/Redo, übernimmt den Platzhalter und lehnt doppelte Dateien ab")
+            } catch {
                 finish(false, error.localizedDescription)
             }
         }

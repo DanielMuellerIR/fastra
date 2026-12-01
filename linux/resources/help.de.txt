@@ -381,9 +381,11 @@ Der passende optionale Linux-Laufzeitkandidat prüft finale GTK-Textcommits sowi
 Zusätzlich wird gewöhnlicher Return bei automatischer Einrückung in einer linearen Quellansicht vor der Änderung geprüft und gemeinsam rückgängig gemacht. Die Prüfung gilt für den eingebauten Einrücker und unverbrauchte Eingaben. Bereits von einer Eingabemethode bearbeitete Tasten bleiben außerhalb dieses Vertrags; Rechteck-Return behält seinen bisherigen Ablauf. Return fügt intern LF ein; vorhandene CRLF-Bytes bleiben erhalten.
 
 
-Gespeicherte Dateien aus Tabs ziehen
+Tabs umsortieren und gespeicherte Dateien weitergeben
 
-Der Dateigriff neben dem Namen eines gespeicherten Tabs lässt sich in den Dateimanager oder eine andere Anwendung ziehen. Übergeben wird die vorhandene Datei, nicht der ungesicherte Editorpuffer. Bei ungespeicherten Änderungen nennt der Hinweis ausdrücklich den letzten gespeicherten Stand. Ungespeicherte neue Tabs besitzen keinen Dateigriff. Bei Hex- und Abschnittsansichten wird die ganze gespeicherte Datei übergeben, nicht nur der sichtbare Ausschnitt. Ist die Quelle entfernt oder nicht mehr als Datei verfügbar, erklärt Fastra den Fehler.
+Ziehe einen Tab innerhalb der Tab-Leiste an die gewünschte Stelle. Die Einfügemarke zeigt, wo er beim Loslassen landet. Ziehe einen Dokument-Tab in die Tab-Leiste eines anderen Fensters, um ihn dorthin zu verschieben. Er wird dort aktiv und nimmt seine ungespeicherten Änderungen mit. Ist dieselbe Datei im Ziel schon offen, bleiben beide Tabs an ihrem Platz.
+
+Ziehe den Tab-Namen oder den Dateigriff neben einem gespeicherten Tab in den Dateimanager oder eine andere Anwendung. Übergeben wird der letzte gespeicherte Stand der Datei. Bei Hex- und Abschnittsansichten wird die ganze gespeicherte Datei übergeben. Ist die Quelle entfernt oder nicht mehr als Datei verfügbar, erklärt Fastra den Fehler.
 
 Markdown-Auszeichnungen im Quelltext
 

@@ -102,7 +102,7 @@ pub(super) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, row: &gtk::Box) {
     let choice = gtk::DropDown::from_strings(&["LF", "CRLF", "CR"]);
     doc.line_endings.choice.set(Some(&choice));
     choice.set_selected(u32::from(encode(doc.line_endings.current())));
-    let owner = Rc::downgrade(ui);
+    let owner = doc.owner.clone();
     let document = Rc::downgrade(doc);
     choice.connect_selected_notify(move |choice| {
         let (Some(ui), Some(doc)) = (owner.upgrade(), document.upgrade()) else {

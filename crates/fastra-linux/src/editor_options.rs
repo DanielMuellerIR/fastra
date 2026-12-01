@@ -46,7 +46,7 @@ impl Drop for DialogSelection {
     }
 }
 pub(super) struct Options {
-    ui: Weak<Ui>,
+    ui: crate::DocumentOwner,
     doc: Weak<Document>,
     views: [glib::WeakRef<sourceview5::View>; 2],
     choice: RefCell<Option<String>>,
@@ -100,7 +100,7 @@ pub(super) fn install(
     options: &gtk::FlowBox,
 ) {
     let state = Rc::new(Options {
-        ui: Rc::downgrade(ui),
+        ui: doc.owner.clone(),
         doc: Rc::downgrade(doc),
         views: views.map(|v| v.downgrade()),
         choice: RefCell::new(None),
@@ -150,7 +150,8 @@ pub(super) fn install(
     profile::install(&state);
     page_guide::install(&state);
     soft_wrap::install(&state);
-    state.watch_source_selection(ui, doc);
+    state.watch_window(ui);
+    state.watch_source_selection();
 }
 fn automatic(doc: &Document) {
     let path = doc
@@ -167,23 +168,26 @@ fn automatic(doc: &Document) {
 }
 impl Drop for Options {
     fn drop(&mut self) {
-        if let Some(input) = self.root_input.get_mut().take() {
+        self.unwatch_window();
+    }
+}
+impl Options {
+    fn unwatch_window(&self) {
+        if let Some(input) = self.root_input.borrow_mut().take() {
             if let Some(widget) = input.widget() {
                 widget.remove_controller(&input);
             }
         }
-        if let (Some(ui), Some(signal)) = (self.ui.upgrade(), self.tab_switch.get_mut().take()) {
+        if let (Some(ui), Some(signal)) = (self.ui.upgrade(), self.tab_switch.borrow_mut().take()) {
             ui.tabs.disconnect(signal);
         }
     }
-}
-impl Options {
     fn cancel_dialog_selection(&self) {
         self.source_interaction
             .set(self.source_interaction.get().wrapping_add(1));
         self.dialog_selection.borrow_mut().take();
     }
-    fn watch_source_selection(self: &Rc<Self>, ui: &Rc<Ui>, _doc: &Rc<Document>) {
+    fn watch_window(self: &Rc<Self>, ui: &Rc<Ui>) {
         let input = gtk::EventControllerLegacy::new();
         input.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
@@ -209,6 +213,8 @@ impl Options {
                 state.cancel_dialog_selection();
             }
         }));
+    }
+    fn watch_source_selection(self: &Rc<Self>) {
         for (index, view) in self.views.iter().enumerate() {
             if let Some(view) = view.upgrade() {
                 let weak = Rc::downgrade(self);
@@ -768,6 +774,21 @@ impl Options {
         window.present();
     }
 }
+pub(super) fn document_owner_changing(doc: &Document) {
+    if let Some(options) = doc.editor_options.borrow().as_ref() {
+        options.cancel_dialog_selection();
+        options.unwatch_window();
+    }
+}
+
+pub(super) fn document_owner_changed(doc: &Document, ui: &Rc<Ui>) {
+    if let Some(options) = doc.editor_options.borrow().as_ref() {
+        options.watch_window(ui);
+        if let Some(window) = options.window.borrow().as_ref().and_then(glib::WeakRef::upgrade) {
+            window.set_transient_for(Some(&ui.window));
+        }
+    }
+}
 pub(super) fn line_numbers(doc: &Document) -> bool {
     doc.editor_options
         .borrow()
@@ -790,7 +811,7 @@ pub(super) fn indentation(doc: &Document) -> (bool, usize, usize) {
         .unwrap_or(tab);
     (!view.is_insert_spaces_instead_of_tabs(), indent, tab)
 }
-pub(super) fn restore(ui: &Rc<Ui>, doc: &Rc<Document>) {
+pub(super) fn restore(doc: &Rc<Document>) {
     let Some(state) = doc.editor_options.borrow().clone() else {
         return;
     };
@@ -806,7 +827,7 @@ pub(super) fn restore(ui: &Rc<Ui>, doc: &Rc<Document>) {
     let generation = state.generation.get();
     let read = state.begin_language_read();
     let weak = Rc::downgrade(&state);
-    let weak_ui = Rc::downgrade(ui);
+    let weak_ui = doc.owner.clone();
     super::git_view::background(
         move || {
             let result = store::get(&config_root()?, &path);

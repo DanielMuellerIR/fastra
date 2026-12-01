@@ -172,7 +172,7 @@ pub(super) fn install_window(ui: &Rc<Ui>) {
 }
 pub(super) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, view: &sourceview5::View) {
     let action = gio::SimpleAction::new("target", None);
-    let weak_ui = Rc::downgrade(ui);
+    let weak_ui = doc.owner.clone();
     let weak_doc = Rc::downgrade(doc);
     let weak_view = view.downgrade();
     action.connect_activate(move |_, _| {

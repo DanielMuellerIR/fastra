@@ -1,6 +1,6 @@
-//! Ein Tab-Drag gibt nur die vorhandene Datei weiter, niemals den Editorpuffer.
+//! Der Dateiexport beim Ziehen verweist auf die zuletzt gespeicherte Datei.
 use super::*;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug)]
 enum SourceError {
@@ -83,24 +83,17 @@ pub(super) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, row: &gtk::Box) {
         doc.label
             .connect_notify_local(Some(property), move |_, _| refresh());
     }
-    let source = gtk::DragSource::builder()
-        .actions(gtk::gdk::DragAction::COPY)
-        .build();
-    let weak_ui = Rc::downgrade(ui);
-    let weak_doc = Rc::downgrade(doc);
-    source.connect_prepare(move |_, _, _| {
-        let (Some(ui), Some(doc)) = (weak_ui.upgrade(), weak_doc.upgrade()) else {
-            return None;
-        };
-        if !current(&ui, &doc) || doc.close_pending.get() || ui.window_close_dialog.get() {
-            return None;
-        }
-        let path: PathBuf = doc.disk_path()?;
-        match file(&path) {
-            Ok(file) => Some(gtk::gdk::ContentProvider::for_value(
-                &gtk::gdk::FileList::from_array(&[file]).to_value(),
-            )),
-            Err(error) => {
+    crate::chrome::tab_reorder::install_source(ui, doc, &handle, true);
+}
+
+pub(crate) fn content(ui: &Ui, doc: &Document, show_error: bool) -> Option<gtk::gdk::ContentProvider> {
+    let path = doc.disk_path()?;
+    match file(&path) {
+        Ok(file) => Some(gtk::gdk::ContentProvider::for_value(
+            &gtk::gdk::FileList::from_array(&[file]).to_value(),
+        )),
+        Err(error) => {
+            if show_error {
                 ui.status.set_text(&format!(
                     "{}: {}",
                     ui.lang.text(
@@ -109,11 +102,10 @@ pub(super) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, row: &gtk::Box) {
                     ),
                     error.message(ui.lang)
                 ));
-                None
             }
+            None
         }
-    });
-    handle.add_controller(source);
+    }
 }
 
 #[cfg(test)]

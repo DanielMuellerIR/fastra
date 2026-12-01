@@ -40,7 +40,7 @@ impl Drop for Closed {
     }
 }
 pub(super) struct Folds {
-    ui: Weak<Ui>,
+    ui: crate::DocumentOwner,
     doc: Weak<Document>,
     views: [glib::WeakRef<sourceview5::View>; 2],
     buffers: [sourceview5::Buffer; 2],
@@ -121,7 +121,7 @@ pub(super) fn install(
             .unwrap()
     });
     let folds = Rc::new(Folds {
-        ui: Rc::downgrade(ui),
+        ui: doc.owner.clone(),
         doc: Rc::downgrade(doc),
         views: views.map(|view| view.downgrade()),
         buffers,

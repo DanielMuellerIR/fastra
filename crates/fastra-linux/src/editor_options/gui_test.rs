@@ -330,7 +330,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                     Some("missing-fastra-format"),
                 )
                 .unwrap();
-                restore(&ui, &doc);
+                restore(&doc);
                 stage.set(7);
             }
             7 => {

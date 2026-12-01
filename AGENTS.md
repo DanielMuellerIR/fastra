@@ -33,6 +33,10 @@ ermitteln.
 
 ## Produktinvarianten
 
+- Produktänderungen standardmäßig im selben Auftrag für macOS und Linux
+  umsetzen und prüfen. Bedienung und Verhalten sollen auf beiden Plattformen
+  möglichst gleich sein. Konkrete Plattformgrenzen und notwendige Abweichungen
+  begründen und dokumentieren.
 - Die Linux-Oberfläche soll der aktuellen Mac-Version optisch und im Aufbau
   entsprechen. Farben, Typografie, Abstände, Tabs, Seitenleiste und Suchfenster
   anhand gleicher Testdaten direkt vergleichen. Plattformunterschiede nur bei

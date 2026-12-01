@@ -394,7 +394,7 @@ pub(super) fn run(ui: Rc<Ui>) {
             }
             15 => {
                 let state = held.borrow().as_ref().unwrap().clone();
-                if !ready(&state) || !state.cache.current(&ui) {
+                if !ready(&state) || !cache(&ui).current(&ui) {
                     return glib::ControlFlow::Continue;
                 }
                 let pending = state.pending.borrow();

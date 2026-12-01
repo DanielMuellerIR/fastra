@@ -25,7 +25,7 @@ fn observe(path: &std::path::Path) -> Result<Observation, String> {
     ))
 }
 pub(super) struct State {
-    ui: Weak<Ui>,
+    ui: crate::DocumentOwner,
     doc: Weak<Document>,
     root: gtk::Box,
     message: gtk::Label,
@@ -370,7 +370,7 @@ pub(super) fn attach(ui: &Rc<Ui>, doc: &Rc<Document>) -> Rc<State> {
     root.set_visible(false);
     doc.container.prepend(&root);
     let state = Rc::new(State {
-        ui: Rc::downgrade(ui),
+        ui: doc.owner.clone(),
         doc: Rc::downgrade(doc),
         root,
         message,

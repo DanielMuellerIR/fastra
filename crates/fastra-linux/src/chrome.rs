@@ -8,6 +8,7 @@ pub(super) mod search;
 #[cfg(debug_assertions)]
 pub(super) mod selftest;
 mod statistics;
+pub(super) mod tab_reorder;
 pub(super) mod snapshot;
 pub(super) mod wrap_row;
 pub(super) use document::{
@@ -29,6 +30,7 @@ pub(super) struct Shell {
     menu: gtk::MenuButton,
     pub(super) search_window: gtk::Window,
     headers: RefCell<Vec<(std::rc::Weak<Document>, gtk::Box)>>,
+    tab_drag_source: glib::WeakRef<gtk::DragSource>,
 }
 
 pub(super) fn icon(name: &str, text: &str) -> gtk::Button {
@@ -245,12 +247,7 @@ pub(super) fn mount(
     free_area.set_hexpand(true);
     free_area.set_child(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
     tab_region.append(&free_area);
-    let tab_scroll = gtk::ScrolledWindow::builder()
-        .child(&tab_region)
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .hexpand(true)
-        .build();
+    let tab_scroll = tab_reorder::install_target(ui, &tab_region);
     let header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     header.add_css_class("window-chrome");
     header.set_height_request(36);
@@ -370,6 +367,7 @@ pub(super) fn mount(
         menu,
         search_window,
         headers: RefCell::new(Vec::new()),
+        tab_drag_source: glib::WeakRef::new(),
     });
     *ui.chrome.borrow_mut() = Some(shell.clone());
     let weak = Rc::downgrade(ui);
@@ -474,7 +472,7 @@ pub(super) fn refresh(ui: &Rc<Ui>) {
         }
         retained
     });
-    for doc in &documents {
+    for (index, doc) in documents.iter().enumerate() {
         if headers
             .iter()
             .any(|(weak, _)| weak.upgrade().is_some_and(|item| Rc::ptr_eq(&item, doc)))
@@ -490,8 +488,9 @@ pub(super) fn refresh(ui: &Rc<Ui>) {
                 header.update_property(&[gtk::accessible::Property::Label(&label.text())]);
             }
         });
-        shell.tabs.append(&header);
-        headers.push((Rc::downgrade(doc), header));
+        let previous = index.checked_sub(1).map(|previous| &headers[previous].1);
+        shell.tabs.insert_child_after(&header, previous);
+        headers.insert(index, (Rc::downgrade(doc), header));
     }
     let active = ui.active();
     let partner = super::tab_comparison::partner(ui);
