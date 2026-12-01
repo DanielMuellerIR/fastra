@@ -339,7 +339,7 @@ func everyDeferInSelfTestIsAccountedFor() throws {
 func knownSelfTestNamesMatchDispatch() throws {
     let descriptors = try SelfTest.launchDescriptors()
     let names = descriptors.map(\.name)
-    #expect(names.count == 172)
+    #expect(names.count == 173)
     #expect(Set(names).count == names.count)
 }
 

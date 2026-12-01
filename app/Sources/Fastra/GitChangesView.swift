@@ -806,6 +806,11 @@ private struct GitChangeRow: View {
                    : L10n.string("Änderungen bereitstellen")) {
                 workspace.gitStage(paths: targets.compactMap(\.actionPath))
             }.disabled(!change.isPathActionable)
+            if !isDirectorySummary, GitIgnoreFile.pattern(for: change) != nil {
+                Button("Datei in .gitignore aufnehmen") {
+                    workspace.gitIgnoreFile(change)
+                }
+            }
             Button(targets.count > 1
                    ? L10n.format("Änderungen verwerfen (%ld Dateien)", targets.count)
                    : L10n.string("Änderungen verwerfen")) {

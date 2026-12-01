@@ -7,6 +7,28 @@
 #include <houdini.h>
 #include <render.h>
 
+static int is_hex_digit(unsigned char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+/// Prüft eine RFC-6874-ZoneID: `1*( unreserved / pct-encoded )`.
+static int is_valid_ipv6_zone(const char *start, const char *end) {
+    if (start >= end) return 0;
+    for (const char *p = start; p < end; ++p) {
+        unsigned char c = (unsigned char)*p;
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '.' || c == '_' || c == '~') {
+            continue;
+        }
+        if (c == '%' && p + 2 < end && is_hex_digit((unsigned char)p[1]) && is_hex_digit((unsigned char)p[2])) {
+            p += 2;
+            continue;
+        }
+        return 0;
+    }
+    return 1;
+}
+
 static const char *ipv6_host(const char *url, const char **end) {
     const char *authority;
     if (strncasecmp(url, "http://", 7) == 0) {
@@ -27,10 +49,19 @@ static const char *ipv6_host(const char *url, const char **end) {
     const char *close = memchr(start, ']', limit - start);
     if (close == NULL || (close + 1 < limit && close[1] != ':')) return NULL;
 
+    const char *addr_start = start + 1;
+    const char *addr_end = close;
+    const char *pct = memchr(addr_start, '%', close - addr_start);
+    if (pct != NULL) {
+        if (close - pct < 4 || pct[1] != '2' || pct[2] != '5') return NULL;
+        if (!is_valid_ipv6_zone(pct + 3, close)) return NULL;
+        addr_end = pct;
+    }
+
     char address[INET6_ADDRSTRLEN];
-    size_t size = close - start - 1;
+    size_t size = addr_end - addr_start;
     if (size >= sizeof(address)) return NULL;
-    memcpy(address, start + 1, size);
+    memcpy(address, addr_start, size);
     address[size] = '\0';
     struct in6_addr parsed;
     if (inet_pton(AF_INET6, address, &parsed) != 1) return NULL;
@@ -57,20 +88,24 @@ static void render_ipv6_link(cmark_syntax_extension *extension,
         houdini_escape_href(html, (const uint8_t *)url, host - url);
         cmark_strbuf_put(html, (const uint8_t *)host, end - host);
         houdini_escape_href(html, (const uint8_t *)end, strlen(end));
+    } else if (url != NULL) {
+        houdini_escape_href(html, (const uint8_t *)url, strlen(url));
     }
     const char *title = cmark_node_get_title(node);
     if (title != NULL && *title) {
         cmark_strbuf_puts(html, "\" title=\"");
-        houdini_escape_html(html, (const uint8_t *)title, strlen(title));
+        houdini_escape_html0(html, (const uint8_t *)title, strlen(title), 0);
     }
     cmark_strbuf_puts(html, "\">");
 }
 
 int fastra_preserve_ipv6_link(cmark_node *node, cmark_syntax_extension *extension) {
+    if (node == NULL || cmark_node_get_type(node) != CMARK_NODE_LINK) return 1;
     const char *url = cmark_node_get_url(node);
     const char *end;
-    return url == NULL || ipv6_host(url, &end) == NULL ||
-           cmark_node_set_syntax_extension(node, extension);
+    if (url == NULL || ipv6_host(url, &end) == NULL) return 1;
+    if (extension == NULL) return 0;
+    return cmark_node_set_syntax_extension(node, extension);
 }
 
 /// Liest einen vollständigen Lauf von Gleichheitszeichen. Nur exakt zwei

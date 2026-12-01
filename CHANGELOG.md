@@ -7,6 +7,28 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.10] — 2026-12-01
+
+### Behoben
+
+- Beim Wiederherstellen von Markdown-Bildern aktualisiert auch der Ausweichpfad nur die beteiligten Bilder. Reine Vorschau-Aktualisierungen unterbrechen die Speicherprüfung nicht.
+
+## [v1.243.9] — 2026-12-01
+
+### Behoben
+
+- Der macOS-Editor korrigiert negative Rundungsreste in den Zeilenhöhen, die nach dem Einklappen eines Codeblocks zur falschen sichtbaren Zeile führen konnten.
+- Im visuellen Markdown-Editor verhindern interne Bild-Token-Aktualisierungen nach Bild-Undo oder dem ersten Speichern keinen stillen Abbruch beim Speichern oder Schließen mehr.
+- Der visuelle Markdown-Editor und die macOS-Vorschau behandeln IPv6-Linkziele samt optionaler RFC-6874-Zone-IDs, mehrfachem `@` in der Userinfo, ungültigen Klammer-Hosts und Schrägstrichen in Linktiteln einheitlich.
+- Nach dem Ausrücken eines Listenpunkts mit Umschalt-Tab bleibt direktes Weitertippen in einem unberührten Listenpunkt eine eigene Rückgängig-Gruppe.
+- Die Linux-Paketversion in `crates/fastra-linux/Cargo.toml` und `Cargo.lock` ist wieder synchron zur App-Version.
+
+## [v1.243.8] — 2026-11-30
+
+### Hinzugefügt
+
+- Im macOS-Tab „Änderungen“ ergänzt das Kontextmenü einer unversionierten Datei deren Pfad in der `.gitignore`.
+
 ## [v1.243.7] — 2026-11-30
 
 ### Behoben

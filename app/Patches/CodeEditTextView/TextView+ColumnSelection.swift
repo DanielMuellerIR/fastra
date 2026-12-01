@@ -251,8 +251,9 @@ extension TextView {
         if values.count > 1 {
             output += separator
         }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([output as NSString])
+        let pasteboard = fastraPasteboard
+        pasteboard.clearContents()
+        pasteboard.writeObjects([output as NSString])
         return true
     }
 
@@ -282,7 +283,7 @@ extension TextView {
     /// Cursor; mit Rechteck an dessen linker Kante. Kurze Zielzeilen werden
     /// tabstopp-bewusst bis zur Zielspalte aufgefüllt.
     @objc public func fastraPasteColumn(_ sender: Any?) {
-        guard let value = NSPasteboard.general.string(forType: .string) else {
+        guard let value = fastraPasteboard.string(forType: .string) else {
             NSSound.beep()
             return
         }

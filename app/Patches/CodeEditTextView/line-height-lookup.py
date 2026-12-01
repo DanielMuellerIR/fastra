@@ -48,11 +48,24 @@ if source[start:end] != lookup:
     source = source[:start] + lookup + source[end:]
 
 anchor = '// MARK: - Rotations'
-helper = '''private extension TextLineStorage.Node {
+old_helper = '''private extension TextLineStorage.Node {
     func lineStartY(subtreeY: CGFloat) -> CGFloat {
         // Nach dem Entfernen des letzten linken Kindes ist seine Höhe
         // exakt null, selbst wenn in der alten Summe ein Rest steht.
         subtreeY + (left == nil ? 0 : leftSubtreeHeight)
+    }
+}
+
+'''
+helper = '''private extension TextLineStorage.Node {
+    var safeLeftSubtreeHeight: CGFloat {
+        // Leere oder vollständig gefaltete linke Teilbäume dürfen durch
+        // Gleitkomma-Auslöschung nie eine negative Höhe oder Restsumme liefern.
+        left == nil ? 0 : max(0, leftSubtreeHeight)
+    }
+
+    func lineStartY(subtreeY: CGFloat) -> CGFloat {
+        subtreeY + safeLeftSubtreeHeight
     }
 }
 
@@ -69,10 +82,47 @@ edits = [
     ('currentYPosition += node.height + (node.right?.leftSubtreeHeight ?? 0)',
      'subtreeY = currentYPosition + node.height', 2),
 ]
+height_edits = [
+    ('''                switch nodeAction {
+                case .inserted:
+                    node.leftSubtreeCount += 1
+                case .deleted:
+                    node.leftSubtreeCount -= 1
+                case .none:
+                    break
+                }''',
+     '''                switch nodeAction {
+                case .inserted:
+                    node.leftSubtreeCount += 1
+                case .deleted:
+                    node.leftSubtreeCount -= 1
+                case .none:
+                    break
+                }
+                if node.leftSubtreeCount == 0 || node.leftSubtreeHeight < 0 {
+                    node.leftSubtreeHeight = 0
+                }''', 1),
+    ('                nodeY.right?.leftSubtreeHeight += nodeY.leftSubtreeHeight',
+     '                nodeY.right?.leftSubtreeHeight = (nodeY.right?.safeLeftSubtreeHeight ?? 0) + nodeY.safeLeftSubtreeHeight', 1),
+    ('            nodeY.leftSubtreeHeight = nodeZ.leftSubtreeHeight',
+     '            nodeY.leftSubtreeHeight = nodeZ.safeLeftSubtreeHeight', 1),
+    ('            nodeY?.leftSubtreeHeight += node.leftSubtreeHeight + node.height',
+     '            nodeY?.leftSubtreeHeight = (nodeY?.safeLeftSubtreeHeight ?? 0) + node.safeLeftSubtreeHeight + node.height', 1),
+    ('            height: node.height + node.leftSubtreeHeight,',
+     '            height: node.height + node.safeLeftSubtreeHeight,', 1),
+]
 if helper not in source:
-    for old, new, count in edits:
+    if old_helper in source:
+        source = source.replace(old_helper, helper, 1)
+    else:
+        for old, new, count in edits:
+            if source.count(old) != count:
+                raise SystemExit('Zeilenhöhensuche: Anker der Index-/Offset-Suche hat sich geändert')
+            source = source.replace(old, new)
+if 'if node.leftSubtreeCount == 0 || node.leftSubtreeHeight < 0 {' not in source:
+    for old, new, count in height_edits:
         if source.count(old) != count:
-            raise SystemExit('Zeilenhöhensuche: Anker der Index-/Offset-Suche hat sich geändert')
+            raise SystemExit('Zeilenhöhensuche: Anker der Höhen-Normalisierung hat sich geändert')
         source = source.replace(old, new)
 if original != source:
     path.chmod(path.stat().st_mode | 0o200)
@@ -81,6 +131,11 @@ written = path.read_text()
 if (written != source or written.count(lookup) != 1 or written.count(helper) != 1
         or written.count('let currentYPosition = node.lineStartY(subtreeY: subtreeY)') != 2
         or written.count('subtreeY = currentYPosition + node.height') != 2
+        or written.count('if node.leftSubtreeCount == 0 || node.leftSubtreeHeight < 0 {') != 1
+        or written.count('nodeY?.leftSubtreeHeight = (nodeY?.safeLeftSubtreeHeight ?? 0) + node.safeLeftSubtreeHeight + node.height') != 1
+        or written.count('height: node.height + node.safeLeftSubtreeHeight,') != 1
+        or written.count('nodeY.right?.leftSubtreeHeight = (nodeY.right?.safeLeftSubtreeHeight ?? 0) + nodeY.safeLeftSubtreeHeight') != 1
+        or written.count('nodeY.leftSubtreeHeight = nodeZ.safeLeftSubtreeHeight') != 1
         or 'currentYPosition - node.leftSubtreeHeight' in written):
     raise SystemExit('Zeilenhöhensuche: Selbstprüfung fehlgeschlagen')
 print('changed' if original != source else 'unchanged')

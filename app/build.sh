@@ -699,6 +699,7 @@ fi
 # liefern.
 CETV_COLUMN="$CHECKOUTS/CodeEditTextView/Sources/CodeEditTextView/TextView/TextView+ColumnSelection.swift"
 CETV_COPY_PASTE="$CHECKOUTS/CodeEditTextView/Sources/CodeEditTextView/TextView/TextView+CopyPaste.swift"
+CETV_CLIPBOARD_VIEW="$CHECKOUTS/CodeEditTextView/Sources/CodeEditTextView/TextView/TextView.swift"
 CETV_DELETE="$CHECKOUTS/CodeEditTextView/Sources/CodeEditTextView/TextView/TextView+Delete.swift"
 CETV_REPLACE="$CHECKOUTS/CodeEditTextView/Sources/CodeEditTextView/TextView/TextView+ReplaceCharacters.swift"
 CETV_SELECT="$CHECKOUTS/CodeEditTextView/Sources/CodeEditTextView/TextView/TextView+Select.swift"
@@ -719,6 +720,9 @@ fi
 if ! grep -q 'Fastra-Patch: Rechteck-Copy' "$CETV_COPY_PASTE" 2>/dev/null \
    || ! grep -q 'Fastra-Patch: Plain-Text-Copy' "$CETV_COPY_PASTE" 2>/dev/null \
    || ! grep -q 'Fastra-Patch: Rechteck-Paste' "$CETV_COPY_PASTE" 2>/dev/null \
+   || ! grep -q 'let pasteboard = fastraPasteboard' "$CETV_COPY_PASTE" 2>/dev/null \
+   || ! grep -q 'stringContents = fastraPasteboard.string' "$CETV_COPY_PASTE" 2>/dev/null \
+   || ! grep -q 'fastraPasteboardOverride ?? .general' "$CETV_CLIPBOARD_VIEW" 2>/dev/null \
    || ! grep -q 'Fastra-Patch: Rechteck-Delete' "$CETV_DELETE" 2>/dev/null \
    || ! grep -q 'Fastra-Patch: eine Undo-Gruppe fuer Mehrfachbereiche' "$CETV_REPLACE" 2>/dev/null \
    || ! grep -q 'Fastra-Patch: kein Scrollen waehrend gebuendeltem Undo/Redo' "$CETV_REPLACE" 2>/dev/null \
@@ -728,15 +732,18 @@ if ! grep -q 'Fastra-Patch: Rechteck-Copy' "$CETV_COPY_PASTE" 2>/dev/null \
    || ! grep -q 'fastraColumnIndentationUnit' "$CESE_BEHAVIOR" 2>/dev/null; then
   echo "→ Verdrahte Rechteckauswahl mit Copy/Paste, Undo und Editorprofil"
   chmod u+w "$CETV_COPY_PASTE" "$CETV_DELETE" "$CETV_REPLACE" "$CETV_SELECT" \
-    "$CESE_APPEARANCE" "$CESE_BEHAVIOR"
+    "$CESE_APPEARANCE" "$CESE_BEHAVIOR" "$CETV_CLIPBOARD_VIEW"
   /usr/bin/python3 Patches/CodeEditTextView/logical-column-selection-integration.py "$CETV_COPY_PASTE" "$CETV_DELETE" "$CETV_REPLACE" "$CETV_SELECT" \
-    "$CESE_APPEARANCE" "$CESE_BEHAVIOR"
+    "$CESE_APPEARANCE" "$CESE_BEHAVIOR" "$CETV_CLIPBOARD_VIEW"
   COLUMN_PATCH_CHANGED=1
 fi
 
 if ! grep -q 'FastraColumnSelectionSnapshot' "$CETV_COLUMN" \
    || ! grep -q 'Fastra-Patch: Rechteck-Copy' "$CETV_COPY_PASTE" \
    || ! grep -q 'Fastra-Patch: Rechteck-Paste' "$CETV_COPY_PASTE" \
+   || ! grep -q 'let pasteboard = fastraPasteboard' "$CETV_COPY_PASTE" \
+   || ! grep -q 'stringContents = fastraPasteboard.string' "$CETV_COPY_PASTE" \
+   || ! grep -q 'fastraPasteboardOverride ?? .general' "$CETV_CLIPBOARD_VIEW" \
    || ! grep -q 'Fastra-Patch: Rechteck-Delete' "$CETV_DELETE" \
    || ! grep -q 'Fastra-Patch: eine Undo-Gruppe fuer Mehrfachbereiche' "$CETV_REPLACE" \
    || ! grep -q 'Fastra-Patch: kein Scrollen waehrend gebuendeltem Undo/Redo' "$CETV_REPLACE" \

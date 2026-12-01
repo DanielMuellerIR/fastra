@@ -12,6 +12,84 @@ import Testing
 @testable import Fastra
 
 @MainActor
+@Test("Datei einzeln in die Ignore-Regeln des Repositorys aufnehmen",
+      arguments: [false, true])
+func gitIgnoreFile_preservesFileAndAddsLiteralRule(existingIgnore: Bool) async throws {
+    let root = try reviewFixTempDirectory("ignore-file")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try #require((await reviewFixGit(["init", "-q"], in: root)).ok)
+    let folder = root.appendingPathComponent("sub")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    let name = ".local[1]*? "
+    let neighbor = "sub/.local1generatedx "
+    let contents = Data("behalten".utf8)
+    let target = folder.appendingPathComponent(name)
+    try contents.write(to: target)
+    try Data().write(to: root.appendingPathComponent(neighbor))
+    let ignoreFile = root.appendingPathComponent(".gitignore")
+    let originalRules = "# Vorhandene Regeln\r\n*.scratch"
+    if existingIgnore {
+        try Data(originalRules.utf8).write(to: ignoreFile)
+    }
+
+    let workspace = Workspace(defaults: testSuiteDefaults(named: "Fastra-Ignore-\(UUID())"))
+    workspace.gitInteraction.presentsDialogs = false
+    workspace.projectURL = folder
+    let change = GitChange(path: "sub/\(name)", staged: nil, unstaged: .untracked)
+    workspace.gitIgnoreFile(change)
+    try #require(await waitUntil { !workspace.gitOperationsCoordinator.state(for: folder).isBusy })
+
+    let status = await reviewFixGit(GitStatusParser.arguments + ["--untracked-files=all"], in: root)
+    try #require(status.ok, Comment(rawValue: status.stderr))
+    let visiblePaths = GitStatusParser.parse(status.stdoutData).unstagedChanges.map(\.path)
+    #expect(!visiblePaths.contains(change.path))
+    #expect(visiblePaths.contains(neighbor))
+    let index = await reviewFixGit(["ls-files", "-z"], in: root)
+    #expect(index.ok && index.stdoutData.isEmpty)
+    #expect(try Data(contentsOf: target) == contents)
+    let rule = "/sub/.local\\[1]\\*\\?\\ "
+    let expected = existingIgnore ? originalRules + "\r\n" + rule + "\r\n" : rule + "\n"
+    #expect(try Data(contentsOf: ignoreFile) == Data(expected.utf8))
+}
+
+@MainActor
+@Test("Abbruch von gitIgnoreFile storniert auch Folgeschritte und schreibt keine .gitignore")
+func gitIgnoreFile_cancellationStopsFollowUpSteps() async throws {
+    guard GitRunner.isAvailable else { return }
+    let root = try reviewFixTempDirectory("ignore-file-cancel")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let executor = ReviewFixExecutor()
+    let coordinator = GitOperationsCoordinator(executor: executor)
+    let store = GitRepositoryStore(executor: executor, coordinator: coordinator)
+    let suite = "Fastra-IgnoreCancel-\(UUID().uuidString)"
+    let defaults = testSuiteDefaults(named: suite)
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let workspace = Workspace(defaults: defaults,
+                              gitOperationsCoordinator: coordinator,
+                              gitRepositoryStore: store)
+    workspace.gitInteraction.presentsDialogs = false
+    workspace.projectURL = root
+
+    let change = GitChange(path: "notes.tmp", staged: nil, unstaged: .untracked)
+    let lease = try #require(workspace.gitIgnoreFile(change))
+
+    let revParseIndex = try #require(executor.firstIndex { $0 == ["rev-parse", "--show-toplevel"] })
+    executor.complete(revParseIndex, reviewFixSuccess(root.path + "\n"))
+
+    let statusIndex = try #require(executor.firstIndex { $0.contains("--untracked-files=all") })
+    #expect(!executor.isCancelled(statusIndex))
+
+    lease.cancel()
+    #expect(executor.isCancelled(statusIndex))
+
+    // Selbst eine verspätete Completion nach dem Abbruch darf weder check-ignore
+    // starten noch .gitignore anlegen.
+    executor.complete(statusIndex, reviewFixSuccess("? notes.tmp\0"))
+    #expect(executor.firstIndex { $0.contains("check-ignore") } == nil)
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(".gitignore").path))
+}
+
+@MainActor
 @Test("Alle Dateien vor dem ersten Commit aus Bereitstellung nehmen")
 func gitIntegration_unstageAllBeforeFirstCommit() async throws {
     let root = try reviewFixTempDirectory("unborn-unstage")
@@ -84,6 +162,7 @@ private final class ReviewFixExecutor: GitCommandExecuting {
         let arguments: [String]
         let directory: URL
         let policy: GitExecutionPolicy
+        let token: Token
         let completion: (GitExecutionOutcome) -> Void
     }
 
@@ -107,17 +186,22 @@ private final class ReviewFixExecutor: GitCommandExecuting {
             completion(reviewFixSuccess("1\n"))
             return Token()
         }
+        let token = Token()
         lock.withLock {
             calls.append(Call(arguments: arguments, directory: directory,
-                              policy: policy,
+                              policy: policy, token: token,
                               completion: completion))
         }
-        return Token()
+        return token
     }
 
     func complete(_ index: Int, _ outcome: GitExecutionOutcome) {
         let completion = lock.withLock { calls[index].completion }
         completion(outcome)
+    }
+
+    func isCancelled(_ index: Int) -> Bool {
+        lock.withLock { calls[index].token.cancelled }
     }
 
     /// Index des ersten Aufrufs, der `predicate` erfüllt — robuster als eine

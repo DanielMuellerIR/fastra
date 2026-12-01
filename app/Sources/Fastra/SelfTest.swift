@@ -229,7 +229,7 @@ enum SelfTest {
     ) {
         let sidebar: String?
         switch name {
-        case "gitshot", "gitstagefolder", "gitpushbutton",
+        case "gitshot", "gitstagefolder", "gitignorefile", "gitpushbutton",
              "gitmultidiscard", "gitstickyheader",
              "gitstickyshot": sidebar = "changes"
         case "graphshot", "historyshot": sidebar = "graph"
@@ -504,6 +504,7 @@ enum SelfTest {
             // Echter Fensterklick auf den Hover-Knopf einer von Git
             // zusammengefassten unversionierten Ordnerzeile.
             .init(name: "gitstagefolder", route: .mainWindow { runGitStageFolderTest() }),
+            .init(name: "gitignorefile", route: .mainWindow { runGitIgnoreFileTest() }),
             // Echter Fensterklick auf den transparent beschrifteten Push-Knopf:
             // erster Config-Remote statt alphabetischem `github`.
             .init(name: "gitpushbutton", route: .mainWindow { runGitPushButtonTest() }),
@@ -17577,6 +17578,91 @@ enum SelfTest {
                 return
             }
             runGitSequence(Array(cmds.dropFirst()), in: dir, completion)
+        }
+    }
+
+    private static func runGitIgnoreFileTest() {
+        testLabel = "gitignorefile"
+        guard GitRunner.isAvailable else { finish(.skip, "git nicht verfügbar") }
+        guard let workspace = Workspace.shared else { finish(false, "Workspace fehlt") }
+        workspace.gitInteraction.presentsDialogs = false
+        let repo = selfTestTemporaryDirectory().appendingPathComponent("fastra-gitignore-\(UUID())")
+        let path = ".local[1]*? "
+        let sibling = ".local1generatedx "
+        let original = "# Lokale Regeln\r\n*.scratch"
+        let fm = FileManager.default
+        let ignoreFile = repo.appendingPathComponent(".gitignore")
+        func complete(_ passed: Bool, _ detail: String) -> Never {
+            try? fm.removeItem(at: repo)
+            finish(passed, detail)
+        }
+        do {
+            try fm.createDirectory(at: repo, withIntermediateDirectories: true)
+            try Data(original.utf8).write(to: ignoreFile)
+            try Data("behalten".utf8).write(to: repo.appendingPathComponent(path))
+            try Data().write(to: repo.appendingPathComponent(sibling))
+        } catch {
+            complete(false, error.localizedDescription)
+        }
+        runGitSequence([["init", "-q"], ["add", "--", ".gitignore"]], in: repo) { ok, error in
+            guard ok else { complete(false, error) }
+            DispatchQueue.main.async {
+                workspace.openProject(at: repo)
+                var target: (NSWindow, NSPoint)?
+                waitFor(budget: 5, pause: 0.05, condition: {
+                    guard let change = workspace.gitStatus?.unstagedChanges.first(where: { $0.path == path }),
+                          let window = mainWindowForAXChecks(), let content = window.contentView,
+                          let marker = markerView(id: "gitChangeRow-unstaged-\(change.rawPath.hashValue)",
+                                                  in: content) else { return false }
+                    target = (window, marker.convert(NSPoint(x: marker.bounds.midX, y: marker.bounds.midY), to: nil))
+                    return true
+                }, onTimeout: { book in
+                    complete(false, "Unversionierte Zeile fehlt — \(book.summary)")
+                }, then: {
+                    guard let (window, point) = target else { complete(false, "Zeilenposition fehlt") }
+                    var selected = false
+                    var shownMenu: NSMenu?
+                    let observer = NotificationCenter.default.addObserver(
+                        forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main
+                    ) { notification in
+                        guard let menu = notification.object as? NSMenu else { return }
+                        shownMenu = menu
+                        let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
+                            let index = menu.indexOfItem(withTitle: L10n.string("Datei in .gitignore aufnehmen"))
+                            if index >= 0, menu.item(at: index)?.isEnabled == true {
+                                selected = true
+                                menu.performActionForItem(at: index)
+                            }
+                            menu.cancelTracking()
+                        }
+                        RunLoop.main.add(timer, forMode: .eventTracking)
+                    }
+                    for type in [NSEvent.EventType.rightMouseDown, .rightMouseUp] {
+                        guard let event = NSEvent.mouseEvent(
+                            with: type, location: point, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: window.windowNumber, context: nil,
+                            eventNumber: 0, clickCount: 1, pressure: type == .rightMouseUp ? 0 : 1
+                        ) else { complete(false, "Rechtsklick konnte nicht erzeugt werden") }
+                        NSApp.postEvent(event, atStart: false)
+                    }
+                    waitFor(budget: 5, pause: 0.05, condition: {
+                        selected && workspace.gitStatus?.unstagedChanges.contains(where: { $0.path == path }) == false
+                    }, onTimeout: { book in
+                        shownMenu?.cancelTracking()
+                        NotificationCenter.default.removeObserver(observer)
+                        complete(false, "Kontextmenü=\(shownMenu != nil), Befehl ausgelöst=\(selected) — \(book.summary)")
+                    }, then: {
+                        NotificationCenter.default.removeObserver(observer)
+                        let expected = original + "\r\n/.local\\[1]\\*\\?\\ \r\n"
+                        let ignoredOnlyTarget = workspace.gitStatus?.unstagedChanges.contains(where: { $0.path == sibling }) == true
+                        let targetPreserved = (try? Data(contentsOf: repo.appendingPathComponent(path))) == Data("behalten".utf8)
+                        let ignoreMatches = (try? Data(contentsOf: ignoreFile)) == Data(expected.utf8)
+                        complete(ignoredOnlyTarget && targetPreserved && ignoreMatches,
+                                 "Kontextmenü, genauer Pfad mit Sonderzeichen, Dateierhalt und bestehende Ignore-Regeln")
+                    })
+                })
+            }
         }
     }
 

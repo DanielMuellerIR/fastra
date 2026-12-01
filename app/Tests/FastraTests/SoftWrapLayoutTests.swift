@@ -537,7 +537,7 @@ struct SoftWrapLayoutTests {
 
         let block = lines[1..<18].joined(separator: "\n") + "\n"
         view.selectionManager.setSelectedRange(NSRange(location: 1, length: block.utf16.count))
-        try copyingToPasteboard { pasteboard in
+        withEditorTestPasteboard(for: view) { pasteboard in
             view.cut(view)
             #expect(pasteboard.string(forType: .string) == block)
             view.paste(view)
@@ -566,7 +566,7 @@ struct SoftWrapLayoutTests {
         #expect(gutter.lastDrawnLineNumbers.map(\.index) == expectedIndices)
 
         view.selectAll(nil)
-        try copyingToPasteboard { pasteboard in
+        withEditorTestPasteboard(for: view) { pasteboard in
             view.copy(view)
             #expect(pasteboard.string(forType: .string) == expectedText)
         }
@@ -593,6 +593,29 @@ struct SoftWrapLayoutTests {
         }
         #expect(storage.getLine(atPosition: 0)?.index == 0)
         #expect(storage.getLine(atPosition: storage.height)?.index == storage.count - 1)
+    }
+
+    @Test("Zeilensuche bleibt bei gefalteten Nullhöhen-Zeilen ohne Gleitkomma-Rücksprung monoton")
+    func foldedZeroHeightSubtreeKeepsMonotonicLookup() throws {
+        let storage = TextLineStorage<TextLine>()
+        for index in 0..<15 {
+            storage.insert(line: TextLine(), atOffset: storage.length, length: index + 1, height: 18.2)
+        }
+        // Faltet Zeilen 7..10 wie TextAttachmentManager (Höhe auf 0 setzen).
+        for index in 7...10 {
+            let line = try #require(storage.getLine(atIndex: index))
+            storage.update(atOffset: line.range.location, delta: 0, deltaHeight: -line.height)
+        }
+        var previousY: CGFloat = 0
+        for index in 0..<storage.count {
+            let line = try #require(storage.getLine(atIndex: index))
+            #expect(line.yPos >= previousY)
+            previousY = line.yPos
+            #expect(storage.getLine(atOffset: line.range.location)?.yPos == line.yPos)
+        }
+        let afterFold = try #require(storage.getLine(atIndex: 11))
+        #expect(storage.getLine(atPosition: afterFold.yPos)?.index == 11)
+        #expect(storage.getLine(atPosition: afterFold.yPos.nextUp)?.index == 11)
     }
 
     @Test("CSS-Vollauswahl verbinden und Undo halten Text und Layout sichtbar")

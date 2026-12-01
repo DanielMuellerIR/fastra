@@ -246,6 +246,11 @@
 "Änderungen anzeigen (git diff)" = "Show Changes (git diff)";
 "Änderungen bereitstellen" = "Stage Changes";
 "Änderungen verwerfen" = "Discard Changes";
+"Datei in .gitignore aufnehmen" = "Add File to .gitignore";
+"Git konnte den Wurzelordner des Repositorys nicht bestimmen." = "Git could not determine the repository root.";
+"„%@“ wird von Git nicht mehr als unversionierte Datei angezeigt." = "Git no longer reports “%@” as an untracked file.";
+"„%@“ hat Vorrang vor der .gitignore im Repository-Wurzelordner und nimmt „%@“ vom Ignorieren aus." = "“%@” takes precedence over the repository root’s .gitignore and keeps “%@” visible.";
+".gitignore konnte nicht geändert werden: %@" = "Could not update .gitignore: %@";
 "Änderungen als aufklappbaren Ordnerbaum anzeigen" = "Show changes as an expandable folder tree";
 "Änderungen als flache Liste anzeigen" = "Show changes as a flat list";
 "Über Fastra" = "About Fastra";

@@ -1690,6 +1690,10 @@ sichtbar, während der Dateien- oder Graph-Tab offen ist. Im Einzelnen:
   viele davon nicht versionierte Dateien sind (die werden gelöscht). Meldet
   Git einen ganzen unversionierten Ordner als eine Zeile, löscht Fastra ihn
   nicht rekursiv; dadurch bleiben darin liegende ignorierte Dateien erhalten.
+- **Datei in .gitignore aufnehmen:** Klicke im Tab **Änderungen** mit der
+  rechten Maustaste auf eine nicht versionierte Datei. Der Befehl ergänzt
+  ihren genauen Pfad in der `.gitignore` im Repository-Wurzelordner.
+  Er gilt für die angeklickte Datei, auch bei einer Mehrfachauswahl.
 - **Liste oder Ordnerbaum:** Der Ordner-Knopf im ersten Abschnittskopf schaltet
   zwischen der kompakten flachen Liste und einem aufklappbaren Baum um. Der
   Baum verwendet dieselben Ordner-Symbole und Aufklapp-Henkel wie der

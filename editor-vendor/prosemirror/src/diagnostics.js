@@ -43,6 +43,87 @@ const ALLOWED_KEY_NAMES = new Set([
 ]);
 const ALLOWED_SHORTCUT_KEYS = new Set(['a', 'b', 'c', 'i', 'k', 'u', 'v', 'x', 'y', 'z']);
 
+const IPV6_HEX_GROUP = /^[0-9a-fA-F]{1,4}$/;
+const IPV4_OCTET = /^(?:0|[1-9]\d{0,2})$/;
+const IPV6_ZONE_ID = /^(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+$/;
+
+function isValidIPv4Quad(value) {
+  const octets = value.split('.');
+  if (octets.length !== 4) return false;
+  return octets.every(octet => IPV4_OCTET.test(octet) && Number(octet) <= 255);
+}
+
+/**
+ * Validiert eine IPv6-Adresse deckungsgleich zu POSIX `inet_pton(AF_INET6)`.
+ */
+function isValidIPv6Address(addr) {
+  if (!addr || addr.length < 2 || addr.length > 45) return false;
+  const halves = addr.split('::');
+  if (halves.length > 2) return false;
+  const hasCompression = halves.length === 2;
+  const left = halves[0] === '' ? [] : halves[0].split(':');
+  const right = hasCompression && halves[1] !== '' ? halves[1].split(':') : [];
+  if (!hasCompression && halves[0] === '') return false;
+
+  const tailList = hasCompression ? right : left;
+  let ipv4Groups = 0;
+  if (tailList.length > 0 && tailList[tailList.length - 1].includes('.')) {
+    if (!isValidIPv4Quad(tailList.pop())) return false;
+    ipv4Groups = 2;
+  }
+
+  for (const group of left) {
+    if (!IPV6_HEX_GROUP.test(group)) return false;
+  }
+  for (const group of right) {
+    if (!IPV6_HEX_GROUP.test(group)) return false;
+  }
+
+  const totalGroups = left.length + right.length + ipv4Groups;
+  return hasCompression ? totalGroups <= 7 : totalGroups === 8;
+}
+
+/**
+ * Erkennt ein HTTP(S)-IPv6-Hostliteral samt optionaler RFC-6874-Zone-ID,
+ * deckungsgleich zu `ipv6_host` in `FastraMarkdownMark.c`.
+ */
+function parseIPv6Host(target) {
+  if (typeof target !== 'string') return null;
+  const scheme = /^https?:\/\//i.exec(target);
+  if (!scheme) return null;
+  const authorityStart = scheme[0].length;
+  let limit = target.length;
+  for (let i = authorityStart; i < target.length; i++) {
+    const ch = target[i];
+    if (ch === '/' || ch === '?' || ch === '#') {
+      limit = i;
+      break;
+    }
+  }
+  const lastAt = target.lastIndexOf('@', limit - 1);
+  const hostStart = lastAt >= authorityStart ? lastAt + 1 : authorityStart;
+  if (hostStart >= limit || target[hostStart] !== '[') return null;
+  const close = target.indexOf(']', hostStart + 1);
+  if (close === -1 || close >= limit) return null;
+  if (close + 1 < limit && target[close + 1] !== ':') return null;
+
+  const inside = target.slice(hostStart + 1, close);
+  const pct = inside.indexOf('%');
+  let addr = inside;
+  if (pct !== -1) {
+    if (inside.slice(pct, pct + 3) !== '%25') return null;
+    const zone = inside.slice(pct + 3);
+    if (!IPV6_ZONE_ID.test(zone)) return null;
+    addr = inside.slice(0, pct);
+  }
+  if (!isValidIPv6Address(addr)) return null;
+  return {
+    prefix: target.slice(0, hostStart),
+    host: target.slice(hostStart, close + 1),
+    suffix: target.slice(close + 1)
+  };
+}
+
 export function sanitizeDiagnosticKey(key, hasModifier) {
   if (typeof key !== 'string' || !key.length) return 'unknown';
   if (ALLOWED_KEY_NAMES.has(key)) return key;
@@ -212,12 +293,13 @@ export function saveAppearance(container, inputType = '') {
     }
     if (tag === 'A' && node.hasAttribute('href')) {
       // cmark kodiert unsichere URL-Zeichen byteweise als UTF-8.
-      // Im IPv6-Host sind die Klammern Teil der URL-Syntax.
+      // Im IPv6-Host (samt optionaler RFC-6874-Zone-ID) bleiben die Klammern erhalten,
+      // deckungsgleich zu FastraMarkdownMark.c (inet_pton + letztes `@` in Authority).
       const target = node.getAttribute('href');
-      const ipv6 = /^(https?:\/\/(?:[^/?#@]*@)?)(\[[0-9a-f:.]+\])(?=[:/?#]|$)/i.exec(target);
+      const ipv6 = parseIPv6Host(target);
       const escape = value => value.replace(/[\x00-\x20"<>\[\\\]^\x60{|}\x7F-\uD7FF\uE000-\u{10FFFF}]/gu, encodeURIComponent);
       href = ipv6
-        ? escape(ipv6[1]) + ipv6[2] + escape(target.slice(ipv6[0].length))
+        ? escape(ipv6.prefix) + ipv6.host + escape(ipv6.suffix)
         : escape(target);
     }
     if (node.classList?.contains('fastra-pm-li-content') || (tag === 'DIV' && node.classList?.contains('ProseMirror'))) {

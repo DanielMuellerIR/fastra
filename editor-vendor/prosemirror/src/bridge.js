@@ -638,19 +638,24 @@ export function installFastraVisualBridge() {
     return withoutQuery.split('/').pop() || '';
   }
 
-  function applyDomImageOverridesOnImages(doc) {
+  function applyStoredImageOverrides(doc, allowedImage) {
     if (!view) return;
     const tr = view.state.tr.setMeta('addToHistory', false).setMeta('fastraAllowFenced', true);
+    let previewOnly = true;
     doc.descendants((node, pos) => {
-      if (node.type === schema.nodes.image) {
+      if (node.type === schema.nodes.image && allowedImage(node)) {
         const mapped = imageUrlOverrides.get(node.attrs.src || node.attrs.mdSrc);
         if (mapped && mapped !== node.attrs.src) {
+          if (node.attrs.mdSrc == null) previewOnly = false;
           tr.setNodeMarkup(pos, null, { ...node.attrs, src: mapped });
         }
       }
       return true;
     });
-    if (tr.docChanged) view.dispatch(tr);
+    if (tr.docChanged) {
+      if (previewOnly) tr.setMeta('fastraPreviewOnly', true);
+      view.dispatch(tr);
+    }
   }
 
   function imageNodePosition(target) {
@@ -849,8 +854,9 @@ export function installFastraVisualBridge() {
           return;
         }
         const prevState = view.state;
+        const previewOnly = tr.getMeta('fastraPreviewOnly') === true;
         let candidateState = prevState.apply(tr);
-        const imageChanged = tr.docChanged &&
+        const imageChanged = tr.docChanged && !previewOnly &&
           JSON.stringify(collectOrderedImageTransactions(prevState.doc)) !== JSON.stringify(collectOrderedImageTransactions(candidateState.doc));
         if (imageChanged) {
           const inputType = lastInputType;
@@ -872,11 +878,11 @@ export function installFastraVisualBridge() {
         }
 
         view.updateState(candidateState);
-        if (tr.docChanged) docMutationVersion += 1;
+        if (tr.docChanged && !previewOnly) docMutationVersion += 1;
         observeClipboardSelection();
 
         if (tr.docChanged) {
-          if (!composing) {
+          if (!previewOnly && !composing) {
             if (flushingDom || imageChanged || tr.getMeta('fastraImmediate') === true) {
               emitChangeIfNeeded();
             } else {
@@ -1601,25 +1607,33 @@ export function installFastraVisualBridge() {
     },
     refreshImageSources(addresses, transactions, expectedSession = session) {
       if (!view || expectedSession !== session) return;
-      for (const [srcKey, url] of Object.entries(addresses || {})) {
-        if (typeof url === 'string' && url) imageUrlOverrides.set(srcKey, url);
-      }
       const txMap = transactions && !Array.isArray(transactions) && typeof transactions === 'object' ? transactions : null;
       const txSet = Array.isArray(transactions) ? new Set(transactions) : null;
+      const allowedImage = node => !txSet || txSet.has(node.attrs.imageTransaction);
+      if (!txSet) {
+        for (const [srcKey, url] of Object.entries(addresses || {})) {
+          if (typeof url === 'string' && url) imageUrlOverrides.set(srcKey, url);
+        }
+      }
       const tr = view.state.tr.setMeta('addToHistory', false).setMeta('fastraAllowFenced', true);
+      let previewOnly = true;
       view.state.doc.descendants((node, pos) => {
         if (node.type.name === 'image') {
           const mdSrc = node.attrs.mdSrc;
           const oldSrc = node.attrs.src;
-          const allowedBySet = !txSet || (node.attrs.imageTransaction && txSet.has(node.attrs.imageTransaction));
           const nextTx = (mdSrc && txMap?.[mdSrc]) || node.attrs.imageTransaction;
-          const mappedSrc = allowedBySet
+          const mappedSrc = allowedImage(node)
             ? (addresses?.[oldSrc] || (mdSrc && addresses?.[mdSrc]) || oldSrc)
             : oldSrc;
           if (oldSrc && mappedSrc && mappedSrc !== oldSrc) {
             imageUrlOverrides.set(oldSrc, mappedSrc);
           }
           if (nextTx !== node.attrs.imageTransaction || mappedSrc !== oldSrc) {
+            // Reine Vorschau-Token-Wechsel ändern weder imageTransaction noch den
+            // serialisierten Markdown-Pfad (serializer.js nutzt ohne mdSrc das src).
+            if (nextTx !== node.attrs.imageTransaction || mdSrc == null) {
+              previewOnly = false;
+            }
             tr.setNodeMarkup(pos, null, {
               ...node.attrs,
               src: mappedSrc,
@@ -1629,12 +1643,17 @@ export function installFastraVisualBridge() {
         }
         return true;
       });
-      if (tr.docChanged) view.dispatch(tr);
-      else applyDomImageOverridesOnImages(view.state.doc);
+      if (tr.docChanged) {
+        if (previewOnly) tr.setMeta('fastraPreviewOnly', true);
+        view.dispatch(tr);
+      } else {
+        applyStoredImageOverrides(view.state.doc, allowedImage);
+      }
     },
     updateLocalImages(mapping) {
       if (!view || !mapping) return;
       const tr = view.state.tr.setMeta('addToHistory', false).setMeta('fastraAllowFenced', true);
+      let previewOnly = true;
       view.state.doc.descendants((node, pos) => {
         if (node.type.name !== 'image') return true;
         // Token im aktuellen Knoten-URI zuerst prüfen, Rohpfad nur als sekundäre
@@ -1646,11 +1665,15 @@ export function installFastraVisualBridge() {
         }
         const nextUri = typeof entry === 'string' ? entry : entry?.uri;
         if (nextUri && nextUri !== node.attrs.src) {
+          if (node.attrs.mdSrc == null) previewOnly = false;
           tr.setNodeMarkup(pos, null, { ...node.attrs, src: nextUri });
         }
         return true;
       });
-      if (tr.docChanged) view.dispatch(tr);
+      if (tr.docChanged) {
+        if (previewOnly) tr.setMeta('fastraPreviewOnly', true);
+        view.dispatch(tr);
+      }
     },
     exportClipboardHTML(key, replacements) {
       if (key !== clipboardBookmark || !copiedHTML) return null;

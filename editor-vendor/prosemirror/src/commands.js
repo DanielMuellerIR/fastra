@@ -273,8 +273,11 @@ function liftSelectedListItemsWithOrder(state, schema) {
   }
 
   // Der Ersatz umfasst auch unberührte Einträge. Durch den überlappenden
-  // Bereich würde ProseMirror vorherige Eingaben derselben Undo-Gruppe zuordnen.
-  const tr = closeHistory(state.tr).replaceWith(listPos, listPos + listNode.nodeSize, replacements);
+  // Bereich würde ProseMirror vorherige wie nachfolgende Eingaben derselben
+  // Undo-Gruppe zuordnen; deshalb schließen wir die History davor und danach.
+  const tr = closeHistory(state.tr)
+    .replaceWith(listPos, listPos + listNode.nodeSize, replacements)
+    .setMeta('fastraCloseHistoryAfter', true);
   let liftedStart = listPos;
   if (beforeItems.length) liftedStart += replacements[0].nodeSize;
   const liftedSize = liftedBlocks.reduce((sum, b) => sum + b.nodeSize, 0);
@@ -515,6 +518,9 @@ function dispatchMerged(baseState, transactions, dispatch) {
   const last = transactions.at(-1);
   if (last?.selection && transactions.some(t => t.selectionSet)) {
     combined.setSelection(Selection.fromJSON(combined.doc, last.selection.toJSON()));
+  }
+  if (transactions.some(t => t.getMeta('fastraCloseHistoryAfter') === true)) {
+    combined.setMeta('fastraCloseHistoryAfter', true);
   }
   dispatch(combined.scrollIntoView());
 }
@@ -1148,13 +1154,18 @@ export function buildKeymap({
       if (dispatch) dispatch(state.tr.insertText('\u00a0\u00a0\u00a0\u00a0').scrollIntoView());
       return true;
     },
-    'Shift-Tab': (state, dispatch) => {
+    'Shift-Tab': (state, dispatch, view) => {
       if (isBlocked()) return true;
       const tables = getTableEditor?.();
       if (tables?.context?.() && tables.navigate?.(true)) return true;
       const tr = liftSelectedListItemsWithOrder(state, schema);
       if (!tr) return false;
-      if (dispatch) dispatch(tr.scrollIntoView());
+      if (dispatch) {
+        dispatch(tr.scrollIntoView());
+        if (view && tr.getMeta('fastraCloseHistoryAfter') === true) {
+          dispatch(closeHistory(view.state.tr));
+        }
+      }
       return true;
     },
     'Mod-z': () => {
@@ -1207,6 +1218,9 @@ export function executeVisualCommand(view, command, value, {
     const withBoundary = command === 'insertText' ? tr : closeHistory(tr);
     if (withBoundary.docChanged || withBoundary.storedMarksSet) didChange = true;
     view.dispatch(withBoundary);
+    if (withBoundary.getMeta('fastraCloseHistoryAfter') === true) {
+      view.dispatch(closeHistory(view.state.tr));
+    }
   };
 
   let handled = false;

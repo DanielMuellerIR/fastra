@@ -1,6 +1,6 @@
 import sys
 
-copy_paste, delete, replace_characters, select, appearance, behavior = sys.argv[1:]
+copy_paste, delete, replace_characters, select, appearance, behavior, text_view = sys.argv[1:]
 
 def replace_once(path, marker, old, new):
     src = open(path).read()
@@ -77,6 +77,35 @@ replace_once(
         }
         insertText(stringContents, replacementRange: NSRange(location: NSNotFound, length: 0))
     }'''
+)
+replace_once(
+    text_view,
+    'public var fastraPasteboardOverride: NSPasteboard?',
+    '    // MARK: - Configuration\n',
+    '''    // MARK: - Configuration
+
+    // Editor-Tests führen die echten Menübefehle mit einem eigenen Pasteboard aus.
+    public var fastraPasteboardOverride: NSPasteboard?
+
+    var fastraPasteboard: NSPasteboard {
+        fastraPasteboardOverride ?? .general
+    }
+''',
+)
+replace_once(
+    copy_paste,
+    '        let pasteboard = fastraPasteboard',
+    '''        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects(''',
+    '''        let pasteboard = fastraPasteboard
+        pasteboard.clearContents()
+        pasteboard.writeObjects(''',
+)
+replace_once(
+    copy_paste,
+    '        guard let stringContents = fastraPasteboard.string(forType: .string)',
+    '        guard let stringContents = NSPasteboard.general.string(forType: .string)',
+    '        guard let stringContents = fastraPasteboard.string(forType: .string)',
 )
 replace_once(
     select,

@@ -15650,7 +15650,7 @@ $$`;
       const afterAttrs = isOrdered ? { ...listNode.attrs, mdContext: "", mdBlockId: null, order: baseOrder + lastIdx + 1 } : { ...listNode.attrs, mdContext: "", mdBlockId: null };
       replacements.push(listNode.type.create(afterAttrs, afterItems));
     }
-    const tr = closeHistory(state.tr).replaceWith(listPos, listPos + listNode.nodeSize, replacements);
+    const tr = closeHistory(state.tr).replaceWith(listPos, listPos + listNode.nodeSize, replacements).setMeta("fastraCloseHistoryAfter", true);
     let liftedStart = listPos;
     if (beforeItems.length) liftedStart += replacements[0].nodeSize;
     const liftedSize = liftedBlocks.reduce((sum, b) => sum + b.nodeSize, 0);
@@ -15867,6 +15867,9 @@ $$`;
     const last = transactions.at(-1);
     if (last?.selection && transactions.some((t) => t.selectionSet)) {
       combined.setSelection(Selection.fromJSON(combined.doc, last.selection.toJSON()));
+    }
+    if (transactions.some((t) => t.getMeta("fastraCloseHistoryAfter") === true)) {
+      combined.setMeta("fastraCloseHistoryAfter", true);
     }
     dispatch(combined.scrollIntoView());
   }
@@ -16433,13 +16436,18 @@ $$`;
         if (dispatch) dispatch(state.tr.insertText("\xA0\xA0\xA0\xA0").scrollIntoView());
         return true;
       },
-      "Shift-Tab": (state, dispatch) => {
+      "Shift-Tab": (state, dispatch, view) => {
         if (isBlocked()) return true;
         const tables = getTableEditor?.();
         if (tables?.context?.() && tables.navigate?.(true)) return true;
         const tr = liftSelectedListItemsWithOrder(state, schema2);
         if (!tr) return false;
-        if (dispatch) dispatch(tr.scrollIntoView());
+        if (dispatch) {
+          dispatch(tr.scrollIntoView());
+          if (view && tr.getMeta("fastraCloseHistoryAfter") === true) {
+            dispatch(closeHistory(view.state.tr));
+          }
+        }
         return true;
       },
       "Mod-z": () => {
@@ -16496,6 +16504,9 @@ $$`;
       const withBoundary = command === "insertText" ? tr : closeHistory(tr);
       if (withBoundary.docChanged || withBoundary.storedMarksSet) didChange = true;
       view.dispatch(withBoundary);
+      if (withBoundary.getMeta("fastraCloseHistoryAfter") === true) {
+        view.dispatch(closeHistory(view.state.tr));
+      }
     };
     let handled = false;
     switch (command) {
@@ -16738,6 +16749,72 @@ $$`;
     "Meta"
   ]);
   var ALLOWED_SHORTCUT_KEYS = /* @__PURE__ */ new Set(["a", "b", "c", "i", "k", "u", "v", "x", "y", "z"]);
+  var IPV6_HEX_GROUP = /^[0-9a-fA-F]{1,4}$/;
+  var IPV4_OCTET = /^(?:0|[1-9]\d{0,2})$/;
+  var IPV6_ZONE_ID = /^(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+$/;
+  function isValidIPv4Quad(value) {
+    const octets = value.split(".");
+    if (octets.length !== 4) return false;
+    return octets.every((octet) => IPV4_OCTET.test(octet) && Number(octet) <= 255);
+  }
+  function isValidIPv6Address(addr) {
+    if (!addr || addr.length < 2 || addr.length > 45) return false;
+    const halves = addr.split("::");
+    if (halves.length > 2) return false;
+    const hasCompression = halves.length === 2;
+    const left = halves[0] === "" ? [] : halves[0].split(":");
+    const right = hasCompression && halves[1] !== "" ? halves[1].split(":") : [];
+    if (!hasCompression && halves[0] === "") return false;
+    const tailList = hasCompression ? right : left;
+    let ipv4Groups = 0;
+    if (tailList.length > 0 && tailList[tailList.length - 1].includes(".")) {
+      if (!isValidIPv4Quad(tailList.pop())) return false;
+      ipv4Groups = 2;
+    }
+    for (const group of left) {
+      if (!IPV6_HEX_GROUP.test(group)) return false;
+    }
+    for (const group of right) {
+      if (!IPV6_HEX_GROUP.test(group)) return false;
+    }
+    const totalGroups = left.length + right.length + ipv4Groups;
+    return hasCompression ? totalGroups <= 7 : totalGroups === 8;
+  }
+  function parseIPv6Host(target) {
+    if (typeof target !== "string") return null;
+    const scheme = /^https?:\/\//i.exec(target);
+    if (!scheme) return null;
+    const authorityStart = scheme[0].length;
+    let limit = target.length;
+    for (let i = authorityStart; i < target.length; i++) {
+      const ch = target[i];
+      if (ch === "/" || ch === "?" || ch === "#") {
+        limit = i;
+        break;
+      }
+    }
+    const lastAt = target.lastIndexOf("@", limit - 1);
+    const hostStart = lastAt >= authorityStart ? lastAt + 1 : authorityStart;
+    if (hostStart >= limit || target[hostStart] !== "[") return null;
+    const close2 = target.indexOf("]", hostStart + 1);
+    if (close2 === -1 || close2 >= limit) return null;
+    if (close2 + 1 < limit && target[close2 + 1] !== ":") return null;
+    const inside = target.slice(hostStart + 1, close2);
+    const pct = inside.indexOf("%");
+    let addr = inside;
+    if (pct !== -1) {
+      if (inside.slice(pct, pct + 3) !== "%25") return null;
+      const zone = inside.slice(pct + 3);
+      if (!IPV6_ZONE_ID.test(zone)) return null;
+      addr = inside.slice(0, pct);
+    }
+    if (!isValidIPv6Address(addr)) return null;
+    return {
+      prefix: target.slice(0, hostStart),
+      host: target.slice(hostStart, close2 + 1),
+      suffix: target.slice(close2 + 1)
+    };
+  }
   function sanitizeDiagnosticKey(key, hasModifier) {
     if (typeof key !== "string" || !key.length) return "unknown";
     if (ALLOWED_KEY_NAMES.has(key)) return key;
@@ -16876,9 +16953,9 @@ $$`;
       }
       if (tag === "A" && node.hasAttribute("href")) {
         const target = node.getAttribute("href");
-        const ipv6 = /^(https?:\/\/(?:[^/?#@]*@)?)(\[[0-9a-f:.]+\])(?=[:/?#]|$)/i.exec(target);
+        const ipv6 = parseIPv6Host(target);
         const escape = (value) => value.replace(/[\x00-\x20"<>\[\\\]^\x60{|}\x7F-\uD7FF\uE000-\u{10FFFF}]/gu, encodeURIComponent);
-        href = ipv6 ? escape(ipv6[1]) + ipv6[2] + escape(target.slice(ipv6[0].length)) : escape(target);
+        href = ipv6 ? escape(ipv6.prefix) + ipv6.host + escape(ipv6.suffix) : escape(target);
       }
       if (node.classList?.contains("fastra-pm-li-content") || tag === "DIV" && node.classList?.contains("ProseMirror")) {
         for (const child of node.childNodes) visit(child, style, tableCell, href);
@@ -18323,19 +18400,24 @@ $$`;
       const withoutQuery = String(src).split(/[?#]/)[0];
       return withoutQuery.split("/").pop() || "";
     }
-    function applyDomImageOverridesOnImages(doc3) {
+    function applyStoredImageOverrides(doc3, allowedImage) {
       if (!view) return;
       const tr = view.state.tr.setMeta("addToHistory", false).setMeta("fastraAllowFenced", true);
+      let previewOnly = true;
       doc3.descendants((node, pos) => {
-        if (node.type === schema.nodes.image) {
+        if (node.type === schema.nodes.image && allowedImage(node)) {
           const mapped = imageUrlOverrides.get(node.attrs.src || node.attrs.mdSrc);
           if (mapped && mapped !== node.attrs.src) {
+            if (node.attrs.mdSrc == null) previewOnly = false;
             tr.setNodeMarkup(pos, null, { ...node.attrs, src: mapped });
           }
         }
         return true;
       });
-      if (tr.docChanged) view.dispatch(tr);
+      if (tr.docChanged) {
+        if (previewOnly) tr.setMeta("fastraPreviewOnly", true);
+        view.dispatch(tr);
+      }
     }
     function imageNodePosition(target) {
       const img = target?.closest?.("img");
@@ -18527,8 +18609,9 @@ $$`;
             return;
           }
           const prevState = view.state;
+          const previewOnly = tr.getMeta("fastraPreviewOnly") === true;
           let candidateState = prevState.apply(tr);
-          const imageChanged = tr.docChanged && JSON.stringify(collectOrderedImageTransactions(prevState.doc)) !== JSON.stringify(collectOrderedImageTransactions(candidateState.doc));
+          const imageChanged = tr.docChanged && !previewOnly && JSON.stringify(collectOrderedImageTransactions(prevState.doc)) !== JSON.stringify(collectOrderedImageTransactions(candidateState.doc));
           if (imageChanged) {
             const inputType = lastInputType;
             if (imageFenceRevision === null && lastPreOpSnapshot === null) {
@@ -18546,10 +18629,10 @@ $$`;
             }
           }
           view.updateState(candidateState);
-          if (tr.docChanged) docMutationVersion += 1;
+          if (tr.docChanged && !previewOnly) docMutationVersion += 1;
           observeClipboardSelection();
           if (tr.docChanged) {
-            if (!composing) {
+            if (!previewOnly && !composing) {
               if (flushingDom || imageChanged || tr.getMeta("fastraImmediate") === true) {
                 emitChangeIfNeeded();
               } else {
@@ -19226,23 +19309,29 @@ $$`;
       },
       refreshImageSources(addresses, transactions, expectedSession = session) {
         if (!view || expectedSession !== session) return;
-        for (const [srcKey, url] of Object.entries(addresses || {})) {
-          if (typeof url === "string" && url) imageUrlOverrides.set(srcKey, url);
-        }
         const txMap = transactions && !Array.isArray(transactions) && typeof transactions === "object" ? transactions : null;
         const txSet = Array.isArray(transactions) ? new Set(transactions) : null;
+        const allowedImage = (node) => !txSet || txSet.has(node.attrs.imageTransaction);
+        if (!txSet) {
+          for (const [srcKey, url] of Object.entries(addresses || {})) {
+            if (typeof url === "string" && url) imageUrlOverrides.set(srcKey, url);
+          }
+        }
         const tr = view.state.tr.setMeta("addToHistory", false).setMeta("fastraAllowFenced", true);
+        let previewOnly = true;
         view.state.doc.descendants((node, pos) => {
           if (node.type.name === "image") {
             const mdSrc = node.attrs.mdSrc;
             const oldSrc = node.attrs.src;
-            const allowedBySet = !txSet || node.attrs.imageTransaction && txSet.has(node.attrs.imageTransaction);
             const nextTx = mdSrc && txMap?.[mdSrc] || node.attrs.imageTransaction;
-            const mappedSrc = allowedBySet ? addresses?.[oldSrc] || mdSrc && addresses?.[mdSrc] || oldSrc : oldSrc;
+            const mappedSrc = allowedImage(node) ? addresses?.[oldSrc] || mdSrc && addresses?.[mdSrc] || oldSrc : oldSrc;
             if (oldSrc && mappedSrc && mappedSrc !== oldSrc) {
               imageUrlOverrides.set(oldSrc, mappedSrc);
             }
             if (nextTx !== node.attrs.imageTransaction || mappedSrc !== oldSrc) {
+              if (nextTx !== node.attrs.imageTransaction || mdSrc == null) {
+                previewOnly = false;
+              }
               tr.setNodeMarkup(pos, null, {
                 ...node.attrs,
                 src: mappedSrc,
@@ -19252,12 +19341,17 @@ $$`;
           }
           return true;
         });
-        if (tr.docChanged) view.dispatch(tr);
-        else applyDomImageOverridesOnImages(view.state.doc);
+        if (tr.docChanged) {
+          if (previewOnly) tr.setMeta("fastraPreviewOnly", true);
+          view.dispatch(tr);
+        } else {
+          applyStoredImageOverrides(view.state.doc, allowedImage);
+        }
       },
       updateLocalImages(mapping) {
         if (!view || !mapping) return;
         const tr = view.state.tr.setMeta("addToHistory", false).setMeta("fastraAllowFenced", true);
+        let previewOnly = true;
         view.state.doc.descendants((node, pos) => {
           if (node.type.name !== "image") return true;
           const token = extractUriToken(node.attrs.src);
@@ -19267,11 +19361,15 @@ $$`;
           }
           const nextUri = typeof entry === "string" ? entry : entry?.uri;
           if (nextUri && nextUri !== node.attrs.src) {
+            if (node.attrs.mdSrc == null) previewOnly = false;
             tr.setNodeMarkup(pos, null, { ...node.attrs, src: nextUri });
           }
           return true;
         });
-        if (tr.docChanged) view.dispatch(tr);
+        if (tr.docChanged) {
+          if (previewOnly) tr.setMeta("fastraPreviewOnly", true);
+          view.dispatch(tr);
+        }
       },
       exportClipboardHTML(key, replacements) {
         if (key !== clipboardBookmark || !copiedHTML) return null;

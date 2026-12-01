@@ -1592,6 +1592,10 @@ open. In detail:
   says how many of them are untracked files (those get deleted). When Git
   reports a whole untracked folder as one row, Fastra does not delete it
   recursively, so ignored files inside remain untouched.
+- **Add File to .gitignore:** Right-click an untracked file in the
+  **Changes** tab. The command adds its exact path to the repository
+  root’s `.gitignore`. It applies to the clicked file even when several
+  rows are selected.
 - **List or folder tree:** the folder button in the first section header
   switches between the compact flat list and an expandable tree. The tree uses
   the same folder symbols and disclosure controls as the Files tab. Fastra

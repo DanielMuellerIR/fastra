@@ -221,6 +221,16 @@ test('Shift-Tab preserves numbering and keeps typing in another item in its own 
 
   assert.equal(view.state.doc.child(1).textContent, 'Three');
   assert.equal(view.state.doc.child(2).attrs.order, 7);
+
+  // Direktes Weitertippen (< 500 ms) in einem unberührten Listenpunkt darf nicht
+  // mit dem Shift-Tab in dieselbe Undo-Gruppe verschmelzen.
+  view.dispatch(view.state.tr.insertText('?', 7).setTime(Date.now() + 100));
+  assert.equal(view.state.doc.firstChild.firstChild.textContent, 'One!?');
+
+  assert.equal(pmUndo(view.state, tr => view.dispatch(tr)), true);
+  assert.equal(view.state.doc.firstChild.firstChild.textContent, 'One!');
+  assert.equal(view.state.doc.child(1).textContent, 'Three');
+
   assert.equal(pmUndo(view.state, tr => view.dispatch(tr)), true);
   assert.equal(view.state.doc.firstChild.childCount, 4);
   assert.equal(view.state.doc.firstChild.firstChild.textContent, 'One!');
@@ -247,9 +257,25 @@ test('Shift-Tab preserves the selected image when lifting a middle list item', t
 });
 
 test('save diagnostics preserve IPv6 host delimiters and normalize brackets in the path', t => {
-  const { document, root } = createDOMEnv(t, '<p><a href="http://[::1]:8080/a[0]">link</a></p>');
+  const { document, root } = createDOMEnv(
+    t,
+    '<p>' +
+      '<a href="http://[::1]:8080/a[0]">v6</a> ' +
+      '<a href="http://[fe80::1%25en0]/ok">zone</a> ' +
+      '<a href="http://a@b@[::1]/">multiat</a> ' +
+      '<a href="https://[1234]/">bad1</a> ' +
+      '<a href="http://[::::]/">bad2</a>' +
+    '</p>'
+  );
   const saved = document.createElement('div');
-  saved.innerHTML = '<p><a href="http://[::1]:8080/a%5B0%5D">link</a></p>';
+  saved.innerHTML =
+    '<p>' +
+      '<a href="http://[::1]:8080/a%5B0%5D">v6</a> ' +
+      '<a href="http://[fe80::1%25en0]/ok">zone</a> ' +
+      '<a href="http://a@b@[::1]/">multiat</a> ' +
+      '<a href="https://%5B1234%5D/">bad1</a> ' +
+      '<a href="http://%5B::::%5D/">bad2</a>' +
+    '</p>';
   const live = saveAppearance(root);
   assert.equal(diffAppearance(live, saveAppearance(saved)).outcome, 'ok');
   saved.querySelector('a').setAttribute('href', 'http://%5B::1%5D:8080/a%5B0%5D');
@@ -698,14 +724,32 @@ test('first save resolves image paths for this document only', async t => {
   const html = '<div data-md-block="0"><p><img src="" data-md-src="sample.png" alt="A"></p></div>';
   const markdown = '![A](sample.png)\n';
   const blocks = [{ id: 0, hidden: false, source: markdown }];
-  const { api, document, root, started } = await mountBridge(t, html, markdown, blocks, { trackUnresolvedImages: true });
+  const { api, document, root, started, messages } = await mountBridge(t, html, markdown, blocks, { trackUnresolvedImages: true });
   assert.ok(started);
-  assert.deepEqual(api.prepareAction('fixture', 'before').unresolvedImageSources, ['sample.png']);
+  const before = api.prepareAction('fixture', 'before');
+  assert.deepEqual(before.unresolvedImageSources, ['sample.png']);
   api.completeAction('fixture', 'before');
   const url = 'fastra-preview://image/first';
   api.adoptDocumentURL({ 'sample.png': url }, 'fixture');
   assert.equal(root.querySelector('img[data-md-src]').getAttribute('src'), url);
-  assert.equal(api.prepareAction('fixture', 'after').unresolvedImageSources, undefined);
+  const after = api.prepareAction('fixture', 'after');
+  assert.equal(after.unresolvedImageSources, undefined);
+  // Reine Vorschau-Token-Aktualisierungen dürfen weder mutationVersion erhöhen
+  // noch ein change-Event auslösen, damit compareSaveAppearance nicht scheitert.
+  assert.equal(after.mutationVersion, before.mutationVersion);
+  const refreshed = 'fastra-preview://image/second';
+  api.refreshImageSources({ [url]: refreshed }, ['different-image'], 'fixture');
+  assert.equal(root.querySelector('img[data-md-src]').getAttribute('src'), url);
+  assert.equal(api.compareSaveAppearance('fixture', 'after', after.revision, html, after.mutationVersion)?.outcome, 'ok');
+  api.refreshImageSources({ [url]: refreshed }, null, 'fixture');
+  assert.equal(root.querySelector('img[data-md-src]').getAttribute('src'), refreshed);
+  const comparison = api.compareSaveAppearance('fixture', 'after', after.revision, html, after.mutationVersion);
+  assert.equal(comparison?.outcome, 'ok');
+  assert.equal(comparison?.mutationVersion, after.mutationVersion);
+  api.updateLocalImages({ second: { uri: 'fastra-preview://image/third', raw: 'sample.png' } });
+  assert.equal(root.querySelector('img[data-md-src]').getAttribute('src'), 'fastra-preview://image/third');
+  assert.equal(api.compareSaveAppearance('fixture', 'after', after.revision, html, after.mutationVersion)?.outcome, 'ok');
+  assert.equal(messages.some(message => message.kind === 'change'), false);
   api.completeAction('fixture', 'after');
 
   const next = document.createElement('div');

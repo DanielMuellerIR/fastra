@@ -166,9 +166,16 @@ struct MarkdownHTMLWhitelistRejectedTests {
 
     @Test("Vorschau erhält IPv6-Hostklammern und kodiert Klammern im Pfad")
     func preservesIPv6HostDelimiters() {
-        let html = render(#"[**Link**](<https://[2001:db8::1]:8080/a[0]?x=1&y=2> "A & B") [Kodiert](https://%5B::1%5D/)"#)
-        #expect(html.contains(#"<a href="https://[2001:db8::1]:8080/a%5B0%5D?x=1&amp;y=2" title="A &amp; B"><strong>Link</strong></a>"#))
+        let html = render(#"[**Link**](<https://[2001:db8::1]:8080/a[0]?x=1&y=2> "A/B & C") [Zone](http://[fe80::1%25en0]/ok) [MultiAt](http://a@b@[::1]/) [Ungültig](https://[1234]/) [Kodiert](https://%5B::1%5D/)"#)
+        #expect(html.contains(#"<a href="https://[2001:db8::1]:8080/a%5B0%5D?x=1&amp;y=2" title="A/B &amp; C"><strong>Link</strong></a>"#))
+        #expect(html.contains(#"<a href="http://[fe80::1%25en0]/ok">Zone</a>"#))
+        #expect(html.contains(#"<a href="http://a@b@[::1]/">MultiAt</a>"#))
+        #expect(html.contains(#"<a href="https://%5B1234%5D/">Ungültig</a>"#))
         #expect(html.contains(#"<a href="https://%5B::1%5D/">Kodiert</a>"#))
+        // Ein Bild mit IPv6-Host darf von der Link-Erweiterung nicht zu <a> werden.
+        let imageHTML = render(#"![Bild](https://[::1]/pic.png)"#)
+        #expect(imageHTML.contains("<img"))
+        #expect(!imageHTML.contains("<a href="))
     }
 
     @Test("Ungequotete Attributwerte gelten als nicht verstanden")
