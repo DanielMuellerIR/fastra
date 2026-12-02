@@ -1295,8 +1295,8 @@ fi
 # SwiftUIs onDrop liefert keine Dokumentposition. Die TextView ist daher
 # selbst Drag-Ziel: Sie zeichnet den Cursor an der Mausposition, scrollt bei
 # stillstehender Maus am oberen/unteren Rand weiter und übergibt den exakten
-# Offset erst beim Loslassen an Fastra. CodeEdits eigener Text-Drag bleibt
-# für alle nicht von Fastra akzeptierten Pasteboards unverändert.
+# Offset erst beim Loslassen an Fastra. Explizit abgewiesene Pasteboard-Typen
+# werden vor CodeEdits Standard-Textdrag abgefangen.
 CETV_EXTERNAL_DROP_SOURCE="Patches/CodeEditTextView/TextView+FastraExternalDrop.swift"
 CETV_EXTERNAL_DROP_TARGET="$CHECKOUTS/CodeEditTextView/Sources/CodeEditTextView/TextView/TextView+FastraExternalDrop.swift"
 CETV_DRAG="$CHECKOUTS/CodeEditTextView/Sources/CodeEditTextView/TextView/TextView+Drag.swift"
@@ -1318,6 +1318,7 @@ if ! grep -q 'Fastra-Patch: externer Drop wird vor dem Standard-Textdrag geroute
 fi
 if ! grep -q 'Fastra-Patch: externer Drop wird vor dem Standard-Textdrag geroutet' "$CETV_DRAG" \
    || ! grep -q 'public func fastraConfigureExternalDrop' "$CETV_EXTERNAL_DROP_TARGET" \
+   || ! grep -q 'rejectedType: NSPasteboard.PasteboardType? = nil' "$CETV_EXTERNAL_DROP_TARGET" \
    || ! grep -q 'fastraExternalAutoscrollStep' "$CETV_EXTERNAL_DROP_TARGET"; then
   echo "✗ FEHLER: externer Drop-Patch hat NICHT vollständig gegriffen." >&2
   exit 1

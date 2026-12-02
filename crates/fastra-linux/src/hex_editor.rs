@@ -346,9 +346,9 @@ impl Editor {
             doc.container.remove(&child);
         }
         let path = section.path().to_path_buf();
-        let weak = Rc::downgrade(&ui);
+        let owner = doc.owner.clone();
         let reopen: Rc<dyn Fn()> = Rc::new(move || {
-            if let Some(ui) = weak.upgrade() {
+            if let Some(ui) = owner.upgrade() {
                 ui.load_path(path.clone());
             }
         });

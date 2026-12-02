@@ -7,6 +7,13 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.13] — 2026-12-02
+
+### Behoben
+
+- Linux: Nach dem Verschieben eines Tabs verwenden das erneute Öffnen, das Bearbeiten als Kopie, die Überwachung schreibgeschützter Dateien und die zuletzt benutzten Projekte das Zielfenster. Wiederholte Drag-Eintrittssignale beschleunigen das automatische Scrollen der Tab-Leiste nicht mehr.
+- macOS: Markdown-Editoren nehmen gezogene Fastra-Tabs nicht als externe Dateien an. Die Tab-Leiste zeigt einen Fensterwechsel nur an, wenn weder Quell- noch Zielfenster ein modales Blatt geöffnet hat.
+
 ## [v1.243.12] — 2026-12-01
 
 ### Hinzugefügt

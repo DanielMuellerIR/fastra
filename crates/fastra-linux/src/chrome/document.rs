@@ -89,7 +89,7 @@ fn welcome(ui: &Rc<Ui>, doc: &Rc<Document>) -> gtk::Box {
     title.set_xalign(0.);
     title.add_css_class("welcome-recent-title");
     root.append(&title);
-    root.append(&project_view::welcome_recent(ui));
+    root.append(&project_view::welcome_recent(doc.owner.clone()));
     let update = Rc::new({
         let root = root.downgrade();
         let doc = Rc::downgrade(doc);

@@ -1,5 +1,5 @@
 //! Begrenzter Projektbaum; Pfade bleiben rohe Unix-Pfade und werden nicht aus Labels rekonstruiert.
-use super::{git_view as support, Ui};
+use super::{git_view as support, DocumentOwner, Ui};
 use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
@@ -691,7 +691,9 @@ pub(super) fn open_path(ui: &Rc<Ui>, path: PathBuf) {
     open(ui).choose_root(path);
 }
 
-pub(super) fn welcome_recent(ui: &Rc<Ui>) -> gtk::Box { recent_projects::welcome(ui) }
+pub(super) fn welcome_recent(owner: DocumentOwner) -> gtk::Box {
+    recent_projects::welcome(owner)
+}
 
 pub(super) fn refresh_selection(ui: &Ui) {
     if let Some(state) = ui.project.borrow().as_ref() {

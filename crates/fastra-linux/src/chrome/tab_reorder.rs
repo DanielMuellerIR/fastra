@@ -190,6 +190,8 @@ pub(super) fn install_target(ui: &Rc<Ui>, region: &gtk::Box) -> gtk::ScrolledWin
         } else {
             (x, y)
         };
+        // GTK kann erneut enter melden, ohne zuvor leave zu senden.
+        entered.stop();
         let controller = target.downgrade();
         let state = entered.clone();
         if let Some(scroll) = entered.scroll.upgrade() {

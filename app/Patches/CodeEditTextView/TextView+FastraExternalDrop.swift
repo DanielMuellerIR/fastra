@@ -5,14 +5,17 @@ import AppKit
 import ObjectiveC
 
 private final class FastraExternalDropState: NSObject {
+    let rejectedType: NSPasteboard.PasteboardType?
     let canHandle: (NSPasteboard) -> Bool
     let perform: (NSPasteboard, Int) -> Bool
     var insertionOffset: Int?
     var lastWindowPoint: NSPoint?
     var timer: Timer?
 
-    init(canHandle: @escaping (NSPasteboard) -> Bool,
+    init(rejectedType: NSPasteboard.PasteboardType?,
+         canHandle: @escaping (NSPasteboard) -> Bool,
          perform: @escaping (NSPasteboard, Int) -> Bool) {
+        self.rejectedType = rejectedType
         self.canHandle = canHandle
         self.perform = perform
     }
@@ -37,15 +40,17 @@ extension TextView {
 
     /// Aktiviert einen anwendungsspezifischen externen Drop. CodeEdits
     /// normale Text-Drag-Semantik bleibt für nicht akzeptierte Pasteboards
-    /// vollständig erhalten.
+    /// vollständig erhalten. Ein explizit abgewiesener Typ darf auch den
+    /// Standardpfad nicht erreichen.
     public func fastraConfigureExternalDrop(
         acceptedTypes: [NSPasteboard.PasteboardType],
+        rejectedType: NSPasteboard.PasteboardType? = nil,
         canHandle: @escaping (NSPasteboard) -> Bool,
         perform: @escaping (NSPasteboard, Int) -> Bool
     ) {
         fastraCleanUpExternalDrop()
         fastraExternalDropState = FastraExternalDropState(
-            canHandle: canHandle, perform: perform
+            rejectedType: rejectedType, canHandle: canHandle, perform: perform
         )
         unregisterDraggedTypes()
         registerForDraggedTypes(Self.fastraBaseDraggedTypes + acceptedTypes)
@@ -69,6 +74,11 @@ extension TextView {
 
     /// Rückgabe `nil`: CodeEdits gewöhnlichen Text-Drag weiterverwenden.
     func fastraExternalDraggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation? {
+        if let rejectedType = fastraExternalDropState?.rejectedType,
+           sender.draggingPasteboard.types?.contains(rejectedType) == true {
+            fastraCleanUpExternalDrop()
+            return NSDragOperation()
+        }
         guard let state = fastraExternalDropState,
               state.canHandle(sender.draggingPasteboard) else {
             if fastraExternalDropState?.insertionOffset != nil { fastraCleanUpExternalDrop() }
@@ -91,6 +101,11 @@ extension TextView {
 
     /// Rückgabe `nil`: Dieser Pasteboard-Inhalt gehört CodeEdits Standardpfad.
     func fastraPerformExternalDrop(_ sender: any NSDraggingInfo) -> Bool? {
+        if let rejectedType = fastraExternalDropState?.rejectedType,
+           sender.draggingPasteboard.types?.contains(rejectedType) == true {
+            fastraCleanUpExternalDrop()
+            return false
+        }
         guard let state = fastraExternalDropState,
               state.canHandle(sender.draggingPasteboard) else { return nil }
         fastraUpdateExternalDropCursor(windowPoint: sender.draggingLocation)

@@ -188,7 +188,18 @@ final class MarkdownVisualWKWebView: WKWebView {
         return super.validateUserInterfaceItem(item)
     }
 
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.types?.contains(TabFileDrag.pasteboardType) == true { return [] }
+        return super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.types?.contains(TabFileDrag.pasteboardType) == true { return [] }
+        return super.draggingUpdated(sender)
+    }
+
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard sender.draggingPasteboard.types?.contains(TabFileDrag.pasteboardType) != true else { return false }
         guard let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self]) as? [URL] else {
             return super.performDragOperation(sender)
         }

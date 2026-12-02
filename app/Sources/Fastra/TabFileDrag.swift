@@ -49,6 +49,9 @@ final class TabDragSession: ObservableObject {
             if source === target {
                 return source.tabs.contains { $0.id == tabID && $0.documentID == documentID }
             }
+            guard let destinationWindow = CommandTargeting.documentWindow(for: target),
+                  Self.windowsAreCurrent(window, destinationWindow, source: source, target: target)
+            else { return false }
             return source.canTransferTab(id: tabID, documentID: documentID, to: target)
         }
 
@@ -61,11 +64,7 @@ final class TabDragSession: ObservableObject {
             guard let destinationWindow = CommandTargeting.documentWindow(for: target) else { return false }
             return source.transferTab(id: tabID, documentID: documentID, to: target, before: neighbor) {
                 [weak window, weak destinationWindow] in
-                guard let window, let destinationWindow else { return false }
-                return window.isVisible && destinationWindow.isVisible
-                    && window.attachedSheet == nil && destinationWindow.attachedSheet == nil
-                    && WorkspaceWindowRegistry.workspace(for: window) === source
-                    && WorkspaceWindowRegistry.workspace(for: destinationWindow) === target
+                Self.windowsAreCurrent(window, destinationWindow, source: source, target: target)
             } completion: { [weak destinationWindow] succeeded in
                 guard let destinationWindow, destinationWindow.isVisible,
                       WorkspaceWindowRegistry.workspace(for: destinationWindow) === target else { return }
@@ -78,6 +77,15 @@ final class TabDragSession: ObservableObject {
                     )
                 }
             }
+        }
+
+        private static func windowsAreCurrent(_ window: NSWindow?, _ destinationWindow: NSWindow?,
+                                              source: Workspace, target: Workspace) -> Bool {
+            guard let window, let destinationWindow else { return false }
+            return window.isVisible && destinationWindow.isVisible
+                && window.attachedSheet == nil && destinationWindow.attachedSheet == nil
+                && WorkspaceWindowRegistry.workspace(for: window) === source
+                && WorkspaceWindowRegistry.workspace(for: destinationWindow) === target
         }
     }
 

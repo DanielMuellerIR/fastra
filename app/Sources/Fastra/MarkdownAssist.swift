@@ -240,6 +240,7 @@ enum MarkdownAssist {
         ]
         textView.fastraConfigureExternalDrop(
             acceptedTypes: types,
+            rejectedType: TabFileDrag.pasteboardType,
             canHandle: { pasteboard in
                 MainActor.assumeIsolated {
                     canHandleImageDrop(types: pasteboard.types ?? [])

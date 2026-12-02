@@ -1,5 +1,5 @@
 //! Sichtbare Projektliste; jede IO läuft auf einem Worker, Labels sind niemals Pfadquelle.
-use super::super::{git_view as support, Language, Ui};
+use super::super::{git_view as support, DocumentOwner, Language, Ui};
 use fastra_workflow::recent_projects::{Change, Store};
 use gtk::{glib, prelude::*};
 use std::{
@@ -221,20 +221,19 @@ pub(super) fn selftest(ui: Rc<Ui>) {
     gui_test::run(ui);
 }
 
-pub(super) fn welcome(ui: &Rc<Ui>) -> gtk::Box {
+pub(super) fn welcome(owner: DocumentOwner) -> gtk::Box {
     let list = gtk::Box::new(gtk::Orientation::Vertical, 3);
-    let weak = Rc::downgrade(ui);
     let generation = Rc::new(Cell::new(0u64));
     list.connect_map(move |list| {
         let request = generation.get().wrapping_add(1);
         generation.set(request);
         let generation = generation.clone();
         let target = list.downgrade();
-        let weak = weak.clone();
+        let owner = owner.clone();
         support::background(
             || Store::open(&config_root()?).and_then(|store| store.load()).map_err(|error| error.to_string()),
             move |result| {
-                let (Some(list), Some(ui)) = (target.upgrade(), weak.upgrade()) else { return; };
+                let (Some(list), Some(ui)) = (target.upgrade(), owner.upgrade()) else { return; };
                 if !list.is_mapped() || generation.get() != request { return; }
                 while let Some(child) = list.first_child() { list.remove(&child); }
                 match result {
@@ -251,8 +250,12 @@ pub(super) fn welcome(ui: &Rc<Ui>) -> gtk::Box {
                             location.add_css_class("welcome-description"); row.append(&location);
                             button.set_child(Some(&row));
                             button.set_tooltip_text(Some(&super::display(&path)));
-                            let weak = Rc::downgrade(&ui);
-                            button.connect_clicked(move |_| { if let Some(ui) = weak.upgrade() { super::super::chrome::open_project(&ui, path.clone()); } });
+                            let owner = owner.clone();
+                            button.connect_clicked(move |_| {
+                                if let Some(ui) = owner.upgrade() {
+                                    super::super::chrome::open_project(&ui, path.clone());
+                                }
+                            });
                             list.append(&button);
                         }
                     }

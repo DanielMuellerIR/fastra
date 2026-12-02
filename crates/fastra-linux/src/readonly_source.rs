@@ -77,7 +77,7 @@ fn insert(
     reopen.set_tooltip_text(Some(ui.lang.text("Datei neu öffnen", "Reopen file")));
     reopen.set_visible(false);
     notice.append(&reopen);
-    let owner = Rc::downgrade(ui);
+    let owner = doc.owner.clone();
     let document = Rc::downgrade(&doc);
     reopen.connect_clicked(move |_| {
         if let (Some(ui), Some(doc)) = (owner.upgrade(), document.upgrade()) {
@@ -90,10 +90,10 @@ fn insert(
     copy.set_widget_name("fastra-readonly-edit-copy");
     copy.set_tooltip_text(Some(ui.lang.text("Übernimmt den Text und die Kodierung in eine neue Datei. Relative Verweise bleiben unverändert; den Zielordner beim Speichern beachten.", "Copies text and encoding into a new document. Relative references stay unchanged; choose the save folder accordingly.")));
     notice.append(&copy);
-    let weak_ui = Rc::downgrade(ui);
+    let owner = doc.owner.clone();
     let weak_doc = Rc::downgrade(&doc);
     copy.connect_clicked(move |_| {
-        let (Some(ui), Some(doc)) = (weak_ui.upgrade(), weak_doc.upgrade()) else {
+        let (Some(ui), Some(doc)) = (owner.upgrade(), weak_doc.upgrade()) else {
             return;
         };
         if !ui
@@ -121,7 +121,7 @@ fn insert(
         ui.refresh_save();
     });
     doc.container.prepend(&notice);
-    watch::attach(ui, &doc, &label, &reopen);
+    watch::attach(&doc, &label, &reopen);
     doc.update_label();
     ui.refresh_save();
     chrome::refresh(ui);

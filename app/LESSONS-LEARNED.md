@@ -720,12 +720,15 @@ akzeptierte externe Pasteboards vor ihrem normalen Text-Drag. Sie berechnet den
 Offset aus jeder `NSDraggingInfo`-Position, zeichnet dort den vorhandenen
 CodeEdit-Cursor und scrollt mit einem kurzen Timer weiter, solange die Maus am
 oberen oder unteren Viewportrand steht. Beim Loslassen setzt sie erst die
-Textauswahl auf diesen Offset und ruft dann den Markdown-Assistenten. Für andere
-Pasteboards bleibt der Upstream-Pfad unverändert.
+Textauswahl auf diesen Offset und ruft dann den Markdown-Assistenten.
+Ein Fastra-Tab bietet für andere Apps zusätzlich eine Datei-URL an. Der
+Tab-Pasteboard-Typ sperrt deshalb im Markdown-Quelltext auch CodeEdits
+Standardpfad, der Datei-URLs als Text annimmt.
 
-**Regression:** `./selftest.sh mddropcursor` treibt die echte
-Drag-Destination mit einer Bilddatei, hält die Maus am unteren Rand und verlangt
-sichtbaren Cursor, messbaren Autoscroll sowie den Link exakt am Drop-Offset.
+**Regression:** `./selftest.sh mddropcursor` prüft, dass Markdown-Quelltext
+und visueller Markdown-Editor den Tab-Typ trotz Datei-URL abweisen. Mit
+einer externen Bilddatei verlangt der Test einen sichtbaren Cursor,
+messbaren Autoscroll und den Link exakt am Drop-Offset.
 
 ### F.29 Eine Megazeile darf weder CoreText noch den Highlighter besitzen (2026-08-12)
 

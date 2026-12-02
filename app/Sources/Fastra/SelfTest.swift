@@ -11354,12 +11354,17 @@ enum SelfTest {
             super.init()
         }
 
-        init(fileURL: URL, location: NSPoint) {
+        init(fileURL: URL, location: NSPoint, isTabDrag: Bool = false) {
             self.pasteboard = NSPasteboard(
                 name: NSPasteboard.Name("fastra.test.file-drop.\(UUID().uuidString)")
             )
             self.pasteboard.clearContents()
-            self.pasteboard.writeObjects([fileURL as NSURL])
+            let item = NSPasteboardItem()
+            item.setString(fileURL.absoluteString, forType: .fileURL)
+            if isTabDrag {
+                item.setString(UUID().uuidString, forType: TabFileDrag.pasteboardType)
+            }
+            self.pasteboard.writeObjects([item])
             self.draggingLocation = location
             super.init()
         }
@@ -13977,6 +13982,24 @@ enum SelfTest {
                 let mock = MockDraggingInfo(
                     fileURL: source, location: textView.convert(localPoint, to: nil)
                 )
+                let tabDrag = MockDraggingInfo(
+                    fileURL: source, location: mock.draggingLocation, isTabDrag: true
+                )
+                guard textView.draggingEntered(tabDrag).isEmpty,
+                      textView.draggingUpdated(tabDrag).isEmpty,
+                      !textView.performDragOperation(tabDrag),
+                      !textView.fastraShowsExternalDropCursor else {
+                    textView.draggingExited(tabDrag)
+                    try? fm.removeItem(at: base)
+                    finish(false, "Markdown-Quelltext nimmt einen internen Tab-Drag an")
+                }
+                let visual = MarkdownVisualWKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+                guard visual.draggingEntered(tabDrag).isEmpty,
+                      visual.draggingUpdated(tabDrag).isEmpty,
+                      !visual.performDragOperation(tabDrag) else {
+                    try? fm.removeItem(at: base)
+                    finish(false, "Visueller Markdown-Editor nimmt einen internen Tab-Drag an")
+                }
                 let beforeY = scrollView.contentView.bounds.minY
                 let operation = textView.draggingEntered(mock)
                 guard operation.contains(.copy), textView.fastraShowsExternalDropCursor,

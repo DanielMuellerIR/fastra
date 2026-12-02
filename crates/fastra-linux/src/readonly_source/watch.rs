@@ -6,7 +6,7 @@ pub(super) fn live_count() -> usize {
     LIVE.with(Cell::get)
 }
 struct State {
-    ui: std::rc::Weak<Ui>,
+    owner: DocumentOwner,
     doc: std::rc::Weak<Document>,
     label: glib::WeakRef<gtk::Label>,
     reopen: glib::WeakRef<gtk::Button>,
@@ -19,11 +19,11 @@ impl Drop for State {
         LIVE.with(|count| count.set(count.get() - 1));
     }
 }
-pub(super) fn attach(ui: &Rc<Ui>, doc: &Rc<Document>, label: &gtk::Label, reopen: &gtk::Button) {
+pub(super) fn attach(doc: &Rc<Document>, label: &gtk::Label, reopen: &gtk::Button) {
     #[cfg(debug_assertions)]
     LIVE.with(|count| count.set(count.get() + 1));
     let state = Rc::new(State {
-        ui: Rc::downgrade(ui),
+        owner: doc.owner.clone(),
         doc: Rc::downgrade(doc),
         label: label.downgrade(),
         reopen: reopen.downgrade(),
@@ -31,7 +31,7 @@ pub(super) fn attach(ui: &Rc<Ui>, doc: &Rc<Document>, label: &gtk::Label, reopen
         changed: Cell::new(false),
     });
     glib::timeout_add_local(Duration::from_secs(1), move || {
-        let (Some(ui), Some(doc)) = (state.ui.upgrade(), state.doc.upgrade()) else {
+        let (Some(ui), Some(doc)) = (state.owner.upgrade(), state.doc.upgrade()) else {
             return glib::ControlFlow::Break;
         };
         if ui.close_committed.get()
@@ -65,7 +65,7 @@ pub(super) fn attach(ui: &Rc<Ui>, doc: &Rc<Document>, label: &gtk::Label, reopen
                 };
                 state.busy.set(false);
                 let (Some(ui), Some(doc), Some(label), Some(reopen)) = (
-                    state.ui.upgrade(),
+                    state.owner.upgrade(),
                     state.doc.upgrade(),
                     state.label.upgrade(),
                     state.reopen.upgrade(),
