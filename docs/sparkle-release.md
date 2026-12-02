@@ -61,7 +61,7 @@ Wenn GitHub für einen noch wartenden Appcast-Job keinen macOS-15-Runner zuteilt
 den wartenden Lauf abbrechen und mit einem anderen Runner starten:
 
 ```bash
-gh workflow run publish-appcast.yml -f tag=v<version> -f runner=macos-26
+gh workflow run publish-appcast.yml -f tag=v<version> -f runner=macos-26-intel
 ```
 
 Der Job lädt `generate_appcast` aus demselben Artefakt wie SwiftPM, prüft dessen
