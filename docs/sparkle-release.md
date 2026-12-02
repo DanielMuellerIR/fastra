@@ -57,6 +57,17 @@ Nur sein öffentlicher Gegenpart steht als `SUPublicEDKey` im App-Bundle.
 Der Workflow kann für ein bestehendes Tag manuell gestartet werden. Er erwartet
 genau ein `*.dmg`; der Feed enthält nur das aktuelle Vollupdate und keine Deltas.
 
+Wenn GitHub für einen noch wartenden Appcast-Job keinen macOS-15-Runner zuteilt,
+den wartenden Lauf abbrechen und mit einem anderen Runner starten:
+
+```bash
+gh workflow run publish-appcast.yml -f tag=v<version> -f runner=macos-26
+```
+
+Der Job lädt `generate_appcast` aus demselben Artefakt wie SwiftPM, prüft dessen
+SHA-256 und gleicht die Sparkle-Version mit `app/Package.resolved` ab. Beim
+Aktualisieren von Sparkle die Version und den SHA-256-Wert im Workflow anpassen.
+
 ## Wenn das Pages-Deployment hängt
 
 Beim Release 1.63.0 stand das Deployment mehrfach über zehn Minuten auf

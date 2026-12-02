@@ -9,6 +9,13 @@ on:
         description: Bereits veröffentlichtes Release-Tag, zum Beispiel v1.19.0
         required: true
         type: string
+      runner:
+        description: macOS-Runner für die Appcast-Erzeugung
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
 
 permissions: {}
 
@@ -18,7 +25,7 @@ concurrency:
 
 jobs:
   appcast:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     permissions:
       contents: read
     outputs:
@@ -125,17 +132,34 @@ jobs:
             exit 1
           fi
 
-      # Bewusst ein eigener Schritt OHNE das Secret: Das Auflösen der
-      # Abhängigkeiten lädt fremden Code (SwiftPM-Pakete, Sparkles
-      # Werkzeug-Artefakt) und darf den privaten Schlüssel deshalb nicht in
-      # seiner Umgebung finden.
+      # SHA-256 aus Sparkles Package.swift für die in app/Package.resolved
+      # gepinnte Version. Das Appcast-Werkzeug braucht keine App-Abhängigkeiten.
       - name: Signierwerkzeug bereitstellen
         shell: bash
         run: |
           set -euo pipefail
-          swift package --package-path app resolve
-          tool="$(find app/.build/artifacts/sparkle -type f -name generate_appcast -print -quit)"
-          if [[ -z "$tool" ]]; then
+          sparkle_version=2.9.4
+          sparkle_sha256=cb6fdbdc8884f15d62a616e79face92b08322410fd2d425edc6596ccbf4ba3b0
+          python3 - "$sparkle_version" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          pins = json.loads(Path("app/Package.resolved").read_text())["pins"]
+          versions = [pin["state"]["version"] for pin in pins if pin["identity"] == "sparkle"]
+          if versions != sys.argv[1:]:
+              raise SystemExit("Sparkle-Version und SHA-256 für das Appcast-Werkzeug prüfen.")
+          PY
+
+          tool_dir="$(mktemp -d "$RUNNER_TEMP/fastra-sparkle.XXXXXX")"
+          archive="$tool_dir/sparkle.zip"
+          curl --fail --location --silent --show-error \
+            "https://github.com/sparkle-project/Sparkle/releases/download/$sparkle_version/Sparkle-for-Swift-Package-Manager.zip" \
+            --output "$archive"
+          printf '%s  %s\n' "$sparkle_sha256" "$archive" | shasum -a 256 --check
+          unzip -q "$archive" bin/generate_appcast -d "$tool_dir"
+          tool="$tool_dir/bin/generate_appcast"
+          if [[ ! -x "$tool" ]]; then
             echo "FEHLER: Sparkles generate_appcast wurde nicht gefunden." >&2
             exit 1
           fi
