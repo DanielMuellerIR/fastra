@@ -125,6 +125,7 @@ final class SearchRunner {
                 .dropFirst().map { _ in SearchInput.activeDocument }.eraseToAnyPublisher(),
             workspace.$scope.dropFirst().map { _ in SearchInput.scope }.eraseToAnyPublisher(),
             workspace.$recentSearchFolders.dropFirst().map { _ in SearchInput.folderSources }.eraseToAnyPublisher(),
+            workspace.$savedSearchFolders.dropFirst().map { _ in SearchInput.folderSources }.eraseToAnyPublisher(),
             workspace.$fileTypeFilter.dropFirst().map { _ in SearchInput.folderSources }.eraseToAnyPublisher(),
             workspace.$projectSearchConfiguration.dropFirst().map { _ in SearchInput.projectSources }.eraseToAnyPublisher(),
             workspace.$projectURL.dropFirst().map { _ in SearchInput.projectSources }.eraseToAnyPublisher(),
@@ -454,13 +455,17 @@ final class SearchRunner {
             return
         }
         let urls = ws.activeMultiFileSearchURLs
+        let savedFolders = ws.scope == .folder ? ws.selectedSavedSearchFolders : []
+        let requiresSavedFiles = ws.scope == .folder && ws.savedSearchFolders.selected?.matches != nil
         let filter = ws.activeMultiFileFilter
         let exclusions = ws.scope == .project ? ws.projectSearchConfiguration.excludePatterns : []
         let projectRoot = ws.scope == .project ? ws.projectURL : nil
         guard let token = ws.beginSearchResultRun() else { return }
         folderTask = Task.detached(priority: .userInitiated) { [weak ws] in
             let result = FolderSearch.find(in: urls, filter: filter, plan: searchPlan,
-                excludedPatterns: exclusions, relativeTo: projectRoot, shouldCancel: { Task.isCancelled })
+                excludedPatterns: exclusions, relativeTo: projectRoot,
+                savedFolders: savedFolders, requiresSavedFiles: requiresSavedFiles,
+                shouldCancel: { Task.isCancelled })
             if Task.isCancelled { return }
             await MainActor.run { [weak ws] in
                 guard let ws else { return }

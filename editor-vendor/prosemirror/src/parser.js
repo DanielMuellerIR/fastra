@@ -193,18 +193,6 @@ export function canonicalNodeSnapshot(node) {
   };
 }
 
-export function canonicalGroupStructure(nodes) {
-  function nodeSignature(node) {
-    if (node.isText) return '';
-    if (node.type.name === 'hard_break') return '(BR)';
-    if (node.isLeaf) return `(${node.type.name})`;
-    const inner = [];
-    node.content.forEach(child => inner.push(nodeSignature(child)));
-    return `(${node.type.name}${inner.join('')})`;
-  }
-  return nodes.map(nodeSignature).join('');
-}
-
 function findUnusedSentinel(text) {
   for (const ch of ['\uE001', '\uE002', '\uF001', '\uF002']) {
     if (!text.includes(ch)) return ch;
@@ -303,6 +291,16 @@ export function parseDocumentContainer(container, blocks, {
       const subHolder = ownerDocument.createElement('div');
       while (child.firstChild) subHolder.appendChild(child.firstChild);
       normalizeLooseBlankDivs(subHolder);
+      const original = blockMap.get(blockId);
+      if (original?.bulletMarkers?.length) {
+        const lists = subHolder.querySelectorAll('ul');
+        if (lists.length === original.bulletMarkers.length) {
+          lists.forEach((list, index) => {
+            const marker = original.bulletMarkers[index];
+            if (['+', '-', '*'].includes(marker)) list.setAttribute('data-md-bullet-marker', marker);
+          });
+        }
+      }
 
       // Leeren Block als leeren Absatz bewahren (z. B. reine Referenz-Dokumente).
       const parsedSub = subHolder.childNodes.length
@@ -317,7 +315,6 @@ export function parseDocumentContainer(container, blocks, {
         topNodes.push(stamped);
       });
 
-      const original = blockMap.get(blockId);
       if (original) {
         // Ignored Headings wie in visual-editor.js erfassen (am ursprünglichen DOM).
         const escapeSelector = (typeof CSS !== 'undefined' && CSS.escape)
@@ -330,7 +327,6 @@ export function parseDocumentContainer(container, blocks, {
         parsedGroups.set(blockId, {
           nodes: group,
           canonicalSnapshot: JSON.stringify(group.map(canonicalNodeSnapshot)),
-          structure: canonicalGroupStructure(group),
           ignoredHeadings
         });
       }
@@ -360,7 +356,6 @@ export function parseDocumentContainer(container, blocks, {
         parsedGroups.set(bid, {
           nodes: [stamped],
           canonicalSnapshot: JSON.stringify([canonicalNodeSnapshot(stamped)]),
-          structure: canonicalGroupStructure([stamped]),
           ignoredHeadings: []
         });
       });

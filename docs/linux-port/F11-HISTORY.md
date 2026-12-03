@@ -15,6 +15,21 @@ geöffnet: Vorher/Nachher stehen nebeneinander; die dritte Seite enthält den
 vollständigen begrenzten Fastra-Differenzbericht mit Commit-/Parent-/Autor-/
 Datumsbasis. Dies ist kein Patch-Export und keine Editorübernahme.
 
+## Verlauf nach Text durchsuchen
+
+Ab 1.243.17 führt „Verlauf durchsuchen“ innerhalb der Historienansicht
+`git log -S` mit einem wörtlichen Suchtext aus. Git betrachtet wie beim
+Mac-Menübefehl die Commits ab HEAD. Ein Commit passt, wenn sich die Anzahl
+der Vorkommen pro Datei ändert. Eine Verschiebung innerhalb derselben Datei
+bei gleicher Anzahl bleibt außen vor. Das Ergebnis nennt die tatsächlich
+gesuchte Zeichenfolge. Ein Klick in der Trefferliste wählt den Commit und
+lädt seine geänderten Pfade. Ausgewählte Dateipaare öffnen denselben
+historischen Diff wie im normalen Verlauf. Ab 1.243.34 wechseln
+„Neuere Treffer“ und „Ältere Treffer“ zwischen Gruppen zu höchstens 200.
+Sie verwenden dieselben erfassten Commit-IDs, auch wenn HEAD weitergelaufen
+ist. Die Suche meldet weitere Treffer über die Grenze von 2.000 hinaus.
+„Historie neu lesen“ kehrt zum Git-Graph zurück.
+
 ## Bindung und Nebenwirkungen
 
 Historie, Commiteltern und Dateiliste binden auf vollständige validierte OIDs.
@@ -38,7 +53,7 @@ ab und schließt das Kindfenster; alte Completions übernehmen nichts.
 
 ## Ehrliche Grenzen
 
-- Bis200 Commits je Reload,2000 Änderungen je Commit-/Parentpaar.
+- Bis 200 Commits im Graphen, 2.000 Treffer je Suche und 2.000 Änderungen je Commit-/Parentpaar.
 - CLI-stdout2 MiB, stderr64 KiB,15 Sekunden je CLI-Aufruf.
 - Blob1 MiB, Paar insgesamt höchstens2 MiB; vor dem Bloblesen Größenprüfung.
 - Textvergleich höchstens50.000 Zeilen,5 Millionen Arbeitseinheiten,64 MiB
@@ -49,12 +64,20 @@ ab und schließt das Kindfenster; alte Completions übernehmen nichts.
 - Größen-/Work-/Ausgabeüberschreitungen verwerfen den gesamten Befund statt
   still gekürzte Daten als vollständige Vorschau zu zeigen. Fehler und echte
   stderr-Ausgabe bleiben im scrollbaren Berichtsreiter sichtbar.
-- Die Historie ist ein begrenzter Lesestand. Weitere Commits erfordern derzeit
-  das Git-CLI; es gibt keine Pagination über200, keinen graphischen Eigenbau,
-  Pickaxe-/Dateihistorienfilter oder Commit-/Refmutation. In „Git · Lesen“
+- Der Git-Graph zeigt weiterhin bis zu 200 Commits. Für Treffer über der
+  Suchgrenze ist ein genauerer Suchtext nötig. Die Ansicht bietet keinen
+  Dateihistorienfilter und keine Commit- oder Refänderungen. In „Git · Lesen“
   führt „Commit erstellen …“ zum separaten [Commit-Dialog](F11-GIT-COMMIT.md).
 
 ## Ausgeführte Prüfung
+
+Am 2026-12-02 zeigte das gepackte 1.243.17 zwei Treffer für die Einführung
+und Entfernung einer wörtlichen Zeichenfolge. Eine Verschiebung innerhalb
+derselben Datei und ein zusätzlicher Treffer auf einem nicht eingebundenen
+Branch erschienen nicht. Ein Klick öffnete die Dateiliste des früheren
+Treffers. Das ausgewählte Dateipaar zeigte die tatsächliche Einführung des
+Texts. Leere Suche und Wiederanlauf waren bedienbar. Arbeitsdatei, Index und
+Referenzen blieben bytegleich. Sechs Historientests bestanden.
 
 Synthetische temporäre Repositories prüfen Root-Commits, beide Merge-Eltern,
 Umbenennungen mit nicht-UTF-8-/Newline-Pfaden, Unicode/CRLF-Blobbytes, nachträglich

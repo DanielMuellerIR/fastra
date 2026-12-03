@@ -1482,9 +1482,7 @@ extension Workspace {
             placeholder: L10n.string("z.B. deprecatedFunction")
         ), !term.isEmpty else { return }
 
-        loadGitTab(kind: .log, title: L10n.format("Suche: %@", term),
-                   args: ["log", "-S" + term, "--oneline", "--decorate"],
-                   emptyText: L10n.string("Keine Commits berühren diesen Text."))
+        loadGitHistorySearch(term)
     }
 
     // MARK: - Ausführung & Rückmeldung

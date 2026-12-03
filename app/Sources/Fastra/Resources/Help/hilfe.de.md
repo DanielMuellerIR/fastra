@@ -1,9 +1,14 @@
 # Fastra-Hilfe
 
-Fastra ist ein nativer macOS-Texteditor für sichere, visuell überprüfbare
-Suche und Ersetzung über Dateien und Ordner. Der Kern: **Vor jeder
-Mehrfachänderung siehst du eine vollständige Vorschau** — Fastra schreibt
-nie in Dateien, ohne dass du die Auswirkungen vorher gesehen hast.
+Fastra ist ein quelloffener Texteditor für macOS und Linux. Du kannst
+Markdown im Quelltext mit Vorschau oder direkt im formatierten Dokument
+bearbeiten, Ordner als Projekte öffnen und Änderungen in Datei-Diffs und
+im Git-Verlauf prüfen. In 4D-Projekten kannst du zu Methoden und Klassen
+springen und unterstützte Makros ausführen. Gespeicherte Code-Erklärungen
+spielen vorbereitete Schritte mit lokalen Quellausschnitten ab.
+
+Bei schreibenden Mehrfachänderungen zeigt Fastra vor der Übernahme die
+vollständige Vorschau und bindet die Änderung an den geprüften Dateistand.
 
 ## Linux: Codebereiche falten
 
@@ -207,6 +212,19 @@ ungeändert zur durchsuchten Dateifassung passt.
 - **Projekt** — der Projektordner, eingeschränkt über Datei-Sets und
   Ausschlussmuster.
 
+Unter Linux bleibt **Projekt** auch dann verfügbar, wenn der Dateibaum die
+Grenze von 4.000 geladenen Einträgen erreicht. Der Baum lädt aufklappbare
+Ordner bedarfsgerecht. Überschreitet die Wurzel oder ein aufgeklappter
+Unterordner die Baumgrenze, zeigt der Dateien-Tab den Ordner abschnittsweise.
+Die Projektsuche durchsucht die gebundene Projektwurzel bis zur eigenen
+Grenze von 20.000 geprüften Dateien.
+
+Nach einer vollständigen Projektsuche kannst du neben der Datei-Set-Auswahl
+**Trefferdateien als Datei-Set speichern** wählen. Prüfe die relativ zum
+Projekt angezeigten Pfade und gib dem Set einen Namen. Das Sichern wählt das
+neue Set aus. Wähle es erneut, um dieselben Pfade mit einem anderen Begriff
+zu durchsuchen. Die Projektfilter und Ausschlüsse gelten weiter.
+
 Auch **ein oder zwei Zeichen** lassen sich in Ordnern und Projekten suchen:
 Klicke auf **Suchen** oder drücke Return im Suchfeld. Solange der manuelle
 Start aussteht, hebt Fastra den vorhandenen Knopf hervor und zeigt direkt
@@ -277,7 +295,9 @@ einem RegEx wie `foo|bar`. Die Nummern vorhandener Capture-Gruppen bleiben gleic
 - „Speicheränderungen zurücknehmen“ nimmt die letzte Freigabe gemeinsam zurück; „Gemeinsam wiederherstellen“ wendet sie erneut an. Dafür müssen die tatsächlich geänderten Dokumente noch exakt auf der erwarteten Basis stehen. Spätere Änderungen an unbeteiligten Dokumenten bleiben erhalten. Nach weiteren Bearbeitungen eines betroffenen Dokuments nutze dessen eigenen Undo-Verlauf.
 - In **Ordner** und **Projekt** schreibt Apply auf die Platte. Unter macOS prüft Fastra beim Erstellen der Vorschau und vor dem ersten Schreiben alle zur Suche passenden Textdateien erneut, auch solche ohne Treffer. Kommt eine passende Textdatei hinzu, fällt sie weg oder ändert sie sich, musst du erneut suchen und die Änderungen freigeben. Dateitypfilter und Ordnerausschlüsse gelten weiterhin. Fremdänderungen und ungesicherte Änderungen in betroffenen offenen Dateien verhindern den Vorgang. Wirkungslose Ersetzungen schreiben keine Datei.
 - Unter macOS bleiben Treffer in schreibgeschützten Dateien sichtbar und können nicht freigegeben werden. Unter Linux kann Fastra eine freigegebene, lesbare Datei auch ohne Schreibrecht an der Datei atomar ersetzen, wenn der Ordner den Austausch erlaubt. Die Dateirechte bleiben dabei erhalten. Änderst du die Dateirechte nach der Vorschau, musst du die Freigabe neu prüfen.
-- Unter Linux verlangt ein Größenfehler beim Anwenden eine neue Suche und Freigabe. Meldet Fastra einen teilweise ausgeführten Auftrag mit Wiederherstellungsdaten, bleibt deren Pfad im Fehlerhinweis erhalten.
+- Die Ordner- und Projektsuche unter Linux prüft je Lauf bis zu 20.000 Dateien und 10.000 Treffer. Weitere Grenzen sind 8 MiB je Quelle und vorgeschlagenem Text, 64 KiB je Zeile, 10.000 Ordner, 100.000 Verzeichniseinträge, 128 Ordnerebenen, 128 MiB für Treffer- und Prüfdaten zusammen sowie 30 Sekunden. Auch geprüfte Dateien ohne Treffer zählen und werden vor dem Schreiben erneut geprüft. Bei einer Grenzmeldung schränke den Suchbereich ein und suche erneut. Wenn der vorgeschlagene Text einer Datei die 8-MiB-Grenze überschreitet, bleibt die gesamte Freigabe ohne Schreibwirkung. Gib weniger Treffer frei oder kürze den Ersatztext.
+- Unter macOS stehen für die angezeigten Vorher- und Nachher-Texte zusammen 64 MiB zur Verfügung. Beim Überschreiten kannst du den Suchbereich einschränken oder weniger Treffer freigeben.
+- Unter Linux verlangt eine Größenmeldung der Dateischreibprüfung eine neue Suche und Freigabe. Meldet Fastra einen teilweise ausgeführten Auftrag mit Wiederherstellungsdaten, bleibt deren Pfad im Fehlerhinweis erhalten.
 - Ändert sich die Dateibasis, verwirft Fastra die Freigaben der betroffenen Suche. Suche erneut, prüfe die aktuellen Treffer und gib sie frei, bevor du eine neue Vorschau anwendest.
 - Unter Linux verschwindet ein früherer Fremdänderungshinweis, sobald Apply, Rückgängig oder die Dateiwiederherstellung den bestätigten Dateistand in einen offenen, unveränderten Editor übernimmt. Weitere Fremdänderungen werden erneut gemeldet.
 - Planung, Backup und Schreiben laufen mit Fortschritt im Hintergrund. „Apply abbrechen“ stoppt vor der Schreibphase ohne Zieldateiänderung. Eine bereits begonnene Schreibphase wird sicher beendet. Fastra schreibt **atomar pro Datei** und legt automatisch Sicherungen an. Eine Mehrdateiänderung kann bei Fehlern teilweise erfolgt sein. „Rückgängig“ restauriert tatsächlich angewendete Dateien bitgenau und stoppt bei späteren Änderungen oder fehlenden Rechten für die Wiederherstellung.
@@ -286,7 +306,7 @@ einem RegEx wie `foo|bar`. Die Nummern vorhandener Capture-Gruppen bleiben gleic
 - Eine inzwischen ausgetauschte Datei bleibt auch bei gleichem Text vor Rückgängig geschützt. Fehlt eine Sicherung, wird ihr Lesezugriff verweigert oder weicht ihr Inhalt vom Original ab, nennt Fastra die zugehörige Datei, die Ursache und den vollständigen Sicherungspfad. Bewahre bei Sicherungs- und Aufräumfehlern die genannten Dateien auf, bis die Ursache geklärt ist.
 - Vor dem ersten Dateitausch prüft und synchronisiert Fastra die Original-Sicherungen. Erkennt Fastra beim Abbruch in dieser Vorbereitung eine ausgetauschte Sicherungsablage, meldet es den Fehler und lässt die vorhandenen Ordner stehen. Auch der gespeicherte Sitzungsfortschritt wird geprüft und synchronisiert.
 - Wenn Fastra beim fehlgeschlagenen Apply noch keine Zieldatei geändert hat und eigene temporäre Restdateien sicher zuordnen kann, erscheint „Aufräumen“. Behebe die gemeldete Ursache und nutze die Aktion in der laufenden App, bevor du ein weiteres Apply startest. Fastra prüft die eigenen Restdateien vor dem Entfernen; die Zieldateien bleiben unverändert. Nicht eindeutig zuordenbare Pfade bleiben zur Klärung erhalten.
-- Gekappte Trefferlisten, fehlende Suchquellen, Lesefehler und unvollständige Diffs geben kein Apply frei. Auch eine Kappung innerhalb einer einzelnen Datei nennt die tatsächlich sichtbare und die gezählte Trefferzahl. Nicht lesbare, zu große oder nicht dekodierbare Dateien werden mit Anzahl und Grund erklärt; der Tooltip nennt bis zu acht Pfade und die Zahl weiterer Dateien. Bewusst übersprungene Binärdateien sperren die Freigaben nicht. Verfeinere die Suche oder behebe die Ursache und suche erneut. Die Freigabevorschau ist auf 500 Eingaben, je 64 MiB Original-, Ausgabe- und Vorschautext, 32 MiB Text pro Datei, 100.000 gemeinsame Vorschauzeilen und 60 Sekunden begrenzt. Der Diff verarbeitet höchstens 200.000 Zeilen pro Seite und 30.000 unterschiedliche Zeilen im verbleibenden Vergleichsbereich. Kodierung, BOM und unveränderte Zeilenenden bleiben erhalten; nicht darstellbare Ersetzungen werden abgewiesen.
+- Gekappte Trefferlisten, fehlende Suchquellen, Lesefehler und unvollständige Diffs geben kein Apply frei. Auch eine Kappung innerhalb einer einzelnen Datei nennt die tatsächlich sichtbare und die gezählte Trefferzahl. Nicht lesbare, zu große oder nicht dekodierbare Dateien werden mit Anzahl und Grund erklärt; der Tooltip nennt bis zu acht Pfade und die Zahl weiterer Dateien. Bewusst übersprungene Binärdateien sperren die Freigaben nicht. Verfeinere die Suche oder behebe die Ursache und suche erneut. Auf macOS umfasst die Freigabevorschau bis zu 1.000 Trefferdateien im Ordner- oder Projektbereich und 500 Eingaben in offenen Tabs. Es gelten je 64 MiB Original-, Ausgabe- und Vorschautext, 32 MiB Text pro Datei, 100.000 gemeinsame Vorschauzeilen und 60 Sekunden. Der Diff verarbeitet höchstens 200.000 Zeilen pro Seite und 30.000 unterschiedliche Zeilen im verbleibenden Vergleichsbereich. Kodierung, BOM und unveränderte Zeilenenden bleiben erhalten; nicht darstellbare Ersetzungen werden abgewiesen.
 
 Auf macOS prüft Fastra vor der ersten Dateiersetzung, ob die Datenträger
 der betroffenen Dateien den sicheren atomaren Austausch unterstützen.
@@ -304,9 +324,62 @@ Maske aus.
 
 Unter macOS öffnet „Dateiwiederherstellung…“ im Ordner- oder Projektbereich frühere Sitzungen aus Fastras geschützter Sicherungsablage. Wähle die Sitzung ausdrücklich aus und prüfe alle betroffenen Pfade, die Unterschiede zwischen aktuellem Dateistand und gesichertem Original sowie die verbleibenden Aufräumressourcen. Erst „Gezeigte Dateien wiederherstellen“ beziehungsweise „Gezeigte Sitzung abschließen“ startet die bestätigte Aktion. Alle Ziele der vollständigen Sitzung müssen innerhalb der gewählten Quellen liegen; ergänze nötigenfalls mehrere zugehörige Wurzeln im Ordnerbereich. Es werden keine Dateien beim App-Start automatisch zurückgeschrieben.
 
-Abbrechen oder geänderte Quellen entziehen die Freigabe. Fastra prüft vor dem Schreiben erneut Sicherungen, Ziele, offene Dokumente und die Sitzungsablage. Ungesicherte betroffene Dokumente, weitere laufende Fastra-Kopien, geänderte Dateien und nicht vollständig darstellbare Vorschauen sperren die Aktion. Der Vergleich ist auf 4 MiB pro Datei und insgesamt 32 MiB Vorschautext begrenzt. Eine teilweise erfolgte Rücknahme bleibt im Journal erhalten. Behebe die gemeldete Ursache und nutze „Sitzung erneut prüfen“, bevor du die verbleibende Rücknahme oder das Aufräumen bestätigst. Die laufende Rückgängig-Sitzung bleibt unabhängig davon erhalten. Sicherungen unterliegen weiterhin der bestehenden Altersbereinigung nach 30 Tagen; eine inzwischen entfernte oder ausgetauschte Sitzung verlangt eine neue Prüfung. Eine nicht mitwirkende App, die erst nach der letzten Prozessprüfung startet, lässt sich damit nicht ausschließen.
+Abbrechen oder geänderte Quellen entziehen die Freigabe. Fastra prüft vor dem Schreiben erneut Sicherungen, Ziele, offene Dokumente und die Sitzungsablage. Ungesicherte betroffene Dokumente, weitere laufende Fastra-Kopien, geänderte Dateien und nicht vollständig darstellbare Vorschauen sperren die Aktion. Die Textansicht unterstützt 4 MiB je Datei und insgesamt 32 MiB Vorschautext. Größere und binäre Fassungen werden als Hex-Seiten mit frei wählbarem Byteoffset angezeigt. Eine teilweise erfolgte Rücknahme bleibt im Journal erhalten. Behebe die gemeldete Ursache und nutze „Sitzung erneut prüfen“, bevor du die verbleibende Rücknahme oder das Aufräumen bestätigst. Die laufende Rückgängig-Sitzung bleibt unabhängig davon erhalten. Sicherungen unterliegen weiterhin der bestehenden Altersbereinigung nach 30 Tagen; eine inzwischen entfernte oder ausgetauschte Sitzung verlangt eine neue Prüfung. Eine nicht mitwirkende App, die erst nach der letzten Prozessprüfung startet, lässt sich damit nicht ausschließen.
+
+### Ordnerauswahlen wiederverwenden
+
+Kreuze in **Aktuelle Ordnerauswahl** die gewünschten Ordner an und wähle **Ordnerauswahl speichern…**. Der Name erscheint unter **Gespeicherter Suchbereich**. Wähle einen gespeicherten Bereich, um seine Ordner anzusehen und gemeinsam zu durchsuchen. Der ausgewählte Bereich bleibt beim Neustart erhalten. Fehlende und ausgetauschte Ordner erscheinen weiterhin in der Liste und sperren die Suche. Wähle die Ordner erneut und speichere einen Suchbereich, wenn du einen neuen Stand verwenden willst. **Suchbereich entfernen** löscht nur die gespeicherte Auswahl. Eine bereits bestätigte Ersetzung und ihre Rücknahme bleiben an die geprüften Dateien gebunden.
+
+Nach einer vollständigen Ordnersuche speichert **Trefferdateien als Suchbereich speichern** nur die gefundenen Dateien unter einem Namen. Das funktioniert auch ohne geöffnetes Projekt. Der Bereich zeigt die ursprüngliche Suche und die gespeicherten Pfade. Er durchsucht bei jeder neuen Suche den aktuellen Text genau dieser Dateien. Fehlende Dateien oder Verzeichnisse an ihrer Stelle sperren den Auftrag. Freigaben werden für die neue Suche neu erteilt.
 
 ## Dateien vergleichen
+
+**Externe Änderungen prüfen…** gibt es im geöffneten Projekt im Menü
+**Suchen**, unter Linux unter **Werkzeuge**. Wähle vor dem externen Lauf
+eine bis acht gespeicherte Textdateien mit höchstens 4 MiB je Datei.
+**Änderungen prüfen** liest anschließend genau diese Dateien erneut.
+**Diff öffnen** zeigt für jede geänderte Datei den Ausgangsstand und den
+geprüften gespeicherten Stand schreibgeschützt nebeneinander. Zeilenenden
+und Unicode-Schreibweisen sind bei Unterschieden markiert und bleiben in
+der exportierten Differenzen-Liste sichtbar. Sind nur die gespeicherten
+Dateibytes verschieden, etwa wegen einer anderen Kodierung, erklärt
+Fastra die Grenze des Textvergleichs. Markierter Text ist auf 32 MiB je
+Spalte begrenzt.
+Wähle einen Unterschied und dann **Geprüfte Zeile im Editor öffnen**. Bei
+einer Löschung springt Fastra zur nächsten erhaltenen Zeile, am Dateiende
+zur vorherigen. Der Sprung braucht denselben gespeicherten Stand und einen
+übereinstimmenden Editorpuffer.
+Der Ausgangsstand ist im geöffneten Projekt erneut abrufbar.
+
+Für einen einzelnen Block in der Git-Projektwurzel wähle **Ausgewählten
+Block für Git prüfen**. Für zwei Blöcke wähle den ersten und **Block für
+gemeinsame Git-Prüfung vormerken**. Für drei Blöcke merke die ersten beiden
+vor und wähle den dritten. Ein ausgewählter vorgemerkter Block bietet
+**Vormerkung entfernen** an. Die Liste zeigt Dateipfad und Blocknummer.
+Mit **Beide Blöcke für Git prüfen** oder **Drei Blöcke für Git prüfen**
+öffnest du die gemeinsame Vorschau. Die Blöcke können aus bis zu drei Dateien
+derselben externen Änderungsprüfung stammen. Öffne den Index-Diff jeder
+beteiligten Datei über die Dateireiter. Bestätige einmal den
+vollständigen Diff zwischen aktuellem und vorgesehenem Index. **Beide Blöcke
+bereitstellen** oder **Drei Blöcke bereitstellen** schreibt die Auswahl
+gemeinsam. **Bereitstellung zurücknehmen** stellt den vorherigen Indexstand
+der Auswahl wieder her. Andere Änderungen behalten ihren Stand im Index
+oder im Arbeitsbaum.
+
+Bis zur Bestätigung bleiben der Git-Index und die Git-Objekte des
+Repositorys unverändert.
+
+Die gemeinsame Freigabe unterstützt bis zu drei Blöcke aus höchstens drei
+bereits versionierte reguläre UTF-8-Dateien mit LF. Je Fassung und Datei gelten
+256 KiB und 8.192 logische Zeilen einschließlich der Leerzeile nach einem
+abschließenden LF. Bei einer zu großen oder zu langen Fassung zeigt Fastra
+den Dateipfad, die betroffene Fassung, die gemessene Zahl und die Grenze.
+Der Git-Index ist auf 32 MiB begrenzt. Ein aktiver Branch ohne Index-Konflikte
+oder laufenden Git-Vorgang ist erforderlich. Ein geteilter Index,
+`skip-worktree`, `assume-unchanged`, aktive Konvertierungsattribute der Datei,
+ein ausführbarer `post-index-change`-Hook oder ein mehrdeutiger Block-Kontext
+sperren die Freigabe. Änderungen am letzten Zeilenende separat prüfen.
+Bei geänderten Dateien, Branch oder Index prüfe die Auswahl erneut.
 
 **Suchen → Dateien vergleichen…** (⌃⌘D) stellt zwei Dateien nebeneinander —
 ganz ohne Git. Links und rechts lassen sich per Auswahl-Dialog, per
@@ -713,6 +786,19 @@ oder durch neue Eingaben überholter Lauf gibt keinen Apply frei.
 
 ## Markdown
 
+### Markdown als HTML exportieren
+
+Auf dem Mac steht der Befehl im Menü **Markdown**, unter Linux im Menü
+**Werkzeuge**. Fastra exportiert den aktuellen Quelltext oder die aktuelle
+Fassung aus dem Schreibmodus. Das HTML enthält Tabellen, Verweise und
+eingebettete lokale PNG-, JPEG-, GIF- und WebP-Bilder. Relative Links behalten
+ihren Pfad und werden im Browser vom Speicherort der HTML-Datei aus aufgelöst.
+Formeln und Diagramme bleiben als Text beziehungsweise Code erhalten.
+
+Der Export verarbeitet bis zu 4 MiB Markdown und erzeugt bis zu 32 MiB HTML.
+Ein fehlendes oder nicht lesbares Bild wird gemeldet. Die Markdown-Datei und
+ihre Bilder bleiben beim Export unverändert.
+
 ### Lokale Markdown-Verweise prüfen
 
 **Markdown → Lokale Verweise prüfen…** öffnet die Befundliste (Linux: **Werkzeuge → Lokale Markdown-Verweise prüfen …**). Wähle **Dokument**
@@ -952,6 +1038,9 @@ bekommen keine Strukturänderung; Fastra zeigt den Grund an. Während du eine Au
 in der formatierten Ansicht oder mit Quelltext und Vorschau arbeiten möchtest.
 Im WYSIWYG-Modus bleiben Markdown-Kürzel verborgen. Die Format-Toolbar funktioniert
 in beiden Modi. Tippen, Formatieren und Rückgängig erfolgen direkt im Dokument.
+Beim Formatieren eines vorhandenen Blocks bleiben seine trennenden Leerzeilen
+erhalten, etwa beim Nummerieren einer Liste vor einer Linkdefinition. Beim
+letzten Block bleiben auch die Zeilenenden am Dateischluss erhalten.
 Auch die freie Fläche unter einem kurzen Text gehört zum Editor: Klicke dort,
 um weiterzuschreiben. Bewusst sichtbare Leerzeilen lassen sich genauso per Tastaturkürzel oder Toolbar direkt in eine Überschrift, Liste oder ein Zitat umwandeln.
 Wo Markdown-Trennzeichen eine gewählte Formatierung nicht eindeutig ausdrücken
@@ -1284,6 +1373,8 @@ Optionen im Quelltextmodus zur Verfügung, nicht in der formatierten Ansicht.
 In Git-Ansichten und schreibgeschützten Vorversionen sind die Editoroptionen deaktiviert.
 Markdown-Listen erscheinen in Vorschau und WYSIWYG mit kompakten Zeilenabständen;
 gewöhnliche Absätze und bewusst sichtbare Leerzeilen bleiben getrennt.
+Wenn du einen einzelnen verschachtelten Listeneintrag nummerierst, behalten
+die übrigen Aufzählungspunkte ihre bisherigen Markdown-Zeichen.
 
 ## Soft Wrap
 
@@ -1456,6 +1547,21 @@ tool4d (nächster Abschnitt).
 
 ## 4D und tool4d
 
+**4D-Code formatieren.** Unter macOS öffnet **Text → 4D-Code
+formatieren…** die Vorschau. Unter Linux wähle **Werkzeuge → 4D-Werkzeuge
+(tool4d)… → 4D-Code formatieren …**. Die Methode muss gespeichert sein und
+zum geöffneten 4D-Projekt gehören. Falls nur die Methode geöffnet ist,
+verwende im Linux-Werkzeug **Projekt wählen …** und wähle den Ordner, der
+`Project` enthält. Die Methode bleibt geöffnet. Starte die Abfrage, sobald
+der Projektbaum bereit ist. Die sichtbare Pufferfassung und der
+Vorschlag sind auf je 1 MiB UTF-8 begrenzt. Fastra übernimmt Einrückung und
+Abstände an eindeutigen Codegrenzen wie bei einer Zuweisung. Tokens, Strings,
+Kommentartext, SQL-Blöcke und Zeilenenden bleiben erhalten. **Übernehmen**
+ändert den geprüften Puffer in einem Rücknahmeschritt. Nach einer Änderung
+am Puffer oder an der Datei erst eine neue Vorschau erstellen. Bei einer
+leeren tool4d-Antwort unter Linux auf AppleDouble-Begleitdateien (`._…`) im
+entpackten Projekt prüfen.
+
 Fastra kann 4D-Code mit **tool4d**, der schlanken headless-Runtime von 4D,
 auf Syntaxdiagnosen prüfen. tool4d ist laut 4D frei und ohne Lizenz nutzbar.
 Fastra bündelt es bewusst nicht, lädt nichts herunter und startet keine
@@ -1496,6 +1602,15 @@ und Shutdown; ein früheres `null` war der macOS-Alias `/tmp`, daher
 kanonisiert Fastra Dokument- und Workspace-URI. Ohne tool4d oder ohne
 zugehöriges Projekt bleiben die ausdrücklich heuristischen Struktur-Hinweise
 verfügbar; sie sind kein Compiler-Ersatz.
+
+**Gespeichertes 4D-Projekt prüfen** steht auf dem Mac im Menü **Text** und
+unter Linux in **Werkzeuge → 4D-Werkzeuge (tool4d)**. Es prüft die gespeicherten
+Methoden und Abfragen mit lokal im Projekt enthaltenen Komponenten. Die
+Befunde sind nach Datei gruppiert und öffnen die geprüfte Quellstelle. Hat
+sich die Datei geändert oder zeigt der Editor ungesicherte Änderungen,
+verlangt Fastra eine erneute Prüfung. Grenzen sind 2.000 Quellen, 1 MiB pro
+Datei, 64 MiB Prüfbasis und 200 Befunde. Wenn ein Bericht fehlt oder eine
+Grenze erreicht ist, zeigt Fastra den unvollständigen Status.
 
 **Headless-Prüfung von Hand:** tool4d arbeitet projektbasiert (immer die
 `.4DProject`-Datei, nie eine einzelne Methode). Der zuverlässigste
@@ -1624,6 +1739,19 @@ Aufklappzustand wieder her. Der Filter durchsucht nur Namen — für
 Inhalte gibt es „In Projekt oder Ordnern suchen…“ (⇧⌘F, auch als Link am leeren
 Filterergebnis).
 
+**Unsichtbare anzeigen** blendet im aktuellen Fenster versteckte Dateien
+wie `.gitignore` und versteckte Ordner wie `.git` ein. Der Dateifilter folgt
+derselben Einstellung. Das Kürzel lautet ⇧⌘. auf dem Mac und Strg+H unter Linux.
+
+Überschreitet der Baum unter Linux seine Ladegrenze, zeigt Fastra zunächst
+die Wurzelebene und lädt weitere Ordner beim Aufklappen. Der Filter erfasst
+die geladenen Pfade. Überschreitet die Wurzel oder das Aufklappen eines
+Unterordners die Baumgrenze, zeigt Fastra bis zu 250 Einträge je Seite. Die Pfeile blättern und führen zum
+übergeordneten Ordner. Der Filter erfasst alle Namen im angezeigten Ordner,
+auch auf späteren Seiten. Die Projektsuche bleibt an die Wurzel gebunden.
+Für diese Ansicht gelten 20.000 Einträge, 4 MiB Dateinamen und zwei Sekunden
+je Ordner. Bei einem unvollständigen Scan erscheint ein Hinweis.
+
 Unter Linux zählt die Projektleiste beim Filtern die regulären Dateien im
 gelesenen Baum. Bei einem unvollständigen Scan kennzeichnet der Zähler die
 Dateien als erfasst. Beim Leeren des Filters verschwindet der Zähler.
@@ -1631,6 +1759,24 @@ Dateien als erfasst. Beim Leeren des Filters verschwindet der Zähler.
 Ein Wechsel zwischen den Seitenleisten-Tabs ist kein Neuanfang: Filtertext
 samt Trefferliste, aufgeklappte Commits im Graphen und die Scrollposition
 jeder Liste stehen beim Zurückwechseln wieder so da wie vorher.
+
+## Commit-Review
+
+Ein Agent kann ein lokales JSON-Paket mit Befunden zu einem konkreten Commit
+erstellen. Öffne es unter **Datei → Commit-Review öffnen…** auf dem Mac
+oder unter **Werkzeuge → Commit-Review öffnen …** auf Linux. **Zurück**
+und **Weiter** markieren die Befunde auf der jeweils angegebenen alten oder
+neuen Seite. Der Dateiauswahlschalter zeigt die weiteren Änderungen desselben
+Commit-Vergleichs. Der Vergleich bleibt an den gewählten Parent und Commit
+gebunden, auch wenn der Branch weiterläuft.
+
+Version 1 arbeitet mit dem angegebenen lokalen Checkout und bereits vorhandenen
+Git-Objekten. Fastra prüft bis zu 12 Befunde, acht gebundene Dateipaare und
+128 geänderte Dateien je Commit-Vergleich. Eine Fassung darf 256 KiB UTF-8 und
+8.192 logische Zeilen umfassen, die gebundenen Fassungen zusammen 2 MiB.
+Fehlende Objekte, falsche Prüfsummen und ungültige Markierungen erscheinen
+als Fehler. Öffne die Paketdatei nach einem Neustart erneut, um mit dem
+ersten Befund zu beginnen.
 
 ## Git
 
@@ -1992,6 +2138,13 @@ wieder öffnen, ohne KI, Checkout oder Änderung der Arbeitsdateien. Fehlende
 oder veränderte Quellen ergeben einen Fehler. Das Paketformat und der Start
 über `fastra-control` stehen in der Projektdokumentation.
 
+Öffnest du die Erklärung über das Menü eines geladenen Projekts, kannst du mit
+**Aktuelle Projektdatei zur Erklärung öffnen** die zugehörige Datei wählen.
+Fastra springt nur bei identischen Originalbytes und passendem Editorstand an
+die erklärte Stelle. Bei abweichenden Bytes erscheint ein schreibgeschützter
+Vergleich zwischen Snapshot und gespeicherter Projektdatei. Die gewählte
+Datei muss im selben Projekt liegen und darf höchstens 256 KiB groß sein.
+
 Die Quellen verwenden dieselben Syntaxfarben wie der Editor. Oben steht links
 der Dateiname und rechts der Schreibschutz-Hinweis. Die Trennlinie zwischen
 Code und Erklärung lässt sich ziehen; zusätzliche Fensterhöhe kommt dem
@@ -2035,6 +2188,23 @@ Git-Repository befindet. Außerhalb eines Repositorys sind **Verlauf**,
 **Bereitgestellter Diff** und **Arbeits-Diff** nach der Diagnose deaktiviert.
 Über **Ordner wählen …** kannst du zu einem Repository wechseln. Beide Diffs
 funktionieren auch vor dem ersten Commit.
+
+Die Textsuche im Git-Verlauf zeigt höchstens 2.000 passende Commits und meldet weitere Treffer. Für den Git-Aufruf gelten 15 Sekunden, bis zu 2 MiB Ausgabe und bis zu 64 KiB Diagnosen. Bei überschrittenem Zeit- oder Ausgabebudget zeigt Fastra den Grund. Schränke die Suche ein, um eine vollständige Trefferliste zu erhalten.
+
+Öffne **Historie erkunden …**, gib wörtlichen Text ein und wähle
+**Verlauf durchsuchen**. Git prüft die von HEAD erreichbaren Commits auf
+hinzugefügte oder entfernte Vorkommen pro Datei. Eine Verschiebung innerhalb
+derselben Datei lässt die Anzahl gleich. Wähle einen passenden Commit und
+einen geänderten Pfad aus. **Gewähltes Dateipaar lesen** öffnet die historischen
+Stände im Vergleich. Unter Linux liest der Vergleich je Dateifassung bis
+zu 1 MiB. Bei einer größeren Fassung zeigt Fastra die Dateigröße und die Grenze.
+Auch innerhalb dieser Größe kann die Textdifferenz das Rechenbudget
+überschreiten. In diesem Fall erscheint ein Hinweis statt eines unvollständigen
+Vergleichs. **Neuere Treffer** und **Ältere Treffer** wechseln
+zwischen Abschnitten mit jeweils bis zu 200 Treffern aus derselben Suche.
+Die Ergebnisliste zeigt bis zu 2.000 Treffer. Fastra meldet ausdrücklich,
+wenn noch weitere Treffer vorliegen. **Historie neu lesen** leert die Suche
+und zeigt wieder den Git-Graph.
 
 In den Linux-Gitwerkzeugen öffnet „Commit erstellen …“ die vollständige Indexvorschau. Prüfe Tree, Parent-Commits, Autor/Committer, Nachricht und Diff und bestätige anschließend diesen Stand. Fastra verwendet den normalen Git-Commit mit aktiven Hooks und nativer Signierung. Späteres Staging und ungesicherte Editorpuffer bleiben erhalten. Hookänderungen, fehlerhafte Signierung oder eine veraltete Basis halten den Commit an; die tatsächliche Ausgabe und der anschließende Git-Zustand bleiben sichtbar. Git 2.43 oder neuer mit Files-Refs ist erforderlich.
 
@@ -2102,6 +2272,8 @@ Normales Einfügen über Ctrl+V, Shift+Insert und das Kontextmenü prüft Clipbo
 `fastra-diff` bietet den vorhandenen schreibgeschützten Aufrufvertrag auch unter Linux. Der Helfer wird mit den Paketen installiert; `--focus-diff` fordert ausdrücklich Fokus an. Das eigene Vergleichsfenster besitzt keine Editor-Speicherung. „Fastra beenden“ berücksichtigt normale ungesicherte Fenster. Lange normale Paste erhält den Caret sichtbar, solange die zugehörige Auswahl und Teilansicht unverändert bleiben.
 
 Das externe Fenster verwendet dieselbe zweispaltige Darstellung mit Zeilennummern, Hervorhebungen, aufklappbaren gleichen Abschnitten, Differenzenliste und Übersicht. Die Schlosszeile kennzeichnet den Schreibschutz. Kopieren lässt Zeilennummern, Faltknöpfe und Ausrichtungsleerstellen weg. Der Export speichert die vollständige abgeschlossene Vergleichsbasis als lokalen Bericht und schützt auch umbenannte oder verlinkte Quelldateien vor dem Überschreiben. „Fastra beenden“ ist im Fenstermenü erreichbar.
+
+Der Vergleich unterstützt je Seite bis zu 32 MiB Text und 200.000 logische Zeilen. Der vollständige Bericht kann bis zu 64 MiB groß werden. Ein beidseitig geänderter Abschnitt ohne gemeinsame Zeilen darf zusammen bis zu 30.000 Zeilen enthalten. Sehr ungleiche Eingaben können früher das Rechen- oder Speicherbudget erreichen. Die Meldung im Fenster nennt die Grenze. Schließen bricht die laufende Berechnung ab.
 
 ### Linux: stabile Sortierung und Dateimanager
 
@@ -2182,7 +2354,7 @@ Die Capture-Pillen aller Suchbereiche entstehen direkt aus dem Suchmuster, auch 
 
 Im Detailkasten markieren Sie einen Textausschnitt. „Gruppe definieren“ rundet auf ganze RegEx-Bausteine und fügt die Gruppe ins Suchmuster ein; bestehende Ersetzungsreferenzen werden gleichbedeutend umnummeriert. „Gruppe löschen“ löst die markierte Gruppe auf, ohne Treffer die letzte Gruppe des Musters. Verwendete Ersetzungsgruppen, Rückverweise, Quantifizierer, riskante Alternativen und veränderte Inline-Flag-Grenzen verhindern die Aktion mit einem Hinweis. Die Befehle ändern nur die Suchfelder und entwerten alte Freigaben. Die Analyse ist auf 64 KiB Muster, 65.536 Syntaxknoten, 256 Baumebenen und 200 ms Parserzeit begrenzt; eine Grenze deaktiviert die Gruppenbearbeitung mit einem Hinweis.
 
-Jede neue Suche beginnt ohne Freigaben. Wählen Sie Treffer einzeln oder mit „Alle“; ohne Auswahl bleiben Freigabevorschau und Anwenden gesperrt. Die Trefferliste gruppiert Dateien, zeigt den aktiven Treffer im Detail und bietet einzelne Freigaben sowie „Alle“/„Keine“. „Freigaben prüfen“ öffnet die vollständige, farbig markierte Vergleichsvorschau; erst dort werden freigegebene Änderungen angewendet. Überschreitet die Zeilenzuordnung ihr Rechenbudget, zeigt die Vorschau ausdrücklich beide vollständigen Texte ohne diese Zuordnung. „Treffer extrahieren“ erzeugt ein neues ungesichertes Dokument oder kopiert in die Zwischenablage. Trennzeichen, Quoting, Duplikatentfernung und Ersetzung sind wählbar; die Ausgabe ist auf 16 MiB begrenzt. Für ein neues Dokument gilt zusätzlich die Editorgrenze von 64 KiB je logischer Zeile; die Zwischenablage darf längere Zeilen enthalten.
+Jede neue Suche beginnt ohne Freigaben. Wählen Sie Treffer einzeln oder mit „Alle“; ohne Auswahl bleiben Freigabevorschau und Anwenden gesperrt. Die Trefferliste gruppiert Dateien, zeigt den aktiven Treffer im Detail und bietet einzelne Freigaben sowie „Alle“/„Keine“. „Freigaben prüfen“ öffnet die vollständige, farbig markierte Vergleichsvorschau; erst dort werden freigegebene Änderungen angewendet. Überschreitet die Zeilenzuordnung ihr Rechenbudget, zeigt die Vorschau ausdrücklich beide vollständigen Texte ohne diese Zuordnung. Beim Dateiwechsel wird Anwenden freigegeben, sobald beide Fassungen der gewählten Datei vollständig bereitstehen. „Treffer extrahieren“ erzeugt ein neues ungesichertes Dokument oder kopiert in die Zwischenablage. Trennzeichen, Quoting, Duplikatentfernung und Ersetzung sind wählbar; die Ausgabe ist auf 16 MiB begrenzt. Für ein neues Dokument gilt zusätzlich die Editorgrenze von 64 KiB je logischer Zeile; die Zwischenablage darf längere Zeilen enthalten.
 
 Trefferklicks und Vor-/Zurück springen zur geprüften Quelle; in der Trefferliste funktionieren auch Auf- und Abwärtspfeil. Die Ansicht markiert bis zu 2.000 Treffer und zusätzlich den aktiven Treffer; Treffer mit Länge null erscheinen als markierte Einfügestelle. Der Quelltext wählt den tatsächlichen Treffer aus; Text und Rückgängig bleiben erhalten. „Nur in Auswahl“ friert den beim Einschalten gewählten Bereich am Dokument ein. Trefferwechsel verändern diesen Bereich nicht; Textänderungen führen seine Grenzen mit. Zum Festlegen eines anderen Bereichs die Option aus- und wieder einschalten. Leere oder rechteckige Auswahlen werden abgewiesen, ohne im ganzen Dokument zu suchen. Geöffnete Tabs werden unabhängig vom Namen zugeordnet. Ordner- und Projekttreffer öffnen Dateien erst beim bewussten Sprung und verwenden passende offene Quellen erneut. Geänderte Plattendaten oder abweichende offene Puffer verhindern den Sprung mit einem Hinweis. Eine verspätete Ladeantwort nach Such- oder Fensterwechsel erzeugt kein neues Dokument.
 

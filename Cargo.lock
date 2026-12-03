@@ -400,7 +400,7 @@ dependencies = [
 
 [[package]]
 name = "fastra-linux"
-version = "1.243.13"
+version = "1.243.63"
 dependencies = [
  "fastra-core",
  "fastra-diff",

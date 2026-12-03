@@ -1,6 +1,7 @@
 //! Unveränderliche historische Git-Objekte; keine Arbeitsbaum-/Indexänderung.
 use crate::*;
 const MAX_BLOB: usize = 1024 * 1024;
+pub const MAX_HISTORY_SEARCH_MATCHES: u32 = 2000;
 #[derive(Clone, Debug)]
 pub struct Commit {
     pub oid: String,
@@ -13,8 +14,9 @@ pub struct Commit {
 pub struct History {
     repository: Repository,
     pub commits: Vec<Commit>,
-    pub graph: GitOutput,
+    pub graph: Option<GitOutput>,
     pub metadata_output: GitOutput,
+    pub has_more: bool,
 }
 #[derive(Clone, Debug)]
 pub struct HistoricalChange {
@@ -145,8 +147,47 @@ impl Repository {
         Ok(History {
             repository: self.clone(),
             commits,
-            graph,
+            graph: Some(graph),
             metadata_output,
+            has_more: false,
+        })
+    }
+
+    /// Sucht wie die Mac-Verlaufsuche ab HEAD; die Treffer bleiben an ihre vollständige Objekt-ID gebunden.
+    pub fn search_history(
+        &self,
+        text: &str,
+        count: u32,
+        policy: Policy,
+        cancel: &Cancellation,
+    ) -> Result<History, Error> {
+        if text.is_empty() || text.len() > 4096 || text.contains('\0') {
+            return Err(Error::InvalidInput("history search text"));
+        }
+        if count == 0 || count > MAX_HISTORY_SEARCH_MATCHES {
+            return Err(Error::InvalidInput("history search limit: 2000 matches"));
+        }
+        let mut args = vec!["log".into()];
+        args.extend(log_args());
+        args.extend([
+            "--no-ext-diff".into(),
+            "--no-textconv".into(),
+            format!("-{limit}", limit = count + 1).into(),
+            format!("-S{text}").into(),
+            "HEAD".into(),
+            "--".into(),
+        ]);
+        let metadata_output = self.historical_read(&args, policy, cancel)?;
+        let mut commits = commits(&metadata_output.stdout)?;
+        let has_more = commits.len() > count as usize;
+        commits.truncate(count as usize);
+        self.verify(policy, cancel)?;
+        Ok(History {
+            repository: self.clone(),
+            commits,
+            graph: None,
+            metadata_output,
+            has_more,
         })
     }
     pub fn commit_changes(
@@ -156,6 +197,107 @@ impl Repository {
         policy: Policy,
         cancel: &Cancellation,
     ) -> Result<CommitChanges, Error> {
+        let (commit, meta) = self.commit_metadata(commit_oid, policy, cancel)?;
+        let parent = match commit.parents.is_empty() {
+            true if parent_index == 0 => None,
+            true => return Err(Error::InvalidInput("root parent")),
+            false => Some(
+                commit
+                    .parents
+                    .get(parent_index)
+                    .ok_or(Error::InvalidInput("parent index"))?
+                    .clone(),
+            ),
+        };
+        self.changes_against(commit, meta, parent, policy, cancel)
+    }
+
+    /// Die Paketbindung verwendet echte Parent-Header. Shallow-Markierungen
+    /// und Grafts dürfen einen Eltern-Commit nicht zu einem Root machen.
+    pub fn review_changes(
+        &self,
+        commit_oid: &str,
+        parent_oid: Option<&str>,
+        policy: Policy,
+        cancel: &Cancellation,
+    ) -> Result<CommitChanges, Error> {
+        check_oid(commit_oid.as_bytes())?;
+        let raw = self.historical_read(
+            &["cat-file".into(), "commit".into(), commit_oid.into()],
+            policy,
+            cancel,
+        )?;
+        let mut header = raw.stdout.split(|byte| *byte == b'\n');
+        let tree = header
+            .next()
+            .and_then(|line| line.strip_prefix(b"tree "))
+            .ok_or(Error::MalformedOutput("commit tree"))?;
+        if oid(tree)?.len() != commit_oid.len() {
+            return Err(Error::MalformedOutput("commit tree format"));
+        }
+        let parents = header
+            .map_while(|line| line.strip_prefix(b"parent "))
+            .map(oid)
+            .collect::<Result<Vec<_>, _>>()?;
+        if parents
+            .iter()
+            .any(|parent| parent.len() != commit_oid.len())
+        {
+            return Err(Error::MalformedOutput("commit parent format"));
+        }
+        let parent = match parent_oid {
+            Some(parent) if parents.iter().any(|candidate| candidate == parent) => {
+                Some(parent.to_owned())
+            }
+            None if parents.is_empty() => None,
+            _ => return Err(Error::InvalidInput("review parent")),
+        };
+        let (mut commit, meta) = self.commit_metadata(commit_oid, policy, cancel)?;
+        commit.parents = parents;
+        self.changes_against(commit, meta, parent, policy, cancel)
+    }
+
+    pub fn review_identity(
+        &self,
+        policy: Policy,
+        cancel: &Cancellation,
+    ) -> Result<(std::path::PathBuf, (u64, u64), String), Error> {
+        let directory = self.historical_read(
+            &[
+                "rev-parse".into(),
+                "--path-format=absolute".into(),
+                "--git-common-dir".into(),
+            ],
+            policy,
+            cancel,
+        )?;
+        let directory = super::output_path(&directory.stdout)?;
+        let directory =
+            std::fs::canonicalize(directory).map_err(|error| Error::Io(error.to_string()))?;
+        let identity = self.operation_identity()?;
+        if super::identity(&directory)? != identity {
+            return Err(Error::StaleRepository);
+        }
+        let object_format = self.historical_read(
+            &["rev-parse".into(), "--show-object-format".into()],
+            policy,
+            cancel,
+        )?;
+        let object_format = std::str::from_utf8(&object_format.stdout)
+            .map_err(|_| Error::MalformedOutput("object format"))?;
+        Ok((
+            directory,
+            identity,
+            object_format.trim_end_matches('\n').to_owned(),
+        ))
+    }
+
+    fn commit_metadata(
+        &self,
+        commit_oid: &str,
+        policy: Policy,
+        cancel: &Cancellation,
+    ) -> Result<(Commit, GitOutput), Error> {
         check_oid(commit_oid.as_bytes())?;
         let mut args = vec!["show".into(), "--no-patch".into()];
         args.extend(log_args());
@@ -169,20 +311,17 @@ impl Repository {
         if commit.oid != commit_oid {
             return Err(Error::StalePreview);
         }
-        let parent = if commit.parents.is_empty() {
-            if parent_index != 0 {
-                return Err(Error::InvalidInput("root parent"));
-            }
-            None
-        } else {
-            Some(
-                commit
-                    .parents
-                    .get(parent_index)
-                    .ok_or(Error::InvalidInput("parent index"))?
-                    .clone(),
-            )
-        };
+        Ok((commit, meta))
+    }
+
+    fn changes_against(
+        &self,
+        commit: Commit,
+        meta: GitOutput,
+        parent: Option<String>,
+        policy: Policy,
+        cancel: &Cancellation,
+    ) -> Result<CommitChanges, Error> {
         let mut args: Vec<OsString> = [
             "diff-tree",
             "--no-commit-id",
@@ -202,7 +341,7 @@ impl Repository {
         } else {
             args.push("--root".into());
         }
-        args.extend([commit_oid.into(), "--".into()]);
+        args.extend([commit.oid.clone().into(), "--".into()]);
         let output = self.historical_read(&args, policy, cancel)?;
         let changes = parse_changes(&output.stdout)?;
         self.verify(policy, cancel)?;
@@ -322,7 +461,10 @@ impl CommitChanges {
                         .and_then(|s| s.trim().parse::<usize>().ok())
                         .ok_or(Error::MalformedOutput("blob size"))?;
                     if size > MAX_BLOB {
-                        return Err(Error::InvalidInput("historical blob limit: 1 MiB"));
+                        return Err(Error::HistoricalBlobTooLarge {
+                            actual_bytes: size,
+                            maximum_bytes: MAX_BLOB,
+                        });
                     }
                     let out = self.repository.historical_read(
                         &["cat-file".into(), "blob".into(), oid.into()],

@@ -60,6 +60,7 @@ enum ValidatedControlOperation {
     case snapshot(ValidatedControlSnapshotRequest)
     case sourceSnapshot(ValidatedControlSourceSnapshotRequest)
     case explanation(requestID: UUID, path: String)
+    case commitReview(requestID: UUID, path: String)
     case navigate(ValidatedControlNavigationRequest)
     case status(jobID: UUID)
     case cancel(jobID: UUID)
@@ -75,6 +76,9 @@ enum ValidatedControlOperation {
         case "explanation":
             guard let path = request.path else { throw ControlFailure.invalidRequest }
             self = .explanation(requestID: request.id, path: path)
+        case "commitReview":
+            guard let path = request.path else { throw ControlFailure.invalidRequest }
+            self = .commitReview(requestID: request.id, path: path)
         case "navigate": self = .navigate(try ValidatedControlNavigationRequest(request))
         case "status":
             guard let jobID = request.jobID else { throw ControlFailure.invalidRequest }

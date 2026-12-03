@@ -18,6 +18,7 @@ impl Controls {
         );
         sets.append(&add);
         sets.append(&self.remove_set);
+        sets.append(&self.save_matches);
         rows.insert(&sets, -1);
         let types = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         types.append(&label(ui.lang, "Dateitypen", "File types"));
@@ -43,7 +44,7 @@ impl Controls {
         let weak = Rc::downgrade(self);
         add.connect_clicked(move |_| {
             if let Some(s) = weak.upgrade() {
-                s.edit_set();
+                s.edit_set(None);
             }
         });
         let weak = Rc::downgrade(self);

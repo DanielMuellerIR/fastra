@@ -97,6 +97,10 @@ pub(super) fn page(
         }
         let original = &source[group.range.clone()];
         let id = blocks.len();
+        let bullet_markers = group.events.iter()
+            .filter(|(event, _, _)| matches!(event, Event::Start(Tag::List(None))))
+            .map(|(_, range, _)| bullet_marker(source, range.start))
+            .collect::<Vec<_>>();
         let protected = group
             .events
             .iter()
@@ -133,7 +137,7 @@ pub(super) fn page(
         };
         body.push_str(&format!("<div data-md-block=\"{id}\">{fragment}</div>"));
         clipboard.push_str(&fragment);
-        blocks.push(json!({"id":id,"source":original,"hidden":false}));
+        blocks.push(json!({"id":id,"source":original,"hidden":false,"bulletMarkers":bullet_markers}));
         cursor = group.range.end;
         if blocks.len() > MAX_BLOCKS || body.len() > 8 * MAX_BYTES {
             return Err("size");

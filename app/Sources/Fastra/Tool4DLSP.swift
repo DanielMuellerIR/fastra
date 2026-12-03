@@ -14,7 +14,7 @@ import Darwin
 /// verwendet. Der Decoder ist absichtlich unabhängig vom Netzwerk, damit
 /// zerstückelte TCP-Pakete und mehrere Nachrichten pro Paket testbar bleiben.
 enum Tool4DJSONRPCFraming {
-    static let maximumBodyLength = 4 * 1024 * 1024
+    static let maximumBodyLength = 12 * 1024 * 1024
 
     static func frame(_ object: [String: Any]) throws -> Data {
         let body = try JSONSerialization.data(withJSONObject: object)
@@ -81,7 +81,7 @@ enum Tool4DJSONRPCFraming {
 /// Eine LSP-Diagnose, in Fastras 1-basiertem Zeilen-/Spaltenformat. Die
 /// Umrechnung passiert zentral, damit der UI-Sprung nicht versehentlich die
 /// 0-basierten LSP-Werte verwendet.
-struct Tool4DDiagnostic: Equatable {
+struct Tool4DDiagnostic: Equatable, Sendable {
     let line: Int
     let column: Int
     let message: String
@@ -102,6 +102,11 @@ struct Tool4DDiagnostic: Equatable {
     }
 }
 
+struct Tool4DWorkspaceReport: Sendable {
+    let url: URL
+    let diagnostics: [Tool4DDiagnostic]
+}
+
 /// Trennt die Prozesssteuerung vom Protokoll. Der echte Prozess ist klein,
 /// die Tests ersetzen ihn durch einen Mock, der sich wie tool4d beim lokalen
 /// Listener verbindet. So prüfen die Tests den realen TCP-/LSP-Lebenszyklus
@@ -115,6 +120,7 @@ protocol Tool4DLSPProcess: AnyObject {
 final class Tool4DNativeProcess: Tool4DLSPProcess {
     typealias ForceStopScheduler = (DispatchWorkItem) -> Void
 
+    private let lock = NSLock()
     private var process: Process?
     private var forceStopWorkItem: DispatchWorkItem?
     private let scheduleForceStop: ForceStopScheduler
@@ -129,8 +135,10 @@ final class Tool4DNativeProcess: Tool4DLSPProcess {
     /// Der Test stoppt den realen Kindprozess gezielt, bevor `stop()` den
     /// SIGKILL-Fallback auslöst. Produktcode braucht diese Diagnose nicht.
     var processIdentifier: pid_t? {
-        guard let process, process.isRunning else { return nil }
-        return process.processIdentifier
+        lock.withLock {
+            guard let process, process.isRunning else { return nil }
+            return process.processIdentifier
+        }
     }
 
     /// tool4d startet den LSP ausschließlich über den lokalen Port. Die
@@ -152,31 +160,48 @@ final class Tool4DNativeProcess: Tool4DLSPProcess {
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         process.terminationHandler = { [weak self] process in
-            self?.forceStopWorkItem?.cancel()
-            self?.forceStopWorkItem = nil
-            self?.process = nil
+            if let self {
+                self.lock.withLock {
+                    if self.process === process {
+                        self.forceStopWorkItem?.cancel()
+                        self.forceStopWorkItem = nil
+                        self.process = nil
+                    }
+                }
+            }
             terminated(process.terminationStatus)
         }
-        self.process = process
-        try process.run()
+        lock.withLock { self.process = process }
+        do {
+            try process.run()
+        } catch {
+            lock.withLock {
+                if self.process === process { self.process = nil }
+            }
+            throw error
+        }
     }
 
     func stop() {
-        guard let process, process.isRunning else { return }
-        process.terminate()
         // `terminate()` ist kooperativ. Sollte tool4d beim Herunterfahren
         // hängen, beendet SIGKILL den Kindprozess nach einer kurzen Gnaden-
         // frist; Foundation ruft danach den Termination-Handler zum Reapen.
-        let processID = process.processIdentifier
-        let forceStop = DispatchWorkItem { [weak process] in
-            // Nach `terminate()` kann Foundation `isRunning` schon auf
-            // `false` setzen, obwohl ein Kindprozess TERM noch ignoriert.
-            // Der gespeicherte PID bleibt bis zum Reapen eindeutig; `kill`
-            // liefert für einen inzwischen beendeten Prozess nur ESRCH.
-            guard process != nil else { return }
-            kill(processID, SIGKILL)
+        let stopping = lock.withLock { () -> (Process, DispatchWorkItem)? in
+            guard let process, process.isRunning, forceStopWorkItem == nil else { return nil }
+            let processID = process.processIdentifier
+            // Der Zwangsabbruch bleibt auch nach Freigabe der Prüfung eingeplant.
+            let forceStop = DispatchWorkItem { [weak process] in
+                self.lock.withLock {
+                    guard let process, self.process === process else { return }
+                    // isRunning kann schon nach TERM false sein, während das Kind noch läuft.
+                    kill(processID, SIGKILL)
+                }
+            }
+            forceStopWorkItem = forceStop
+            return (process, forceStop)
         }
-        forceStopWorkItem = forceStop
+        guard let (process, forceStop) = stopping else { return }
+        process.terminate()
         scheduleForceStop(forceStop)
     }
 }
@@ -215,7 +240,11 @@ final class Tool4DLSPValidation {
         case listenerUnavailable
         case connectionTimeout
         case diagnosticsTimeout
+        case formattingTimeout
         case noDiagnosticResult
+        case noWorkspaceResult
+        case workspaceLimit
+        case noFormattingResult
         case processExited(Int32)
         case protocolError(String)
         case cancelled
@@ -228,8 +257,16 @@ final class Tool4DLSPValidation {
                 return L10n.string("tool4d hat die Verbindung und Initialisierung nicht rechtzeitig abgeschlossen.")
             case .diagnosticsTimeout:
                 return L10n.string("tool4d hat innerhalb der Wartezeit keine Diagnosen geliefert.")
+            case .formattingTimeout:
+                return L10n.string("tool4d hat innerhalb der Wartezeit keine Formatierung geliefert.")
             case .noDiagnosticResult:
                 return L10n.string("tool4d konnte für dieses Dokument kein Diagnoseergebnis liefern. Prüfe, ob die Methode zum geöffneten 4D-Projekt gehört.")
+            case .noWorkspaceResult:
+                return L10n.string("tool4d lieferte keinen vollständigen Projektbericht. Prüfe, ob der gewählte Ordner ein gespeichertes 4D-Projekt enthält.")
+            case .workspaceLimit:
+                return L10n.string("Der Projektbericht überschreitet die Grenze von 2.000 Dateien oder 200 Befunden.")
+            case .noFormattingResult:
+                return L10n.string("tool4d lieferte keinen vollständigen Formatierungsvorschlag für diese Methode.")
             case .processExited:
                 return L10n.string("tool4d wurde beendet, bevor die Dokumentprüfung abgeschlossen war.")
             case .protocolError(let detail):
@@ -242,6 +279,14 @@ final class Tool4DLSPValidation {
 
     typealias Completion = (Result<[Tool4DDiagnostic], ValidationError>) -> Void
 
+    private enum Query: Equatable { case diagnostics, projectDiagnostics, formatting }
+    private enum Output {
+        case diagnostics([Tool4DDiagnostic])
+        case workspace([Tool4DWorkspaceReport])
+        case formatting(String)
+    }
+    private typealias QueryResult = Result<Output, ValidationError>
+
     private let queue = DispatchQueue(label: "io.github.fastra.tool4d-lsp")
     private let callbackQueue: DispatchQueue
     private let process: Tool4DLSPProcess
@@ -250,7 +295,8 @@ final class Tool4DLSPValidation {
     private var decoder = Tool4DJSONRPCFraming.Decoder()
     private var nextRequestID = 1
     private var pendingRequests: [Int: ([String: Any]) -> Void] = [:]
-    private var completion: Completion?
+    private var completion: ((QueryResult) -> Void)?
+    private var query: Query = .diagnostics
     private var documentURI = ""
     private var workspaceURI = ""
     private var workspaceName = ""
@@ -258,7 +304,7 @@ final class Tool4DLSPValidation {
     /// Während `isFinishing` darf noch die Shutdown-Antwort eintreffen.
     private var isFinishing = false
     private var completionDelivered = false
-    private var finalResult: Result<[Tool4DDiagnostic], ValidationError>?
+    private var finalResult: QueryResult?
     private var diagnosticsTimer: DispatchWorkItem?
     private var connectionTimer: DispatchWorkItem?
     private var shutdownTimer: DispatchWorkItem?
@@ -276,8 +322,42 @@ final class Tool4DLSPValidation {
     func start(executable: URL, workspaceRoot: URL, documentURL: URL,
                text: String, timeout: TimeInterval = 8,
                completion: @escaping Completion) {
+        run(.diagnostics, executable: executable, workspaceRoot: workspaceRoot,
+            documentURL: documentURL, text: text, timeout: timeout) { result in
+            completion(result.flatMap {
+                guard case .diagnostics(let values) = $0 else { return .failure(.noDiagnosticResult) }
+                return .success(values)
+            })
+        }
+    }
+
+    func projectDiagnostics(executable: URL, workspaceRoot: URL, documentURL: URL, text: String,
+                            completion: @escaping (Result<[Tool4DWorkspaceReport], ValidationError>) -> Void) {
+        run(.projectDiagnostics, executable: executable, workspaceRoot: workspaceRoot,
+            documentURL: documentURL, text: text, timeout: 15) { result in
+            completion(result.flatMap {
+                guard case .workspace(let reports) = $0 else { return .failure(.noWorkspaceResult) }
+                return .success(reports)
+            })
+        }
+    }
+
+    func format(executable: URL, workspaceRoot: URL, documentURL: URL, text: String,
+                completion: @escaping (Result<String, ValidationError>) -> Void) {
+        run(.formatting, executable: executable, workspaceRoot: workspaceRoot,
+            documentURL: documentURL, text: text, timeout: 8) { result in
+            completion(result.flatMap {
+                guard case .formatting(let proposal) = $0 else { return .failure(.noFormattingResult) }
+                return .success(proposal)
+            })
+        }
+    }
+
+    private func run(_ query: Query, executable: URL, workspaceRoot: URL, documentURL: URL,
+                     text: String, timeout: TimeInterval, completion: @escaping (QueryResult) -> Void) {
         queue.async { [weak self] in
             guard let self else { return }
+            self.query = query
             self.completion = completion
             // macOS stellt `/tmp` als Alias für `/private/tmp` bereit. tool4d
             // ordnet Methoden strikt per URI dem Workspace zu; beide Seiten
@@ -406,7 +486,7 @@ final class Tool4DLSPValidation {
             // darunter eindeutig zugeordnet.
             "rootUri": workspaceURI,
             "workspaceFolders": [["uri": workspaceURI, "name": workspaceName]],
-            "capabilities": ["textDocument": [
+            "capabilities": ["workspace": ["diagnostics": ["refreshSupport": false]], "textDocument": [
                 "publishDiagnostics": ["relatedInformation": true],
                 // tool4d 21.1 meldet einen Pull-Diagnoseanbieter. Dieses
                 // Capability-Feld teilt dem Server mit, dass Fastra den
@@ -417,14 +497,31 @@ final class Tool4DLSPValidation {
             // Abhängigkeiten. So bleiben Diagnosen zwischen Methoden eines
             // Projekts vollständig, ohne eigene Projektanalyse in Fastra.
             "initializationOptions": [
-                "diagnostics": ["enable": true, "scope": "Document"],
-                "dependencies": ["enable": true],
+                "diagnostics": ["enable": query != .formatting, "scope": query == .projectDiagnostics ? "Workspace" : "Document"],
+                "dependencies": ["enable": query == .diagnostics],
             ],
         ]) { [weak self] response in
             guard let self, !self.isFinishing, !self.completionDelivered else { return }
             guard response["error"] == nil else {
                 self.finish(.failure(.protocolError("initialize")))
                 return
+            }
+            if self.query == .formatting {
+                let result = response["result"] as? [String: Any]
+                let capabilities = result?["capabilities"] as? [String: Any]
+                guard capabilities?["documentFormattingProvider"] as? Bool == true else {
+                    self.finish(.failure(.noFormattingResult))
+                    return
+                }
+            }
+            if self.query == .projectDiagnostics {
+                let result = response["result"] as? [String: Any]
+                let capabilities = result?["capabilities"] as? [String: Any]
+                let provider = capabilities?["diagnosticProvider"] as? [String: Any]
+                guard provider?["workspaceDiagnostics"] as? Bool == true else {
+                    self.finish(.failure(.noWorkspaceResult))
+                    return
+                }
             }
             self.connectionTimer?.cancel()
             self.connectionTimer = nil
@@ -442,11 +539,94 @@ final class Tool4DLSPValidation {
                 "contentChanges": [["text": text]],
             ])
             let timer = DispatchWorkItem { [weak self] in
-                self?.finish(.failure(.diagnosticsTimeout))
+                guard let self else { return }
+                self.finish(.failure(self.query == .formatting ? .formattingTimeout : .diagnosticsTimeout))
             }
             self.diagnosticsTimer = timer
             self.queue.asyncAfter(deadline: .now() + timeout, execute: timer)
-            self.requestDocumentDiagnostics()
+            switch self.query {
+            case .diagnostics: self.requestDocumentDiagnostics()
+            case .projectDiagnostics: self.requestProjectDiagnostics()
+            case .formatting: self.requestFormatting(text: text)
+            }
+        }
+    }
+
+    private func requestProjectDiagnostics() {
+        sendRequest(method: "workspace/diagnostic", params: ["previousResultIds": [String]()]) { [weak self] response in
+            guard let self else { return }
+            if let error = response["error"] as? [String: Any] {
+                self.finish(.failure(.protocolError(error["message"] as? String ?? "workspace/diagnostic")))
+                return
+            }
+            guard let report = response["result"] as? [String: Any],
+                  let items = report["items"] as? [[String: Any]] else {
+                self.finish(.failure(.noWorkspaceResult))
+                return
+            }
+            guard items.count <= 2_000 else {
+                self.finish(.failure(.workspaceLimit))
+                return
+            }
+            var count = 0
+            var reports: [Tool4DWorkspaceReport] = []
+            for item in items {
+                guard item["kind"] as? String == "full",
+                      let uri = item["uri"] as? String, let url = URL(string: uri), url.isFileURL,
+                      let findings = item["items"] as? [[String: Any]] else {
+                    self.finish(.failure(.noWorkspaceResult))
+                    return
+                }
+                count += findings.count
+                guard count <= 200 else {
+                    self.finish(.failure(.workspaceLimit))
+                    return
+                }
+                guard findings.allSatisfy({ entry in
+                          let range = entry["range"] as? [String: Any]
+                          let start = range?["start"] as? [String: Any]
+                          guard let line = start?["line"] as? Int, (0..<Int(Int32.max)).contains(line),
+                                let column = start?["character"] as? Int, (0..<Int(Int32.max)).contains(column),
+                                let message = entry["message"] as? String, message.utf8.count <= 8192 else { return false }
+                          return true
+                      }) else {
+                    self.finish(.failure(.noWorkspaceResult))
+                    return
+                }
+                reports.append(Tool4DWorkspaceReport(url: url, diagnostics: Tool4DDiagnostic.parseAll(findings)))
+            }
+            self.finish(.success(.workspace(reports)))
+        }
+    }
+
+    private func requestFormatting(text: String) {
+        sendRequest(method: "textDocument/formatting", params: [
+            "textDocument": ["uri": documentURI],
+            "options": ["tabSize": 4, "insertSpaces": false],
+        ]) { [weak self] response in
+            guard let self else { return }
+            if let error = response["error"] as? [String: Any] {
+                self.finish(.failure(.protocolError(error["message"] as? String ?? "textDocument/formatting")))
+                return
+            }
+            guard let edits = response["result"] as? [[String: Any]] else {
+                self.finish(.failure(.noFormattingResult))
+                return
+            }
+            if edits.isEmpty { self.finish(.success(.formatting(text))); return }
+            guard edits.count == 1, let edit = edits.first,
+                  let range = edit["range"] as? [String: [String: Int]],
+                  let start = range["start"], let end = range["end"],
+                  start["line"] == 0, start["character"] == 0,
+                  let line = end["line"], let column = end["character"],
+                  let lines = try? FileDiffLineMap(text).lines, let last = lines.last,
+                  (line == lines.count && column == 0)
+                    || (line == lines.count - 1 && column == last.contentRange.length),
+                  let proposed = edit["newText"] as? String, proposed.utf8.count <= 1024 * 1024 else {
+                self.finish(.failure(.noFormattingResult))
+                return
+            }
+            self.finish(.success(.formatting(proposed)))
         }
     }
 
@@ -481,7 +661,7 @@ final class Tool4DLSPValidation {
             }
             self.diagnosticsTimer?.cancel()
             self.diagnosticsTimer = nil
-            self.finish(.success(Tool4DDiagnostic.parseAll(report["items"] as Any)))
+            self.finish(.success(.diagnostics(Tool4DDiagnostic.parseAll(report["items"] as Any))))
         }
     }
 
@@ -522,12 +702,13 @@ final class Tool4DLSPValidation {
             handler(object)
             return
         }
-        guard object["method"] as? String == "textDocument/publishDiagnostics",
+        guard query == .diagnostics,
+              object["method"] as? String == "textDocument/publishDiagnostics",
               let params = object["params"] as? [String: Any],
               params["uri"] as? String == documentURI else { return }
         diagnosticsTimer?.cancel()
         diagnosticsTimer = nil
-        finish(.success(Tool4DDiagnostic.parseAll(params["diagnostics"] as Any)))
+        finish(.success(.diagnostics(Tool4DDiagnostic.parseAll(params["diagnostics"] as Any))))
     }
 
     private func sendRequest(method: String, params: Any,
@@ -561,7 +742,7 @@ final class Tool4DLSPValidation {
         }
     }
 
-    private func finish(_ result: Result<[Tool4DDiagnostic], ValidationError>) {
+    private func finish(_ result: QueryResult) {
         guard !isFinishing, !completionDelivered else { return }
         isFinishing = true
         finalResult = result

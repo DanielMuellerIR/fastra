@@ -341,7 +341,7 @@ impl Receipt {
                 cancel.check()?;
                 rename(&images, &temporary, target)?;
                 let snapshot = Snapshot {
-                    parent: images.clone(),
+                    parent: images.binding(),
                     name: target.to_owned(),
                     bytes: input.bytes.clone(),
                     fingerprint: expected,
@@ -372,7 +372,8 @@ impl Receipt {
             return Err(std::io::Error::from_raw_os_error(libc::EIO).into());
         }
         let snapshot = &self.entries[index].snapshot;
-        let info = snapshot.parent.regular(&snapshot.name)?.metadata()?;
+        let images = self.images.as_ref().ok_or(Error::Stale)?;
+        let info = images.regular(&snapshot.name)?.metadata()?;
         if (info.dev(), info.ino()) != (snapshot.fingerprint.device, snapshot.fingerprint.inode) {
             return Err(Error::RecoveryRequired(snapshot.path()));
         }
@@ -382,7 +383,8 @@ impl Receipt {
         checkpoint("before-relocate", &self.entries[index].snapshot.path());
         self.identity(index)?;
         let snapshot = &mut self.entries[index].snapshot;
-        rename(&snapshot.parent, &snapshot.name, destination)?;
+        let images = self.images.as_ref().ok_or(Error::Stale)?;
+        rename(images, &snapshot.name, destination)?;
         // Der Ledger folgt jedem erfolgreichen Rename vor dem nächsten falliblen Schritt.
         snapshot.name = destination.to_owned();
         self.identity(index)

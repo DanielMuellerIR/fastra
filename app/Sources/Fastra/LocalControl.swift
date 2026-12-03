@@ -57,10 +57,10 @@ final class LocalControlController {
         self.showWindows = showWindows; self.load = load; self.loadExplanation = loadExplanation
     }
 
-    func execute(_ request: ControlRequest) throws -> ControlReply {
+    func execute(_ request: ControlRequest, explanationOrigin: CodeExplanationOrigin? = nil) throws -> ControlReply {
         prune()
         if let expected = request.runtimeID, expected != runtimeID { throw ControlFailure.invalidID }
-        let mutates = ["snapshot", "sourceSnapshot", "explanation", "navigate", "close", "cancel"].contains(request.operation)
+        let mutates = ["snapshot", "sourceSnapshot", "explanation", "commitReview", "navigate", "close", "cancel"].contains(request.operation)
         let cleansUp = ["close", "cancel"].contains(request.operation)
         if mutates, let old = accepted[request.id] ?? cleanupAccepted[request.id] {
             guard old.request == request else { throw ControlFailure.invalidRequest }
@@ -80,7 +80,10 @@ final class LocalControlController {
             reply = ControlReply(runtimeID: runtimeID, objects: objects(), jobs: jobValues)
         case .snapshot(let snapshotRequest): reply = try snapshot(snapshotRequest)
         case .sourceSnapshot(let sourceRequest): reply = try sourceSnapshot(sourceRequest)
-        case .explanation(let requestID, let path): reply = try explanation(requestID: requestID, path: path)
+        case .explanation(let requestID, let path):
+            reply = try explanation(requestID: requestID, path: path, origin: explanationOrigin)
+        case .commitReview(let requestID, let path):
+            reply = try commitReview(requestID: requestID, path: path)
         case .navigate(let navigationRequest): reply = try navigate(navigationRequest)
         case .status(let jobID):
             guard let entry = jobs[jobID] else { throw ControlFailure.invalidID }
@@ -229,7 +232,7 @@ final class LocalControlController {
         return ControlReply(runtimeID: runtimeID, job: entry.value)
     }
 
-    private func explanation(requestID: UUID, path: String) throws -> ControlReply {
+    private func explanation(requestID: UUID, path: String, origin: CodeExplanationOrigin?) throws -> ControlReply {
         let session = try newSession(name: URL(fileURLWithPath: path).lastPathComponent)
         let entry = createJob(requestID: requestID, session: session)
         let generation = session.generation
@@ -246,7 +249,7 @@ final class LocalControlController {
                     throw ControlFailure.source
                 }
                 session.install(loaded, sourceName: source.path)
-                let player = CodeExplanationPlayer(package: package, session: session, controller: self)
+                let player = CodeExplanationPlayer(package: package, session: session, controller: self, origin: origin)
                 session.attach(player)
                 player.watch(entry.value.id, index: 0)
                 entry.value.sha256 = loaded.diskSnapshot?.sha256
@@ -258,6 +261,57 @@ final class LocalControlController {
             } catch {
                 guard self.isCurrent(entry, session: session, generation: generation) else { return }
                 self.fail(entry, error as? ControlFailure ?? (Task.isCancelled ? .interrupted : .source))
+            }
+        }
+        return ControlReply(runtimeID: runtimeID, job: entry.value)
+    }
+
+    private func commitReview(requestID: UUID, path: String) throws -> ControlReply {
+        let session = try newSession(name: URL(fileURLWithPath: path).lastPathComponent)
+        session.isCommitReview = true
+        session.window.title = L10n.string("Commit-Review wird geladen…")
+        let entry = createJob(requestID: requestID, session: session)
+        let generation = session.generation
+        entry.task = Task { [weak self, weak session, weak entry] in
+            guard let self, let session, let entry,
+                  self.isCurrent(entry, session: session, generation: generation) else { return }
+            entry.value.state = "loading"
+            do {
+                let worker = Task.detached(priority: .userInitiated) { try await CommitReviewPackage.load(path: path) }
+                let package = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: { worker.cancel() }
+                guard self.isCurrent(entry, session: session, generation: generation) else { return }
+                let manifest = package.manifest
+                let first = manifest.findings[0]
+                guard let source = manifest.files[first.file].source(first.side) else { throw ControlFailure.invalidReview }
+                entry.value.sha256 = source.sha256
+                entry.value.textSHA256 = FileSnapshot.sha256Hex(Data(package.pairs[first.file].texts[first.side.index].utf8))
+                entry.value.state = "presenting"
+                let player = CommitReviewPlayer(package: package) { [weak self, weak session, weak entry] result in
+                    guard let self, let session, let entry,
+                          self.isCurrent(entry, session: session, generation: generation) else { return }
+                    switch result {
+                    case .success:
+                        entry.value.selection = first.selection
+                        entry.value.reviewPosition = ControlReviewPosition(
+                            commitOID: manifest.commitOID, parentOID: manifest.parentOID, path: source.path,
+                            side: first.side.rawValue, blobOID: source.blobOID, finding: 1)
+                        entry.value.state = "ready"
+                        entry.task?.cancel()
+                        entry.task = nil
+                    case .failure(let failure): self.fail(entry, failure)
+                    }
+                }
+                session.attachReview(player)
+                player.start()
+                // Während der Darstellungsphase darf der Auftrag weiter über
+                // den bestehenden Zeit- und Abbruchpfad beendet werden.
+                try await Task.sleep(for: .seconds(max(0, ControlProtocol.jobTimeout - Date().timeIntervalSince(entry.created))))
+                if self.isCurrent(entry, session: session, generation: generation) { self.fail(entry, .expired) }
+            } catch {
+                guard self.isCurrent(entry, session: session, generation: generation) else { return }
+                self.fail(entry, error as? ControlFailure ?? .reviewSource)
             }
         }
         return ControlReply(runtimeID: runtimeID, job: entry.value)
@@ -357,6 +411,7 @@ final class LocalControlController {
     private func remove(_ sessionID: UUID) {
         guard let session = sessions.removeValue(forKey: sessionID) else { return }
         session.explanationPlayer?.closed()
+        session.commitReviewPlayer?.close()
         session.sourceSnapshot?.remove()
         session.sourceSnapshot = nil
         interruptPending(in: session)

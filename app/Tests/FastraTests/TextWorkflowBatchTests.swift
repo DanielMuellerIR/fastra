@@ -77,14 +77,14 @@ struct TextWorkflowBatchTests {
         return ws
     }
 
-    @Test("Abbruch greift auch zwischen den Metadatenabfragen des Workspace-Preflights")
-    @MainActor func serialRunnerIntegrationMetadataCancellation() async throws {
+    @Test("Workspace-Preflight bleibt mit und ohne blockierten Tab abbrechbar", arguments: [false, true])
+    @MainActor func serialRunnerIntegrationMetadataCancellation(_ dirty: Bool) async throws {
         let root = try directory(); defer { try? FileManager.default.removeItem(at: root) }
         let one = root.appendingPathComponent("one.txt"), two = root.appendingPathComponent("two.txt")
         try Data("one".utf8).write(to: one); try Data("two".utf8).write(to: two)
         let domain = "fastra-test-workflow-cancel-" + UUID().uuidString
         let defaults = testSuiteDefaults(named: domain); defer { defaults.removePersistentDomain(forName: domain) }
-        let ws = workspace(defaults, url: one)
+        let ws = workspace(defaults, url: one, dirty: dirty)
         ws.fileTreeMutationWorkspaceProvider = { [] }
         let mutation = try ws.beginTextWorkflowDiskMutation(urls: [one, two])
         defer { ws.finishTextWorkflowDiskMutation(mutation, changedURLs: [], session: nil) }

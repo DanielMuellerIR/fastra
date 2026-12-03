@@ -4,8 +4,9 @@ Ab Fastra 1.128.0. Protokollversion 1, unabhängig von der Produktversion.
 Die Grundprobe zeigt begrenzte Textdateien in eigenen schreibgeschützten
 Sitzungen. Sie verändert keine normalen Dokumente oder globalen Einstellungen.
 Ab 1.129.0 ergänzt `explanation` gespeicherte Codefragen mit lokal gebundenen
-UTF-8-Snapshots und einem eigenen Player. Git-Quellen und Parent→Commit-Reviews
-bleiben eine getrennte geplante Etappe.
+UTF-8-Snapshots und einem eigenen Player. Ab 1.243.29 führt `commitReview`
+durch feste Parent→Commit-Vergleiche mit geprüften Git-Dateifassungen.
+[Paketformat und vollständiger Aufruf](COMMIT-REVIEW.md)
 
 CLI und AppleEvent-Adapter verwenden `LocalControlController`. Das echte
 Dictionary `Contents/Resources/Fastra.sdef` und die native Objektanbindung
@@ -49,6 +50,7 @@ Laufzeit wird vor jeder Operation mit `invalidID` abgewiesen.
 | `capabilities` | keine | Fähigkeiten, Grenzen, laufende Produktversion |
 | `objects` | keine | Fenster, Dokumente, Sitzungen und aktuelle Jobs |
 | `snapshot` | `path`, `sha256`, `location`, `length` | angenommener Job für eine neue Sitzung |
+| `commitReview` | `path` zum lokalen Review-Manifest | angenommener Job für einen schreibgeschützten Git-Vergleich |
 | `navigate` | `sessionID`, `documentID`, `sha256`, `location`, `length` | angenommener Navigationsjob im bestehenden Snapshot |
 | `status` | `jobID` | aktueller Jobzustand |
 | `cancel` | `jobID` | laufenden Job abbrechen; terminale Jobs bleiben erhalten |
@@ -283,6 +285,20 @@ Code- und Erklärungsschrift bleiben getrennt und lokal. Wiederöffnung startet
 bei Schritt eins mit neuen Laufzeit-IDs; sie benötigt das Paket, keine KI,
 keinen Checkout und keine Änderung der Arbeitskopie. Die Sprache des gespeicherten
 Inhalts bleibt die Sprache des Pakets; die Bedienoberfläche folgt der App-Sprache.
+
+Ab 1.243.20 bietet eine über das Dateimenü eines geladenen Projekts geöffnete
+Erklärung die ausdrückliche Wahl einer aktuellen Projektdatei. Der relative
+Paketpfad ist nur ein Name im Snapshot. Der Sprung bindet sich an das
+ursprüngliche Projekt, dieselben Originalbytes und den übereinstimmenden
+Editorpuffer. Bei abweichenden Bytes zeigt Fastra einen schreibgeschützten
+Vergleich mit der aktuellen gespeicherten Fassung. Die lokale API adressiert
+weiterhin die eingefrorene Sitzung.
+
+Die Paketabnahme auf macOS und Linux verwendete eine Erklärung zum gemeinsamen
+Vergleichskern des externen Linux-Helfers. Beide Projekteditoren markierten
+exakt `fastra_diff::Limits::default()`. Eine abweichende gespeicherte Fassung
+zeigte einen Änderungsblock. Eine bytegleiche Datei außerhalb des Projekts
+wurde abgewiesen. Die Prüfsummen aller Quellen blieben gleich.
 
 Die Erklärung ist vorbereiteter Text. Hashbindung und richtiges Highlight
 belegen keine fachliche Wahrheit. Commit-Review, Git-OIDs, Audio und schreibende

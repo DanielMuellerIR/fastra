@@ -4,6 +4,27 @@ import Testing
 
 @Suite("Markdown-Rich-Text")
 struct MarkdownRichTextTests {
+    @Test("Der HTML-Export meldet fehlende und zu große lokale Bilder verständlich")
+    func htmlExportReportsLocalImageFailures() throws {
+        let directory = testTemporaryDirectory().appendingPathComponent("html-export-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let document = directory.appendingPathComponent("entwurf.md")
+        let image = directory.appendingPathComponent("bild.png")
+        let markdown = "![Bild](bild.png)"
+        #expect(throws: MarkdownHTMLExport.Failure.image) {
+            try MarkdownHTMLExport.render(markdown, document: document, title: "Entwurf")
+        }
+
+        try Data().write(to: image)
+        let handle = try FileHandle(forWritingTo: image)
+        defer { try? handle.close() }
+        try handle.truncate(atOffset: UInt64(MarkdownPreviewAssets.maximumImageBytes + 1))
+        #expect(throws: MarkdownHTMLExport.Failure.limit) {
+            try MarkdownHTMLExport.render(markdown, document: document, title: "Entwurf")
+        }
+    }
+
     @Test("Zwei ASCII-Leerzeichen als eigene Zeile erzeugen eine sichtbare Leerzeile")
     func twoSpacesBecomeVisibleBlankLine() {
         let fragment = MarkdownRichText.htmlFragment(markdown: "Alpha\n  \nOmega")

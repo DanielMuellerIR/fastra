@@ -7,8 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 const HEADER: usize = 8192;
-const MESSAGE: usize = 1024 * 1024;
-const TOTAL: usize = 4 * 1024 * 1024;
+const MESSAGE: usize = 12 * 1024 * 1024;
+const TOTAL: usize = 16 * 1024 * 1024;
 pub(super) fn entry() -> i32 {
     let result = std::panic::catch_unwind(|| -> Result<Response> {
         let mut input = Vec::new();
@@ -31,7 +31,7 @@ pub(super) fn entry() -> i32 {
         .unwrap_or_else(|| {
             serde_json::to_vec(&Envelope {
                 version: 1,
-                result: Err(error(ErrorKind::Limit, "Worker result: 1 MiB")),
+                result: Err(error(ErrorKind::Limit, "Worker result: 12 MiB")),
             })
             .unwrap_or_default()
         });
@@ -216,24 +216,33 @@ fn run(request: Request) -> Result<Response> {
         stream
             .set_write_timeout(Some(Duration::from_secs(1)))
             .map_err(io_error)?;
+        let project_diagnostics = matches!(request.operation, Operation::ProjectDiagnostics);
         let mut rpc = Rpc {
             stream,
             buffer: Vec::new(),
             total: 0,
             messages: 0,
             deadline,
+            project_diagnostics,
         };
         let uri = format!("file:///workspace/{}", encode_uri(&request.relative));
-        rpc.send(json!({"id":1,"method":"initialize","params":{"processId":std::process::id(),"rootUri":"file:///workspace","workspaceFolders":[{"uri":"file:///workspace","name":"Fastra read-only project"}],"capabilities":{"textDocument":{"diagnostic":{"dynamicRegistration":false},"publishDiagnostics":{"relatedInformation":true}}},"initializationOptions":{"diagnostics":{"enable":true,"scope":"Document"},"dependencies":{"enable":false}}}}))?;
+        rpc.send(json!({"id":1,"method":"initialize","params":{"processId":std::process::id(),"rootUri":"file:///workspace","workspaceFolders":[{"uri":"file:///workspace","name":"Fastra read-only project"}],"capabilities":{"workspace":{"diagnostics":{"refreshSupport":false}},"textDocument":{"diagnostic":{"dynamicRegistration":false},"publishDiagnostics":{"relatedInformation":true}}},"initializationOptions":rpc.settings()}}))?;
         let init = rpc.response(1)?;
         let caps = init
             .get("capabilities")
             .ok_or_else(|| error(ErrorKind::Protocol, "Missing server capabilities"))?;
-        if !caps.get("diagnosticProvider").is_some_and(Value::is_object) {
+        if matches!(request.operation, Operation::Formatting) {
+            if caps.get("documentFormattingProvider").and_then(Value::as_bool) != Some(true) {
+                return Err(error(ErrorKind::NoFormatting, "Document formatting provider unavailable"));
+            }
+        } else if !caps.get("diagnosticProvider").is_some_and(Value::is_object) {
             return Err(error(
                 ErrorKind::Protocol,
                 "Pull diagnostics provider required",
             ));
+        }
+        if project_diagnostics && caps.pointer("/diagnosticProvider/workspaceDiagnostics").and_then(Value::as_bool) != Some(true) {
+            return Err(error(ErrorKind::NoDiagnostics, "Workspace diagnostics provider unavailable"));
         }
         let server = init
             .get("serverInfo")
@@ -253,6 +262,9 @@ fn run(request: Request) -> Result<Response> {
             cleanup_forced: false,
             diagnostics: Vec::new(),
             signatures: Vec::new(),
+            formatting: None,
+            workspace_reports: Vec::new(),
+            project_diagnostics: None,
         };
         match request.operation {
             Operation::Diagnostics => {
@@ -274,28 +286,28 @@ fn run(request: Request) -> Result<Response> {
                         "At most 200 diagnostics; no partial result",
                     ));
                 }
-                for item in items {
-                    let range: Range =
-                        serde_json::from_value(item.get("range").cloned().ok_or_else(|| {
-                            error(ErrorKind::Protocol, "Diagnostic range missing")
-                        })?)
-                        .map_err(|_| error(ErrorKind::Protocol, "Invalid diagnostic range"))?;
-                    let message = item
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| error(ErrorKind::Protocol, "Diagnostic message missing"))?;
-                    if message.len() > 8192 {
-                        return Err(error(ErrorKind::Limit, "Diagnostic message"));
+                response.diagnostics = parse_diagnostics(items)?;
+            }
+            Operation::ProjectDiagnostics => {
+                rpc.send(json!({"id":2,"method":"workspace/diagnostic","params":{"previousResultIds":[]}}))?;
+                let result = rpc.response(2)?;
+                let reports = result.get("items").and_then(Value::as_array)
+                    .ok_or_else(|| error(ErrorKind::NoDiagnostics, "No complete workspace diagnostic result"))?;
+                if reports.len() > project::MAX_PROJECT_SOURCES {
+                    return Err(error(ErrorKind::Limit, "At most 2000 workspace reports"));
+                }
+                let mut count = 0;
+                for report in reports {
+                    let uri = report.get("uri").and_then(Value::as_str)
+                        .ok_or_else(|| error(ErrorKind::Protocol, "Workspace report is missing its URI"))?;
+                    let items = report.get("items").and_then(Value::as_array)
+                        .filter(|_| report.get("kind").and_then(Value::as_str) == Some("full"))
+                        .ok_or_else(|| error(ErrorKind::NoDiagnostics, "Incomplete workspace diagnostic result"))?;
+                    count += items.len();
+                    if count > 200 {
+                        return Err(error(ErrorKind::Limit, "At most 200 project diagnostics; no partial result"));
                     }
-                    let severity = item.get("severity").and_then(Value::as_u64).unwrap_or(1);
-                    if !(1..=4).contains(&severity) {
-                        return Err(error(ErrorKind::Protocol, "Invalid diagnostic severity"));
-                    }
-                    response.diagnostics.push(Diagnostic {
-                        range,
-                        severity: severity as u8,
-                        message: message.into(),
-                    });
+                    response.workspace_reports.push(project::Report { uri: uri.into(), diagnostics: parse_diagnostics(items)? });
                 }
             }
             Operation::Signature => {
@@ -345,6 +357,29 @@ fn run(request: Request) -> Result<Response> {
                         });
                     }
                 }
+            }
+            Operation::Formatting => {
+                rpc.send(json!({"id":2,"method":"textDocument/formatting","params":{
+                    "textDocument":{"uri":uri},"options":{"tabSize":4,"insertSpaces":false}
+                }}))?;
+                let result = rpc.response(2)?;
+                let invalid = || error(ErrorKind::NoFormatting, "Whole-document formatter response required");
+                let edits = result.as_array().ok_or_else(invalid)?;
+                let candidate = match edits.as_slice() {
+                    [] => request.source.as_str(),
+                    [edit] => {
+                        let range: Range = serde_json::from_value(edit.get("range").cloned().ok_or_else(invalid)?)
+                            .map_err(|_| invalid())?;
+                        let index = SourceIndex::new(&request.source, &Cancellation::default())?;
+                        if !index.is_whole_document(range) { return Err(invalid()); }
+                        edit.get("newText").and_then(Value::as_str).ok_or_else(invalid)?
+                    }
+                    _ => return Err(invalid()),
+                };
+                if candidate.len() > MAX_SOURCE {
+                    return Err(error(ErrorKind::Limit, "Formatted source: 1 MiB UTF-8"));
+                }
+                response.formatting = Some(candidate.into());
             }
         }
         // Wie beim Mac-Adapter darf ein Shutdown-Hänger kein bereits vollständiges Leseergebnis vernichten.
@@ -416,6 +451,27 @@ fn run(request: Request) -> Result<Response> {
         e
     })
 }
+fn parse_diagnostics(items: &[Value]) -> Result<Vec<Diagnostic>> {
+    items.iter().map(|item| {
+        let range: Range =
+            serde_json::from_value(item.get("range").cloned().ok_or_else(|| {
+                error(ErrorKind::Protocol, "Diagnostic range missing")
+            })?)
+            .map_err(|_| error(ErrorKind::Protocol, "Invalid diagnostic range"))?;
+        let message = item
+            .get("message")
+            .and_then(Value::as_str)
+            .ok_or_else(|| error(ErrorKind::Protocol, "Diagnostic message missing"))?;
+        if message.len() > 8192 {
+            return Err(error(ErrorKind::Limit, "Diagnostic message"));
+        }
+        let severity = item.get("severity").and_then(Value::as_u64).unwrap_or(1);
+        if !(1..=4).contains(&severity) {
+            return Err(error(ErrorKind::Protocol, "Invalid diagnostic severity"));
+        }
+        Ok(Diagnostic { range, severity: severity as u8, message: message.into() })
+    }).collect()
+}
 fn encode_uri(path: &str) -> String {
     let mut out = String::new();
     for b in path.as_bytes() {
@@ -429,6 +485,7 @@ fn encode_uri(path: &str) -> String {
     out
 }
 struct Rpc {
+    project_diagnostics: bool,
     stream: TcpStream,
     buffer: Vec<u8>,
     total: usize,
@@ -436,6 +493,11 @@ struct Rpc {
     deadline: Instant,
 }
 impl Rpc {
+    fn settings(&self) -> Value {
+        let scope = if self.project_diagnostics { "Workspace" } else { "Document" };
+        json!({"diagnostics":{"enable":true,"scope":scope},"dependencies":{"enable":false}})
+    }
+
     fn send(&mut self, mut value: Value) -> Result<()> {
         value
             .as_object_mut()
@@ -473,7 +535,7 @@ impl Rpc {
                     .as_ref()
                     .map_err(|_| error(ErrorKind::Protocol, "Invalid Content-Length"))?;
                 if *length > MESSAGE {
-                    return Err(error(ErrorKind::Limit, "LSP message: 1 MiB"));
+                    return Err(error(ErrorKind::Limit, "LSP message: 12 MiB"));
                 }
                 if self.buffer.len() >= end + 4 + *length {
                     self.messages += 1;
@@ -527,7 +589,7 @@ impl Rpc {
                 message.get("id"),
                 message.get("method").and_then(Value::as_str),
             ) {
-                match method{"workspace/configuration"=>{let items=message.get("params").and_then(|p|p.get("items")).and_then(Value::as_array).map_or(0,Vec::len);if items>32{return Err(error(ErrorKind::Limit,"Configuration items"));}self.send(json!({"id":request_id,"result":vec![json!({"diagnostics":{"enable":true,"scope":"Document"},"dependencies":{"enable":false}});items]}))?;},"workspace/workspaceFolders"=>self.send(json!({"id":request_id,"result":[{"uri":"file:///workspace","name":"Fastra read-only project"}]}))?,"window/workDoneProgress/create"|"client/registerCapability"=>self.send(json!({"id":request_id,"result":null}))?,"workspace/applyEdit"=>self.send(json!({"id":request_id,"result":{"applied":false,"failureReason":"Read-only Fastra adapter"}}))?,_=>self.send(json!({"id":request_id,"error":{"code":-32601,"message":"Unsupported read-only client request"}}))?,}
+                match method{"workspace/configuration"=>{let items=message.get("params").and_then(|p|p.get("items")).and_then(Value::as_array).map_or(0,Vec::len);if items>32{return Err(error(ErrorKind::Limit,"Configuration items"));}self.send(json!({"id":request_id,"result":vec![self.settings();items]}))?;},"workspace/workspaceFolders"=>self.send(json!({"id":request_id,"result":[{"uri":"file:///workspace","name":"Fastra read-only project"}]}))?,"window/workDoneProgress/create"|"client/registerCapability"=>self.send(json!({"id":request_id,"result":null}))?,"workspace/applyEdit"=>self.send(json!({"id":request_id,"result":{"applied":false,"failureReason":"Read-only Fastra adapter"}}))?,_=>self.send(json!({"id":request_id,"error":{"code":-32601,"message":"Unsupported read-only client request"}}))?,}
             }
         }
     }
@@ -553,6 +615,7 @@ mod tests {
             total: 0,
             messages: 0,
             deadline: Instant::now() + Duration::from_secs(1),
+            project_diagnostics: false,
         };
         (make(client), make(server))
     }

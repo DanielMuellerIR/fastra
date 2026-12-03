@@ -1,6 +1,6 @@
 //! Gemeinsamer Controller für Unixsocket, CLI und gespeicherte Codefragen.
 mod view;
-use super::{code_explanation, git_view as support, Language, Ui};
+use super::{code_explanation, commit_review, git_view as support, Language, Ui};
 use fastra_core::{local_control::*, Cancellation};
 use fastra_io::local_control::{self as io, transport, Adopted, Loaded};
 use gtk::{glib, prelude::*};
@@ -32,6 +32,9 @@ pub(super) struct Session {
     tokens: RefCell<Vec<Cancellation>>,
     events: Rc<RefCell<Vec<Event>>>,
     player: RefCell<Option<Rc<code_explanation::Player>>>,
+    review: RefCell<Option<Rc<commit_review::player::Player>>>,
+    is_review: bool,
+    explanation_origin: RefCell<Option<code_explanation::Origin>>,
     initial_job: RefCell<Option<UUID>>,
 }
 impl Session {
@@ -53,6 +56,16 @@ impl Session {
     }
     fn current(&self, generation: u64) -> bool {
         self.generation.get() == generation && self.window.is_visible()
+    }
+    fn show_failure(&self, error: Option<&Failure>) {
+        if let Some(review) = self.review.borrow().as_ref() {
+            review.fail(error);
+        } else if self.is_review {
+            let lang = Language::from_environment();
+            self.view.borrow().message(commit_review::player::message(error, lang));
+        } else {
+            self.view.borrow().failure(error);
+        }
     }
     fn player_pause(&self) {
         if let Some(player) = self.player.borrow().as_ref() {
@@ -248,9 +261,19 @@ impl Runtime {
             tokens: RefCell::new(Vec::new()),
             events: self.events.clone(),
             player: RefCell::new(None),
+            review: RefCell::new(None),
+            is_review: request.operation == "commitReview",
             initial_job: RefCell::new(None),
+            explanation_origin: RefCell::new(None),
         });
-        view::bind(&session);
+        if session.is_review {
+            let lang = Language::from_environment();
+            let title = lang.text("Commit-Review wird geladen …", "Loading commit review …");
+            window.set_title(Some(title));
+            session.view.borrow().message(title);
+        } else {
+            view::bind(&session);
+        }
         let weak = Rc::downgrade(&session);
         window.connect_close_request(move |_| {
             if let Some(s) = weak.upgrade() {
@@ -428,7 +451,7 @@ impl Runtime {
                     }
                     if let Some(s) = self.sessions.get(&session) {
                         s.generation.set(s.generation.get() + 1);
-                        s.view.borrow().failure(None);
+                        s.show_failure(None);
                         if self.player_jobs.remove(id) {
                             if let Some(p) = s.player.borrow().as_ref() {
                                 p.control_cancelled();
@@ -487,7 +510,7 @@ impl Runtime {
                 s.present(job.id.clone(), r.selection());
                 answer.job = Some(job)
             }
-            "snapshot" | "sourceSnapshot" | "explanation" => {
+            "snapshot" | "sourceSnapshot" | "explanation" | "commitReview" => {
                 let s = self.create(r)?;
                 let job = self.job(r, &s)?;
                 answer.job = Some(job.clone());
@@ -509,6 +532,11 @@ impl Runtime {
                                 &token,
                             )
                             .map(Payload::Explanation)
+                        } else if request.operation == "commitReview" {
+                            support::find_program("git").ok_or_else(|| Failure::new("reviewSource"))
+                                .and_then(|git| commit_review::Package::load(
+                                    Path::new(request.path.as_deref().unwrap()), git, &token))
+                                .map(Payload::Review)
                         } else if request.operation == "sourceSnapshot" {
                             Adopted::adopt(&request, &std::env::temp_dir(), &token)
                                 .map(Payload::Adopted)
@@ -573,6 +601,30 @@ impl Runtime {
                 self.state.jobs.get_mut(&job).unwrap().state = "presenting".into();
                 s.present(job, selection)
             }
+            Ok(Payload::Review(package)) => {
+                let first = &package.manifest.findings[0];
+                let mark = first.selection();
+                let source = package.manifest.files[first.file].source(first.side).unwrap();
+                let job_entry = self.state.jobs.get_mut(&job).unwrap();
+                job_entry.sha256 = Some(source.sha256.clone());
+                job_entry.text_sha256 = package.focused_text(0).map(|text| {
+                    use sha2::{Digest, Sha256};
+                    format!("{:x}", Sha256::digest(text.as_bytes()))
+                });
+                job_entry.state = "presenting".into();
+                let weak = Rc::downgrade(&s);
+                let player = commit_review::player::Player::new(
+                    &s.window, package, Language::from_environment(), move |result| {
+                        if let Some(s) = weak.upgrade().filter(|s| s.current(generation)) {
+                            s.events.borrow_mut().push(Event::Complete(
+                                s.id.clone(), job, generation, result.map(|_| mark),
+                            ));
+                        }
+                    },
+                );
+                *s.review.borrow_mut() = Some(player.clone());
+                player.show_finding(0);
+            }
             Ok(Payload::Explanation(p)) => {
                 let initial_document = s.document_id.borrow().clone();
                 match code_explanation::open_package_in(
@@ -582,6 +634,7 @@ impl Runtime {
                     Some(&s.window),
                     Some(initial_document),
                     false,
+                    s.explanation_origin.borrow_mut().take(),
                 ) {
                     Err(_) => self.fail(&job, Failure::new("sourceUnavailable")),
                     Ok(player) => {
@@ -638,7 +691,7 @@ impl Runtime {
                 t.cancel()
             }
             if let Some(s) = self.sessions.get(&j.session_id) {
-                s.view.borrow().failure(Some(&error));
+                s.show_failure(Some(&error));
                 if j.provenance.is_some() && j.adopted != Some(true) {
                     s.adopted.borrow_mut().take();
                 }
@@ -666,7 +719,7 @@ impl Runtime {
                             t.cancel()
                         }
                         if let Some(s) = self.sessions.get(&id) {
-                            s.view.borrow().failure(None);
+                            s.show_failure(None);
                             if job.provenance.is_some() && job.adopted != Some(true) {
                                 s.adopted.borrow_mut().take();
                             }
@@ -699,7 +752,11 @@ impl Runtime {
                                     j.adopted = Some(true)
                                 }
                                 if let Some(s) = self.sessions.get(&session) {
-                                    s.view.borrow().ready();
+                                    if let Some(player) = s.review.borrow().as_ref() {
+                                        j.review_position = player.first_position();
+                                    } else {
+                                        s.view.borrow().ready();
+                                    }
                                     if self.player_jobs.remove(&id) {
                                         if let Some(p) = s.player.borrow().as_ref() {
                                             p.control_finished(true);
@@ -821,6 +878,7 @@ enum Payload {
     Snapshot(Loaded),
     Adopted(Adopted),
     Explanation(fastra_io::code_explanation::Package),
+    Review(commit_review::Package),
 }
 fn runtime_weak() -> Weak<RefCell<Runtime>> {
     RUNTIME.with(|r| r.borrow().as_ref().map(Rc::downgrade).unwrap_or_default())
@@ -894,20 +952,38 @@ pub(super) fn shutdown() {
     });
 }
 pub(super) fn open_manifest(ui: &Rc<Ui>, path: PathBuf) {
+    open_package(ui, path, false);
+}
+
+pub(super) fn open_review(ui: &Rc<Ui>, path: PathBuf) {
+    open_package(ui, path, true);
+}
+
+fn open_package(ui: &Rc<Ui>, path: PathBuf, review: bool) {
     RUNTIME.with(|r| {
         if let Some(r) = r.borrow().as_ref() {
-            let mut request = Request::new("explanation", io::uuid(), io::now());
+            let operation = if review { "commitReview" } else { "explanation" };
+            let mut request = Request::new(operation, io::uuid(), io::now());
             request.path = Some(path.to_string_lossy().into_owned());
-            let answer = r.borrow_mut().execute(request);
+            let mut runtime = r.borrow_mut();
+            let answer = runtime.execute(request);
+            if !review {
+                if let Some(session) = answer.job.as_ref().and_then(|job| runtime.sessions.get(&job.session_id)) {
+                    *session.explanation_origin.borrow_mut() = code_explanation::Origin::from_project(ui);
+                }
+            }
             if let Some(error) = answer.error {
-                gtk::AlertDialog::builder()
-                    .message(ui.lang.text(
-                        "Codefrage konnte nicht geöffnet werden",
-                        "Could not open code question",
-                    ))
-                    .detail(view::failure_text(Some(&error), ui.lang))
-                    .build()
-                    .show(Some(&ui.window));
+                let title = if review {
+                    ui.lang.text("Commit-Review konnte nicht geöffnet werden", "Could not open commit review")
+                } else {
+                    ui.lang.text("Codefrage konnte nicht geöffnet werden", "Could not open code question")
+                };
+                let detail = if review {
+                    commit_review::player::message(Some(&error), ui.lang)
+                } else {
+                    view::failure_text(Some(&error), ui.lang)
+                };
+                gtk::AlertDialog::builder().message(title).detail(detail).build().show(Some(&ui.window));
             }
         }
     });

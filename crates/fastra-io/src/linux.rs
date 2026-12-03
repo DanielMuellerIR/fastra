@@ -20,6 +20,7 @@ use std::{
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const MAX_MANIFEST: usize = 16 * 1024 * 1024;
 const MAX_FILES: usize = 10_000;
+pub const MAX_READ_BASIS_FILES: usize = 20_000;
 const MAX_TRANSACTION_BYTES: usize = 256 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -108,6 +109,25 @@ struct Directory {
     path: PathBuf,
     identity: [u64; 2],
 }
+
+#[derive(Debug, Clone)]
+struct DirectoryBinding {
+    path: PathBuf,
+    identity: [u64; 2],
+}
+
+impl DirectoryBinding {
+    // Vorschau und Journal können viele Pfade prüfen, ohne je Eingabe ein
+    // Verzeichnis offen zu halten. Operationen verwenden den geprüften Deskriptor.
+    fn open(&self) -> Result<Directory> {
+        let directory = Directory::open(&self.path)?;
+        if directory.identity != self.identity {
+            return Err(Error::Stale);
+        }
+        Ok(directory)
+    }
+}
+
 impl Directory {
     fn open(path: &Path) -> Result<Self> {
         Self::open_with_flags(path, libc::O_RDONLY, None)
@@ -160,6 +180,12 @@ impl Directory {
             return Err(Error::Stale);
         }
         Ok(())
+    }
+    fn binding(&self) -> DirectoryBinding {
+        DirectoryBinding {
+            path: self.path.clone(),
+            identity: self.identity,
+        }
     }
     fn regular(&self, value: &OsStr) -> Result<File> {
         crate::check_runtime_path(&self.path.join(value))?;
@@ -358,10 +384,49 @@ fn fingerprint(dir: &Directory, value: &OsStr, cancel: &Cancellation) -> Result<
 
 #[derive(Debug, Clone)]
 pub struct Snapshot {
-    parent: Arc<Directory>,
+    parent: DirectoryBinding,
     name: OsString,
     bytes: Arc<Vec<u8>>,
     fingerprint: Fingerprint,
+}
+
+#[derive(Debug)]
+pub struct FileBasis {
+    parent: DirectoryBinding,
+    name: OsString,
+    fingerprint: Fingerprint,
+}
+
+impl FileBasis {
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.parent.path.as_os_str().len()
+            + self.name.len()
+            + retained_xattr_bytes(&self.fingerprint)
+    }
+
+    fn verify(&self, cancel: &Cancellation) -> Result<()> {
+        cancel.check()?;
+        verify_fingerprint(&self.parent.open()?, &self.name, &self.fingerprint, cancel)
+    }
+}
+
+fn retained_xattr_bytes(fingerprint: &Fingerprint) -> usize {
+    fingerprint.xattrs.iter().map(|(name, value)| {
+        std::mem::size_of::<(Vec<u8>, Vec<u8>)>() + name.len() + value.len()
+    }).sum()
+}
+
+fn verify_fingerprint(
+    parent: &Directory,
+    value: &OsStr,
+    expected: &Fingerprint,
+    cancel: &Cancellation,
+) -> Result<()> {
+    if &fingerprint(parent, value, cancel)? != expected {
+        return Err(Error::Stale);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -379,11 +444,11 @@ impl Snapshot {
         if max_bytes > MAX_BYTES {
             return Err(Error::Limit);
         }
-        let parent = Arc::new(Directory::open(path.parent().ok_or(Error::InvalidPath)?)?);
+        let parent = Directory::open(path.parent().ok_or(Error::InvalidPath)?)?;
         let name = path.file_name().ok_or(Error::InvalidPath)?.to_owned();
         let (bytes, fingerprint) = read_file(parent.regular(&name)?, cancel, max_bytes)?;
         Ok(Self {
-            parent,
+            parent: parent.binding(),
             name,
             bytes: Arc::new(bytes),
             fingerprint,
@@ -393,10 +458,18 @@ impl Snapshot {
         &self.bytes
     }
     pub fn retained_bytes(&self) -> usize {
-        self.bytes.len()
-            + self.fingerprint.xattrs.iter()
-                .map(|(key, value)| key.len() + value.len())
-                .sum::<usize>()
+        std::mem::size_of::<Self>()
+            + self.parent.path.as_os_str().len()
+            + self.name.len()
+            + retained_xattr_bytes(&self.fingerprint)
+            + self.bytes.len()
+    }
+    pub fn into_file_basis(self) -> FileBasis {
+        FileBasis {
+            parent: self.parent,
+            name: self.name,
+            fingerprint: self.fingerprint,
+        }
     }
     pub fn path(&self) -> PathBuf {
         self.parent.path.join(&self.name)
@@ -422,11 +495,13 @@ impl Snapshot {
         Ok(digest.finalize().into())
     }
     fn verify(&self, cancel: &Cancellation) -> Result<()> {
-        self.parent.bound()?;
-        if fingerprint(&self.parent, &self.name, cancel)? != self.fingerprint {
-            return Err(Error::Stale);
-        }
-        Ok(())
+        cancel.check()?;
+        let parent = self.parent.open()?;
+        self.verify_in(&parent, cancel)
+    }
+
+    fn verify_in(&self, parent: &Directory, cancel: &Cancellation) -> Result<()> {
+        verify_fingerprint(parent, &self.name, &self.fingerprint, cancel)
     }
 }
 
@@ -541,7 +616,7 @@ impl RecoveryPreview {
 #[derive(Debug)]
 pub struct Transaction {
     parent: Arc<Directory>,
-    parents: Vec<Arc<Directory>>,
+    parents: Vec<DirectoryBinding>,
     journal: Directory,
     manifest: Manifest,
     keep: bool,
@@ -740,7 +815,7 @@ impl Transaction {
     /// Prüfgrundlagen schützen Apply, gehören aber nicht zum späteren Undo.
     pub fn apply_with_read_basis(
         changes: Vec<Change>,
-        read_basis: &[Snapshot],
+        read_basis: &[FileBasis],
         cancel: &Cancellation,
     ) -> Result<Option<Self>> {
         Self::apply_inner(changes, read_basis, Purpose::Replace, cancel, &mut |_, _, _| {})
@@ -850,7 +925,7 @@ impl Transaction {
             .and_then(|_| fingerprint(&parent, &target_name, &Cancellation::default()));
         match postflight {
             Ok(actual) if actual == expected => Ok(Snapshot {
-                parent,
+                parent: parent.binding(),
                 name: target_name,
                 bytes: Arc::new(edited_bytes.to_owned()),
                 fingerprint: actual,
@@ -871,13 +946,15 @@ impl Transaction {
 
     fn apply_inner(
         changes: Vec<Change>,
-        read_basis: &[Snapshot],
+        read_basis: &[FileBasis],
         purpose: Purpose,
         cancel: &Cancellation,
         observe: &mut impl FnMut(&str, usize, &Self),
     ) -> Result<Option<Self>> {
         cancel.check()?;
-        if changes.len().saturating_add(read_basis.len()) > MAX_FILES {
+        if changes.len() > MAX_FILES
+            || changes.len().saturating_add(read_basis.len()) > MAX_READ_BASIS_FILES
+        {
             return Err(Error::Limit);
         }
         let mut total_bytes = 0usize;
@@ -891,10 +968,11 @@ impl Transaction {
         if changes.is_empty() {
             return Ok(None);
         }
-        let parent = changes[0].snapshot.parent.clone();
+        let parent = Arc::new(changes[0].snapshot.parent.open()?);
         parent.supported()?;
         let mut names = HashSet::new();
         for change in &changes {
+            cancel.check()?;
             total_bytes = total_bytes
                 .checked_add(change.snapshot.bytes.len())
                 .and_then(|n| n.checked_add(change.replacement.len()))
@@ -902,7 +980,6 @@ impl Transaction {
             if total_bytes > MAX_TRANSACTION_BYTES {
                 return Err(Error::Limit);
             }
-            change.snapshot.parent.supported()?;
             if change.snapshot.parent.identity[0] != parent.identity[0]
                 || change.snapshot.fingerprint.device != parent.identity[0]
             {
@@ -914,7 +991,9 @@ impl Transaction {
             )) {
                 return Err(Error::InvalidPath);
             }
-            change.snapshot.verify(cancel)?;
+            let directory = change.snapshot.parent.open()?;
+            directory.supported()?;
+            change.snapshot.verify_in(&directory, cancel)?;
         }
         if changes
             .iter()
@@ -1003,13 +1082,13 @@ impl Transaction {
 
     fn exchange(&self, index: usize) -> Result<()> {
         self.parent.bound()?;
-        self.parents[index].bound()?;
+        let parent = self.parents[index].open()?;
         self.journal.bound()?;
         let target = name(OsStr::from_bytes(&self.manifest.entries[index].name))?;
         let prepared = name(&stage_name(index))?;
         syscall(unsafe {
             libc::renameat2(
-                self.parents[index].file.as_raw_fd(),
+                parent.file.as_raw_fd(),
                 target.as_ptr(),
                 self.journal.file.as_raw_fd(),
                 prepared.as_ptr(),
@@ -1017,12 +1096,13 @@ impl Transaction {
             )
         })?;
         self.journal.sync()?;
-        self.parents[index].sync()
+        parent.sync()
     }
 
     fn state(&self, index: usize, cancel: &Cancellation) -> Result<FileState> {
         let entry = &self.manifest.entries[index];
-        let target = fingerprint(&self.parents[index], OsStr::from_bytes(&entry.name), cancel)?;
+        let parent = self.parents[index].open()?;
+        let target = fingerprint(&parent, OsStr::from_bytes(&entry.name), cancel)?;
         let Some(replacement) = &entry.replacement else {
             return Ok(if target == entry.original {
                 FileState::Original
@@ -1048,11 +1128,11 @@ impl Transaction {
     pub fn inspect(&self, cancel: &Cancellation) -> Result<Vec<FileState>> {
         self.parent.bound()?;
         self.journal.bound()?;
-        for parent in &self.parents {
-            parent.bound()?;
-        }
         (0..self.manifest.entries.len())
-            .map(|i| self.state(i, cancel))
+            .map(|i| {
+                cancel.check()?;
+                self.state(i, cancel)
+            })
             .collect()
     }
 
@@ -1158,7 +1238,6 @@ impl Transaction {
             }
         }
         let mut names = HashSet::new();
-        let mut directories = BTreeMap::new();
         let mut parents = Vec::new();
         for entry in &manifest.entries {
             name(OsStr::from_bytes(&entry.name)).map_err(|_| Error::InvalidJournal)?;
@@ -1167,23 +1246,20 @@ impl Transaction {
             {
                 return Err(Error::InvalidJournal);
             }
-            let path = PathBuf::from(OsString::from_vec(entry.parent_path.clone()));
-            let directory = if let Some(directory) = directories.get(&path) {
-                Arc::clone(directory)
-            } else {
-                let directory =
-                    Arc::new(Directory::open(&path).map_err(|_| Error::InvalidJournal)?);
-                directory.supported()?;
-                directories.insert(path, directory.clone());
-                directory
+            let binding = DirectoryBinding {
+                path: PathBuf::from(OsString::from_vec(entry.parent_path.clone())),
+                identity: entry.parent_identity,
             };
-            if directory.identity != entry.parent_identity
-                || directory.identity[0] != parent.identity[0]
+            if binding.identity[0] != parent.identity[0]
                 || entry.original.device != parent.identity[0]
             {
                 return Err(Error::InvalidJournal);
             }
-            parents.push(directory);
+            binding
+                .open()
+                .map_err(|_| Error::InvalidJournal)?
+                .supported()?;
+            parents.push(binding);
         }
         Ok(Self {
             parent,
@@ -1214,13 +1290,12 @@ impl Transaction {
         let mut bytes = 0usize;
         for (index, entry) in self.manifest.entries.iter().enumerate() {
             cancel.check()?;
-            self.parents[index].bound()?;
             let state = self.state(index, cancel)?;
             if state == FileState::Conflict {
                 return Err(Error::RecoveryRequired(self.path().to_owned()));
             }
             let (data, target) = read_file(
-                self.parents[index].regular(OsStr::from_bytes(&entry.name))?,
+                self.parents[index].open()?.regular(OsStr::from_bytes(&entry.name))?,
                 cancel,
                 MAX_BYTES,
             )?;
@@ -1298,8 +1373,8 @@ impl Transaction {
             .zip(&preview.targets)
         {
             cancel.check()?;
-            parent.bound()?;
-            if &fingerprint(parent, OsStr::from_bytes(&entry.name), cancel)? != expected {
+            let parent = parent.open()?;
+            if &fingerprint(&parent, OsStr::from_bytes(&entry.name), cancel)? != expected {
                 return Err(Error::Stale);
             }
         }
@@ -1345,8 +1420,9 @@ impl Transaction {
     fn verified_snapshots(&self, restored: bool, cancel: &Cancellation) -> Result<Vec<Snapshot>> {
         let mut snapshots = Vec::new();
         for (index, entry) in self.manifest.entries.iter().enumerate() {
-            let parent = &self.parents[index];
-            parent.bound()?;
+            cancel.check()?;
+            let binding = &self.parents[index];
+            let parent = binding.open()?;
             let name = OsStr::from_bytes(&entry.name);
             let (bytes, actual) = read_file(parent.regular(name)?, cancel, MAX_BYTES)?;
             let expected = if restored {
@@ -1358,7 +1434,7 @@ impl Transaction {
                 return Err(Error::RecoveryRequired(self.path().to_owned()));
             }
             snapshots.push(Snapshot {
-                parent: parent.clone(),
+                parent: binding.clone(),
                 name: name.to_owned(),
                 bytes: Arc::new(bytes),
                 fingerprint: actual,
@@ -1375,10 +1451,10 @@ impl Transaction {
         {
             return Err(Error::InvalidJournal);
         }
-        self.parents[0].bound()?;
+        let parent = self.parents[0].open()?;
         let entry = &self.manifest.entries[0];
         let name = OsStr::from_bytes(&entry.name);
-        let (bytes, actual) = read_file(self.parents[0].regular(name)?, cancel, MAX_BYTES)?;
+        let (bytes, actual) = read_file(parent.regular(name)?, cancel, MAX_BYTES)?;
         if Some(&actual) != entry.replacement.as_ref() {
             return Err(Error::RecoveryRequired(self.path().to_owned()));
         }

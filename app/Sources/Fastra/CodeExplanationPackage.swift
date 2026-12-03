@@ -103,7 +103,7 @@ struct CodeExplanationPackage {
         return Self(manifest: manifest, loadedSources: sources)
     }
 
-    private static func openFile(_ relative: String, root: Int32) throws -> Int32 {
+    static func openFile(_ relative: String, root: Int32) throws -> Int32 {
         let components = relative.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard !relative.hasPrefix("/"), !relative.contains("\0"),
               !components.isEmpty, components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {

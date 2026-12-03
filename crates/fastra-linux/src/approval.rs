@@ -7,6 +7,21 @@ pub struct Item {
     pub label: String,
     pub preview: Arc<Preview>,
 }
+
+pub(super) fn output_limit_text(lang: Language, path: &str, maximum_bytes: usize) -> String {
+    let limit = if maximum_bytes % (1024 * 1024) == 0 {
+        format!("{} MiB", maximum_bytes / (1024 * 1024))
+    } else {
+        format!("{} {}", maximum_bytes, lang.text("Byte", "bytes"))
+    };
+    let reason = lang
+        .text(
+            "Der vorgeschlagene Text überschreitet {limit}. Wähle weniger Treffer oder einen kürzeren Ersatz. Es wurden keine Änderungen angewendet.",
+            "The proposed text exceeds {limit}. Approve fewer matches or use a shorter replacement. No changes were applied.",
+        )
+        .replace("{limit}", &limit);
+    format!("{path}\n{reason}")
+}
 pub(crate) type InlineSource = Rc<dyn Fn() -> Option<Arc<Preview>>>;
 pub(crate) type NavigationHandler = Rc<dyn Fn(search::Navigation)>;
 pub(crate) type ReplacementHandler = Rc<dyn Fn(search::Replacement)>;
@@ -40,6 +55,7 @@ pub struct ApprovalPane {
     diff_cancel: RefCell<fastra_diff::Cancellation>,
     render_ready: Cell<bool>,
     render_error: Cell<bool>,
+    apply_problem: RefCell<Option<String>>,
     labels_ready: Cell<bool>,
     clearing_checks: Cell<bool>,
     changed: RefCell<Option<ChangeHandler>>,
@@ -155,6 +171,7 @@ impl ApprovalPane {
             diff_cancel: RefCell::new(fastra_diff::Cancellation::default()),
             render_ready: Cell::new(false),
             render_error: Cell::new(false),
+            apply_problem: RefCell::new(None),
             labels_ready: Cell::new(false),
             clearing_checks: Cell::new(false),
             changed: RefCell::new(None),
@@ -254,6 +271,11 @@ impl ApprovalPane {
     }
     pub fn on_changed(&self, changed: Rc<dyn Fn(bool)>) {
         *self.changed.borrow_mut() = Some(changed);
+    }
+    pub(super) fn report_apply_problem(&self, message: &str) {
+        *self.apply_problem.borrow_mut() = Some(message.into());
+        self.render_status.set_text(message);
+        self.notify(false);
     }
     fn notify(&self, valid: bool) {
         self.update_summary();
@@ -498,6 +520,7 @@ impl ApprovalPane {
         self.update_after();
     }
     fn update_after(self: &Rc<Self>) {
+        self.apply_problem.borrow_mut().take();
         self.render_error.set(false);
         self.render_cancel.borrow().cancel();
         self.diff_cancel.borrow().cancel();
@@ -508,7 +531,10 @@ impl ApprovalPane {
         let Some(&i) = self.visible.borrow().get(self.files.selected() as usize) else {
             return;
         };
-        let preview = self.items.borrow()[i].preview.clone();
+        let (preview, label) = {
+            let items = self.items.borrow();
+            (items[i].preview.clone(), items[i].label.clone())
+        };
         let rebuild_labels = !self.labels_ready.get();
         let selected: Vec<_> = self.approved.borrow()[i]
             .iter()
@@ -529,9 +555,11 @@ impl ApprovalPane {
         let diff_cancel = fastra_diff::Cancellation::default();
         *self.diff_cancel.borrow_mut() = diff_cancel.clone();
         let search_layout = self.search.borrow().is_some();
-        if let Some(surface) = self.search.borrow().as_ref() {
-            surface.diff.clear();
-        }
+        let previous_display = self
+            .search
+            .borrow()
+            .as_ref()
+            .and_then(|surface| surface.diff.begin());
         let weak = Rc::downgrade(self);
         git_view::background(
             move || {
@@ -552,7 +580,12 @@ impl ApprovalPane {
                         &selected,
                         &cancel,
                     )
-                    .map_err(|e| error_text(lang, &e))?;
+                    .map_err(|error| match error {
+                        fastra_core::Error::Limit => {
+                            output_limit_text(lang, &label, preview.maximum_output_bytes())
+                        }
+                        error => error_text(lang, &error),
+                    })?;
                 if text.contains('\0') {
                     return Err(lang.text("U+0000 kann nicht verlustfrei in den Texteditor übernommen werden. Keine Freigabe möglich.", "U+0000 cannot be adopted losslessly into the text editor. Approval is unavailable.").into());
                 }
@@ -575,7 +608,7 @@ impl ApprovalPane {
                 };
                 let diff = if search_layout {
                     Some(
-                        review_diff::prepare(&before, &after, &diff_cancel).map_err(|error| {
+                        review_diff::prepare(&before, &after, &diff_cancel, previous_display).map_err(|error| {
                             format!(
                                 "{}: {error}",
                                 lang.text(
@@ -604,6 +637,9 @@ impl ApprovalPane {
                         pane.install_display(i, generation, exact, labels, (before, after), diff);
                     }
                     Err(error) => {
+                        if let Some(surface) = pane.search.borrow().as_ref() {
+                            surface.diff.clear();
+                        }
                         pane.render_error.set(true);
                         pane.render_status.set_text(&error);
                         pane.notify(false);
@@ -650,6 +686,7 @@ impl ApprovalPane {
                 return glib::ControlFlow::Break;
             }
             let start = std::time::Instant::now();
+            let mut diff_steps = 0;
             for _ in 0..48 {
                 if !cleared {
                     if let Some(child) = pane.checks.first_child() {
@@ -685,16 +722,30 @@ impl ApprovalPane {
                         if let Some(prepared) = diff.as_mut() {
                             if let Some(surface) = pane.search.borrow().as_ref() {
                                 if !prepared.step(&surface.diff, pane.lang) {
-                                    return glib::ControlFlow::Continue;
+                                    // Mehrere kleine Einfügungen teilen sich das vorhandene Zeitbudget.
+                                    // Die Anzahl begrenzt zusätzlich die spätere GTK-Layoutarbeit.
+                                    diff_steps += 1;
+                                    if diff_steps >= 4 || start.elapsed() >= Duration::from_millis(3) {
+                                        break;
+                                    }
+                                    continue;
                                 }
                             }
                             diff = None;
                         }
-                        pane.render_status.set_text(if exact { pane.lang.text("Vollständige Escape-Ansicht · Originaltexte werden angewendet.", "Complete escaped display · original text will be applied.") } else { pane.lang.text("Vollständige Textansicht · Escapes zeigen Unicode und Zeilenenden exakt.", "Complete text display · escapes reveal exact Unicode and line endings.") });
+                        let problem = pane.apply_problem.borrow();
+                        let complete = if exact {
+                            pane.lang.text("Vollständige Escape-Ansicht · Originaltexte werden angewendet.", "Complete escaped display · original text will be applied.")
+                        } else {
+                            pane.lang.text("Vollständige Textansicht · Escapes zeigen Unicode und Zeilenenden exakt.", "Complete text display · escapes reveal exact Unicode and line endings.")
+                        };
+                        pane.render_status.set_text(problem.as_deref().unwrap_or(complete));
+                        let valid = problem.is_none();
+                        drop(problem);
                         pane.render_ready.set(true);
                         pane.checks.set_sensitive(pane.allow_approval.get());
                         pane.checks.set_visible(true);
-                        pane.notify(true);
+                        pane.notify(valid);
                         return glib::ControlFlow::Break;
                     }
                     return glib::ControlFlow::Continue;

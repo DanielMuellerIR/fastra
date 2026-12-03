@@ -1,12 +1,20 @@
 //! Suchquellen verwenden echte Pfade und eine frisch zusammengeführte private Ablage.
 use super::*;
-use fastra_workflow::search_locations::{Change, FileSet, ProjectChange, Settings, Store};
+use fastra_workflow::search_locations::{Change, FileSet, FolderStatus, ProjectChange, SavedFolder, SavedFolderSet, Settings, Store};
 use std::{collections::VecDeque, path::PathBuf, rc::Weak};
 pub(super) struct Request {
     pub roots: Vec<PathBuf>,
     pub paths: Option<Vec<PathBuf>>,
+    pub saved_folders: Vec<SavedFolder>,
+    pub saved_files: Vec<PathBuf>,
     pub exclusions: Vec<String>,
 }
+pub(super) struct MatchScopeDraft {
+    pub query: String,
+    pub paths: Vec<PathBuf>,
+    pub is_current: Rc<dyn Fn() -> bool>,
+}
+
 pub(super) struct Controls {
     pub root: gtk::Box,
     header: RefCell<Option<gtk::Widget>>,
@@ -25,6 +33,11 @@ pub(super) struct Controls {
     sets: gtk::DropDown,
     filter: gtk::DropDown,
     remove_set: gtk::Button,
+    folder_save: gtk::Button,
+    folder_add: gtk::Button,
+    folder_origin: gtk::Label,
+    folder_statuses: RefCell<Vec<FolderStatus>>,
+    pub(super) save_matches: gtk::Button,
     excludes: gtk::Entry,
     known: gtk::CheckButton,
     feedback: gtk::Label,
@@ -129,6 +142,19 @@ impl Controls {
             ui.lang
                 .text("Aktives Datei-Set löschen", "Delete active file set"),
         );
+        let folder_save = gtk::Button::with_label(ui.lang.text("Ordnerauswahl speichern…", "Save Folder Selection…"));
+        let folder_add = gtk::Button::with_label(ui.lang.text("Ordner hinzufügen…", "Add folders…"));
+        let folder_origin = git_view::label("");
+        folder_origin.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        folder_origin.set_visible(false);
+        let save_matches = chrome::icon(
+            "view-list-symbolic",
+            ui.lang.text(
+                "Trefferdateien als Datei-Set speichern",
+                "Save matching files as a file set",
+            ),
+        );
+        save_matches.set_sensitive(false);
         let s = Rc::new(Self {
             root,
             header: RefCell::new(None),
@@ -147,6 +173,11 @@ impl Controls {
             sets,
             filter,
             remove_set,
+            folder_save,
+            folder_add,
+            folder_origin,
+            folder_statuses: RefCell::new(Vec::new()),
+            save_matches,
             excludes: excludes.clone(),
             known: known.clone(),
             feedback,
@@ -254,27 +285,27 @@ impl Controls {
                 .into());
         }
         let settings = self.settings.borrow();
+        let selected = settings.selected_folders().filter(|_| self.project.is_none());
+        let saved_folders = selected.map(|set| set.folders.clone()).unwrap_or_default();
+        let saved_files = selected.and_then(|set| set.matches.as_ref())
+            .map(|matches| matches.paths().collect::<Vec<_>>()).unwrap_or_default();
         let (roots, paths) = if let Some(root) = self.project.as_ref() {
             let p = settings.project(root);
             (
                 vec![root.clone()],
                 Some(p.selected().paths.iter().map(PathBuf::from).collect()),
             )
+        } else if !saved_files.is_empty() {
+            (Vec::new(), None)
+        } else if saved_folders.is_empty() {
+            (Self::checked_folders(&settings), None)
         } else {
-            (
-                settings
-                    .folders
-                    .iter()
-                    .filter(|f| f.enabled)
-                    .map(|f| f.path())
-                    .collect::<Vec<_>>(),
-                None,
-            )
+            (saved_folders.iter().map(SavedFolder::path).collect(), None)
         };
         if roots.len() > 64 {
             return Err(self.lang().text("Höchstens 64 Ordner gleichzeitig auswählen. Auswahl verkleinern; keine Teilsuche ausgeführt.", "Select at most 64 folders at once. Reduce the selection; no partial search was performed.").into());
         }
-        if roots.is_empty() {
+        if roots.is_empty() && saved_files.is_empty() {
             return Err(self
                 .lang()
                 .text(
@@ -297,8 +328,13 @@ impl Controls {
         Ok(Request {
             roots,
             paths,
+            saved_folders,
+            saved_files,
             exclusions,
         })
+    }
+    fn checked_folders(settings: &Settings) -> Vec<PathBuf> {
+        settings.folders.iter().filter(|folder| folder.enabled).map(|folder| folder.path()).collect()
     }
     #[cfg(debug_assertions)]
     pub fn test_root(self: &Rc<Self>, path: PathBuf) {
@@ -351,5 +387,6 @@ pub(super) mod selftest;
 
 mod editor;
 mod folder_list;
+mod folder_set_editor;
 mod persistence;
 mod project;

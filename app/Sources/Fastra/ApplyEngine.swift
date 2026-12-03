@@ -1486,9 +1486,13 @@ extension ApplyEngine {
             }
 
             for (index, item) in staged.enumerated() {
-                switch applyStagedFile(item, after: session, persist: persist, barriers: barriers,
-                                      beforeAtomicReplace: beforeAtomicReplace,
-                                      atomicReplace: atomicReplace) {
+                // Foundation erzeugt beim Koordinieren und Journalschreiben
+                // temporäre Objekte, die auf dem Worker sonst bis zum Auftragsende bleiben.
+                let outcome = autoreleasepool {
+                    applyStagedFile(item, after: session, persist: persist, barriers: barriers,
+                                    beforeAtomicReplace: beforeAtomicReplace, atomicReplace: atomicReplace)
+                }
+                switch outcome {
                 case .applied(let appliedSession):
                     session = appliedSession
                     lastSession = session
@@ -1887,7 +1891,24 @@ extension ApplyEngine {
             throw ApplyError.undoFailed(partial: working, message: error.localizedDescription)
         }
 
-        for index in prepared {
+        // Bis zur nächsten Journalveröffentlichung bleiben die Anker erhalten.
+        // Nach einem Prozessabbruch erkennt die Vorprüfung bereits restaurierte
+        // Ziele am vollständigen Vergleich mit der gebundenen Originalsicherung.
+        let journalBatchSize = 64
+        var restoredInBatch: [Int] = []
+        func persistRestoredBatch() throws {
+            guard !restoredInBatch.isEmpty else { return }
+            do {
+                try persist(working)
+                persisted = working
+                for index in restoredInBatch { try remove(working.entries[index].pendingFile) }
+            } catch {
+                throw ApplyError.undoFailed(partial: persisted, message: error.localizedDescription)
+            }
+            restoredInBatch.removeAll(keepingCapacity: true)
+        }
+
+        func restore(_ index: Int) throws {
             let entry = working.entries[index]
             guard let appliedSnapshot = entry.appliedSnapshot else {
                 throw ApplyError.legacySession(L10n.string(
@@ -1977,14 +1998,8 @@ extension ApplyEngine {
                                          bom: entry.bom,
                                          appliedSnapshot: entry.appliedSnapshot,
                                          state: .restored, pendingFile: entry.pendingFile)
-                let restoredSession = replacing(working, index: index, with: restored)
-                // Bei Manifestfehler bleibt der persistierte Applied-Zustand;
-                // der nächste Lauf erkennt die bereits originalen Bytes und
-                // setzt den Eintrag ohne erneuten Write auf restored.
-                try persist(restoredSession)
-                working = restoredSession
-                persisted = restoredSession
-                try remove(entry.pendingFile)
+                working = replacing(working, index: index, with: restored)
+                restoredInBatch.append(index)
             } catch let error as ApplyError {
                 if case .undoConflict(let message) = error {
                     throw conflictError(message)
@@ -2004,6 +2019,26 @@ extension ApplyEngine {
                                                                  error.localizedDescription))
             }
         }
+        for index in prepared {
+            do { try autoreleasepool { try restore(index) } }
+            catch {
+                guard !restoredInBatch.isEmpty else { throw error }
+                let restoreMessage: String
+                if case ApplyError.undoFailed(_, let detail) = error {
+                    restoreMessage = detail
+                } else {
+                    restoreMessage = error.localizedDescription
+                }
+                do { try persistRestoredBatch() }
+                catch ApplyError.undoFailed(let partial, let persistenceMessage) {
+                    throw ApplyError.undoFailed(partial: partial,
+                        message: restoreMessage + "\n" + persistenceMessage)
+                }
+                throw ApplyError.undoFailed(partial: persisted, message: restoreMessage)
+            }
+            if restoredInBatch.count == journalBatchSize { try persistRestoredBatch() }
+        }
+        try persistRestoredBatch()
         try recovery?.validate()
         return working
     }
@@ -2058,7 +2093,7 @@ extension ApplyEngine {
 
     private static func manifestData(_ session: ApplySession) throws -> Data {
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(session)
     }
 

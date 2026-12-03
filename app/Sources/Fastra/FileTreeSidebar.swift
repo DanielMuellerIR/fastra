@@ -21,11 +21,12 @@ struct FileTreeSidebar: View {
     /// Verzeichnis-Listings pro Ordner im Speicher. Der View-Body liest nur
     /// den Cache; FSEvents (`watcher.generation`) invalidieren ihn. Frische
     /// Listings kommen aus dem Hintergrund.
-    @StateObject private var childrenCache = FileTreeChildrenCache()
+    @State private var childrenCache = FileTreeChildrenCache()
 
     /// Asynchron festgestellte leere Ordner → deren Zeilen verlieren das
     /// Aufklapp-Chevron.
-    @StateObject private var emptiness = FolderEmptinessCache()
+    @State private var emptiness = FolderEmptinessCache()
+    @State private var listingIncludesHidden = false
 
     // Das Ergebnis des Dateinamens-Filters liegt in
     // `workspace.fileTreeFilterResult`, nicht als `@State` hier: Ein Wechsel
@@ -47,7 +48,13 @@ struct FileTreeSidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            filterFieldCompact
+            VStack(alignment: .leading, spacing: 5) {
+                filterFieldCompact
+                Toggle("Unsichtbare anzeigen", isOn: $workspace.showsHiddenProjectFiles)
+                    .toggleStyle(.checkbox)
+                    .fastraFont(.small)
+                    .help("Zeigt versteckte Dateien und Ordner im Dateibaum. (⇧⌘.)")
+            }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
 
@@ -274,7 +281,7 @@ struct FileTreeSidebar: View {
             // (`filterFieldCompact`). Hier erscheint nur der Zähler bei aktiver Filterung.
             filterStatusLine
 
-            if let result = workspace.fileTreeFilterResult, result.matchCount == 0,
+            if let result = activeFilterResult, result.matchCount == 0,
                !workspace.fileTreeFilterQuery.isEmpty {
                 // Leerer Treffer → verständlicher Leerzustand statt leerem
                 // Baum, mit Brücke zur Volltextsuche (Ordner-Scope).
@@ -287,6 +294,7 @@ struct FileTreeSidebar: View {
                                       childrenCache: childrenCache,
                                       emptiness: emptiness,
                                       onMutation: handleTreeMutation)
+                            .id(listingIncludesHidden)
                     }
                     .padding(.bottom, 6)
                     // Stelle im Baum über einen Wechsel des Seitenleisten-Tabs
@@ -307,6 +315,10 @@ struct FileTreeSidebar: View {
         .onChange(of: workspace.fileTreeFilterQuery) { _, newValue in
             scheduleFilterScan(query: newValue, debounced: true)
         }
+        .onChange(of: workspace.showsHiddenProjectFiles) { _, value in
+            updateListing(includesHidden: value)
+            scheduleFilterScan(query: workspace.fileTreeFilterQuery, debounced: false)
+        }
         .onChange(of: watcher.generation) {
             // Dateiänderung (extern via FSEvents oder eigene Aktion): die
             // gecachten Listings im Hintergrund neu einlesen. Der alte Stand
@@ -324,12 +336,13 @@ struct FileTreeSidebar: View {
             watcher.refresh()
         }
         .onAppear {
+            updateListing(includesHidden: workspace.showsHiddenProjectFiles)
             // Rückkehr aus einem anderen Seitenleisten-Tab: Der Suchtext steht
             // noch, ein passendes Ergebnis fehlt aber, wenn der Scan beim
             // Verlassen noch lief oder das Projekt sich geändert hat. Dann
             // hier erneut anstoßen — ohne Debounce, es tippt gerade niemand.
             if !workspace.fileTreeFilterQuery.isEmpty,
-               workspace.fileTreeFilterResult?.query != workspace.fileTreeFilterQuery {
+               activeFilterResult == nil {
                 scheduleFilterScan(query: workspace.fileTreeFilterQuery,
                                    debounced: false)
             }
@@ -364,8 +377,19 @@ struct FileTreeSidebar: View {
     private var activeFilterResult: FileTreeFilterResult? {
         guard !workspace.fileTreeFilterQuery.isEmpty,
               let result = workspace.fileTreeFilterResult,
-              result.query == workspace.fileTreeFilterQuery else { return nil }
+              result.query == workspace.fileTreeFilterQuery,
+              result.includesHidden == workspace.showsHiddenProjectFiles else { return nil }
         return result
+    }
+
+    private func updateListing(includesHidden: Bool) {
+        guard listingIncludesHidden != includesHidden else { return }
+        let listing: @Sendable (URL) -> [FileTreeNode] = {
+            FileTree.children(of: $0, includesHidden: includesHidden)
+        }
+        childrenCache = FileTreeChildrenCache(listChildren: listing)
+        emptiness = FolderEmptinessCache(listChildren: listing)
+        listingIncludesHidden = includesHidden
     }
 
     /// Der Dateifilter nutzt seine eigene Zeile unter der Tabwahl.
@@ -470,6 +494,7 @@ struct FileTreeSidebar: View {
             return
         }
         let root = rootURL
+        let includesHidden = workspace.showsHiddenProjectFiles
         let revision = workspace.fileMutationRevision
         let generation = workspace.projectGeneration
         filterScanTask = Task {
@@ -478,7 +503,7 @@ struct FileTreeSidebar: View {
             }
             guard !Task.isCancelled else { return }
             let result = await FileTreeFilter.runCancellableScan {
-                FileTreeFilter.scan(rootURL: root, query: query)
+                FileTreeFilter.scan(rootURL: root, query: query, includesHidden: includesHidden)
             }
             guard let result, !Task.isCancelled else { return }
             await MainActor.run {

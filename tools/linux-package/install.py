@@ -231,12 +231,16 @@ def install_locked(archive, prefix, root, expected_current=None, expected_versio
                         created_links.append(file)
                     finally:
                         signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
-            text = desktop_marker + "[Desktop Entry]\nType=Application\nName=Fastra\nComment=Search and replace with previews\n"
+            text = desktop_marker + (
+                "[Desktop Entry]\nType=Application\nName=Fastra\n"
+                "Comment=Text editor for Markdown, source code, and Git projects\n"
+                "Comment[de]=Texteditor für Markdown, Quellcode und Git-Projekte\n"
+            )
             # GIO prüft das erste Programm vor der %-Expansion; env hält diesen Pfad konstant.
             text += "Exec=/usr/bin/env -- " + desktop_quote(str(prefix / "bin/fastra")) + " %F\n"
             text += "Icon=" + str(current / "share/icons/hicolor/256x256/apps/fastra.png").replace("\\", "\\\\") + "\nTerminal=false\nCategories=Utility;TextEditor;\nMimeType=text/plain;\n"
             desktop_new = temporary / "desktop.new"
-            desktop_new.write_text(text)
+            desktop_new.write_text(text, encoding="utf-8")
             os.replace(desktop_new, desktop)
             verify.runtime(current.resolve())
             for file, target in links.items():

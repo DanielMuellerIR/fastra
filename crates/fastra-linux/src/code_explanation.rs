@@ -11,6 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 mod layout;
+mod current;
+pub(super) use current::Origin;
 thread_local! {
     static PLAYERS:RefCell<Vec<Rc<Player>>> = const { RefCell::new(Vec::new()) };
 }
@@ -29,6 +31,7 @@ pub(super) struct Player {
     document_ids: Vec<String>,
     package: Arc<Package>,
     lang: Language,
+    origin: Option<Origin>,
     window: gtk::Window,
     source: sourceview5::View,
     buffer: sourceview5::Buffer,
@@ -43,6 +46,7 @@ pub(super) struct Player {
     next: gtk::Button,
     pause_button: gtk::Button,
     return_button: gtk::Button,
+    current_file: gtk::Button,
     wrap: gtk::CheckButton,
     code_size: gtk::SpinButton,
     text_size: gtk::SpinButton,
@@ -150,6 +154,11 @@ impl Player {
         self.step_select.set_sensitive(!loading);
         self.return_button
             .set_sensitive(self.phase.get() != Phase::Closed && !loading);
+        self.current_file.set_sensitive(
+            self.phase.get() != Phase::Closed && !loading
+                && self.package.manifest.sources.get(self.selected_source.get()).is_some_and(|source|
+                    source.id == self.package.manifest.steps[index].source_id),
+        );
         self.pause_button.set_label(self.lang.text(
             if self.phase.get() == Phase::Paused {
                 "Pausiert"
@@ -364,7 +373,7 @@ fn open_package(
     package: Package,
     lang: Language,
 ) -> Result<Rc<Player>, String> {
-    open_package_in(application, package, lang, None, None, true)
+    open_package_in(application, package, lang, None, None, true, None)
 }
 pub(super) fn open_package_in(
     application: &gtk::Application,
@@ -373,6 +382,7 @@ pub(super) fn open_package_in(
     existing: Option<&gtk::Window>,
     initial_document: Option<fastra_core::local_control::UUID>,
     auto_start: bool,
+    origin: Option<Origin>,
 ) -> Result<Rc<Player>, String> {
     if PLAYERS.with(|players| players.borrow().len() >= 16) {
         return Err(lang
@@ -440,6 +450,14 @@ pub(super) fn open_package_in(
     let next = gtk::Button::new();
     let pause_button = gtk::Button::with_label(lang.text("Pause", "Pause"));
     let return_button = gtk::Button::new();
+    let current_file = crate::chrome::icon(
+        "document-open-symbolic",
+        lang.text(
+            "Aktuelle Projektdatei zur Erklärung öffnen…",
+            "Open current project file for explanation…",
+        ),
+    );
+    current_file.set_visible(origin.is_some());
     let end = gtk::Button::with_label(lang.text("Beenden", "End"));
     let wrap = gtk::CheckButton::with_label("Soft Wrap");
     wrap.set_active(true);
@@ -450,6 +468,8 @@ pub(super) fn open_package_in(
     let status = support::label("");
     status.set_wrap(false);
     let state = Rc::new(Player {
+        origin,
+        current_file,
         id: glib::uuid_string_random().to_string(),
         document_ids: manifest
             .sources
@@ -494,6 +514,12 @@ pub(super) fn open_package_in(
         phase: Cell::new(Phase::Loading),
     });
     let source_scroll = layout::mount(&state, &end);
+    let weak = Rc::downgrade(&state);
+    state.current_file.connect_clicked(move |_| {
+        if let Some(player) = weak.upgrade() {
+            player.choose_current_file();
+        }
+    });
     let weak = Rc::downgrade(&state);
     state.previous.connect_clicked(move |_| {
         if let Some(s) = weak.upgrade() {
@@ -641,12 +667,18 @@ pub(super) fn open_package_in(
     }
     Ok(state)
 }
-pub(super) fn choose(ui: &Rc<Ui>) {
+pub(super) fn choose(ui: &Rc<Ui>) { choose_package(ui, false); }
+
+pub(super) fn choose_review(ui: &Rc<Ui>) { choose_package(ui, true); }
+
+fn choose_package(ui: &Rc<Ui>, review: bool) {
     let dialog = gtk::FileDialog::new();
-    dialog.set_title(
-        ui.lang
-            .text("Gespeicherte Codefrage öffnen", "Open saved code question"),
-    );
+    let title = if review {
+        ui.lang.text("Commit-Review öffnen", "Open Commit Review")
+    } else {
+        ui.lang.text("Gespeicherte Codefrage öffnen", "Open saved code question")
+    };
+    dialog.set_title(title);
     let filter = gtk::FileFilter::new();
     filter.set_name(Some("JSON"));
     filter.add_pattern("*.json");
@@ -657,7 +689,8 @@ pub(super) fn choose(ui: &Rc<Ui>) {
     dialog.open(Some(&ui.window), None::<&gio::Cancellable>, move |result| {
         if let (Some(ui), Ok(file)) = (weak.upgrade().filter(|ui| ui.window.is_visible()), result) {
             if let Some(path) = file.path() {
-                load(&ui, path);
+                if review { super::local_control::open_review(&ui, path); }
+                else { load(&ui, path); }
             }
         }
     });

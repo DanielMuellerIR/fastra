@@ -1,5 +1,6 @@
 import AppKit
 import FastraControlProtocol
+import SwiftUI
 
 /// Eine Sitzung zeigt ausschließlich eingefrorene Texte. Sie steht außerhalb
 /// der Dokument-Registry und kann deshalb keine Arbeitsdateien speichern.
@@ -17,6 +18,8 @@ final class ControlSnapshotWindow: NSObject, NSWindowDelegate, NSSplitViewDelega
     var onClose: (() -> Void)?
     var onUserSelection: (() -> Void)?
     var explanationPlayer: CodeExplanationPlayer?
+    var commitReviewPlayer: CommitReviewPlayer?
+    var isCommitReview = false
     private var editorBottom: NSLayoutConstraint!
     private var editorTop: NSLayoutConstraint!
     private let filenameLabel = NSTextField(labelWithString: "")
@@ -92,7 +95,7 @@ final class ControlSnapshotWindow: NSObject, NSWindowDelegate, NSSplitViewDelega
         }
         textView.onUserNavigation = { [weak self] in self?.onUserSelection?() }
         userEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .scrollWheel, .keyDown]) { [weak self] event in
-            guard let self, event.window === self.window else { return event }
+            guard let self, event.window === self.window, self.commitReviewPlayer == nil else { return event }
             for panel in [self.explanationPlayer?.view, self.explanationPlayer?.footer].compactMap({ $0 }) {
                 let point = panel.convert(event.locationInWindow, from: nil)
                 if event.type != .keyDown, panel.bounds.contains(point) { return event }
@@ -270,9 +273,21 @@ final class ControlSnapshotWindow: NSObject, NSWindowDelegate, NSSplitViewDelega
         return textView.visibleRect.intersects(rect)
     }
 
+    func attachReview(_ player: CommitReviewPlayer) {
+        commitReviewPlayer = player
+        window.title = L10n.format("Commit-Review: %@", player.package.manifest.title)
+        window.contentMinSize = NSSize(width: 720, height: 420)
+        window.contentView = NSHostingView(rootView: CommitReviewView(player: player))
+    }
+
     func showReady() { statusLabel.stringValue = L10n.string("Schreibgeschützter Snapshot") }
 
     func showFailure(_ failure: ControlFailure? = nil) {
+        if isCommitReview {
+            if let commitReviewPlayer { commitReviewPlayer.report(failure) }
+            else { statusLabel.stringValue = CommitReviewPlayer.message(for: failure) }
+            return
+        }
         statusLabel.stringValue = switch failure?.code {
         case "sourceUnavailable": L10n.string("Snapshot-Datei ist nicht verfügbar oder überschreitet die Textgrenze.")
         case "stale": L10n.string("Die Snapshot-Quelle wurde verändert oder ihr Inhalt stimmt nicht mit dem erwarteten SHA-256 überein.")

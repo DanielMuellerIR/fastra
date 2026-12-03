@@ -7,8 +7,11 @@ use std::{ops::Range, sync::Arc};
 use unicode_normalization::UnicodeNormalization;
 
 pub(crate) mod folding;
+mod indentation;
+mod spacing;
 mod lexical;
 mod tokens;
+pub use indentation::checked_formatting;
 pub use tokens::{learned_suffixes, retokenize, transform_tokens, TokenTransform};
 
 pub fn method_key(name: &str) -> String {

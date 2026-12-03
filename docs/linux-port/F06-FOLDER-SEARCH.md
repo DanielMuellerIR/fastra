@@ -68,15 +68,45 @@ Suchänderung und unabhängigem Fensterfokus. Beide benötigen eine isolierte
 oder freigegebene grafische Sitzung; modale Abläufe werden mit Fenstermanager
 geprüft.
 
+Ab 1.243.18 kann eine vollständige Projektsuche mit Treffern die exakten
+relativen Pfade aus der Vorschau als Datei-Set speichern. Der Dialog zeigt
+diese Pfade vor der Bestätigung. Sie bleiben beim Speichern eine Liste,
+einschließlich Dateinamen mit Komma. Bei einem Projektwechsel verwirft der
+Dialog den Auftrag. Beim nächsten Suchlauf über das Datei-Set prüft Fastra
+die Dateien mit der neuen Suchanfrage erneut.
+
+Die Paketprüfung verwendete auf Mac und Linux dieselben drei Textdateien. Ein
+gespeichertes Set enthielt `alpha,task.txt` und `beta.txt`. Die zweite Suche
+fand nur `alpha,task.txt`; eine gleichlautende Stelle außerhalb des Sets
+erschien nicht. Die drei Quellen blieben bytegleich. Linux prüfte außerdem
+Abbruch vor dem Speichern, die gespeicherte Pfadliste und die Sperre bei einer
+wegen Dateigröße unvollständigen Suche.
+
 ## Grenzen und Prüfumfang
 
-Die erste Umsetzung begrenzt Textdateien auf 4 MiB und logische Zeilen auf
+Die Suche begrenzt Textdateien auf 4 MiB und logische Zeilen auf
 64 KiB. Binärdaten, unpassende Metadaten und größere Eingaben erscheinen als
-übersprungene Dateien. Obergrenzen sind 10.000 Treffer, 10.000 gebundene Dateien,
+übersprungene Dateien. Obergrenzen sind 10.000 Treffer, 20.000 geprüfte Dateien,
 10.000 Verzeichnisse, 100.000 Verzeichniseinträge, Tiefe 128, 30 Sekunden sowie
-128 MiB gespeicherte Quell-, Snapshot-, Capture- und Ersetzungstexte. Ein
+128 MiB gespeicherte Prüfgrundlage, Quell-, Capture- und Ersetzungstexte. Ein
 überschrittenes Gesamtlimit liefert einen Fehler und keine teilweise anwendbare
 Vorschau.
+
+Ab 1.243.15 werden die während der Suche gebundenen Verzeichnisse und Dateien
+beim Prüfen und Schreiben anhand ihrer gespeicherten Identität erneut geöffnet.
+Die offenen Verzeichnisdeskriptoren folgen der Tiefe der laufenden Suche.
+Auch Dateibasis, Übernahme und Rücknahme halten keinen zusätzlichen
+Verzeichnisdeskriptor pro Datei. [Messungen im Paket](../TECHNICAL-DATA.md#linux-ordnersuche-ab-124315)
+zeigen den vollständigen Ablauf mit einem Soft-Limit von 1.024.
+
+Ab 1.243.19 halten Dateien ohne Treffer und gelesene Binärdateien nur noch
+die Dateibasis aus Pfad, Identität, Metadaten und den Prüfsummen der
+Originalbytes. Die Transaktion prüft sie vor dem Anlegen der Sicherung,
+unmittelbar vor den ersten Schreibvorgängen und nach dem Schreiben. Die
+Rücknahme umfasst die Transaktion der freigegebenen Änderungen. Die
+[Paketabnahme mit 20.000 Dateien](../TECHNICAL-DATA.md#linux-ordnersuche-ab-124319)
+erfolgte im Bereich **Ordner**. **Projekt** braucht zusätzlich einen
+vollständig geladenen Projektbaum, der auf 4.000 Einträge begrenzt ist.
 
 Bei einer unvollständigen Suche bleiben Treffer zur Navigation erhalten. Eine
 nicht lesbare, nicht dekodierbare oder zu große Eingabe sowie nicht sicher

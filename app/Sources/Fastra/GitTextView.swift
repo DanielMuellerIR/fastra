@@ -8,6 +8,7 @@ import SwiftUI
 struct GitTextView: View {
     let kind: GitTabKind
     let content: String
+    @EnvironmentObject private var workspace: Workspace
     @StateObject private var textSelection = DiffTextSelection()
 
     /// Zeilen als indizierte Paare — der Index ist die stabile `ForEach`-ID.
@@ -56,6 +57,7 @@ struct GitTextView: View {
     }
 
     private func updateSelection() {
+        workspace.recomputeDocumentStats(fullText: content, selectionNSRange: nil)
         guard kind != .log else { return }
         textSelection.update(items: selectionItems)
     }

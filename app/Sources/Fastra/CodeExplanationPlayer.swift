@@ -12,6 +12,9 @@ final class CodeExplanationPlayer: NSObject {
     private let wrapButton = NSButton(checkboxWithTitle: "Soft Wrap", target: nil, action: nil)
     private weak var session: ControlSnapshotWindow?
     private weak var controller: LocalControlController?
+    private let origin: CodeExplanationOrigin?
+    private let currentFile = NSButton(title: "", target: nil, action: nil)
+    private var fileChoice: UUID?
     private var documents: [UUID: UUID] = [:]
     private var displayedSource: UUID
     private var observer: Task<Void, Never>?
@@ -32,8 +35,10 @@ final class CodeExplanationPlayer: NSObject {
     private(set) var codeFontSize: CGFloat
     private(set) var explanationFontSize: CGFloat
 
-    init(package: CodeExplanationPackage, session: ControlSnapshotWindow, controller: LocalControlController) {
+    init(package: CodeExplanationPackage, session: ControlSnapshotWindow, controller: LocalControlController,
+         origin: CodeExplanationOrigin? = nil) {
         self.package = package; self.session = session; self.controller = controller
+        self.origin = origin
         displayedSource = package.manifest.steps[0].sourceID
         documents[displayedSource] = session.documentID
         codeFontSize = package.manifest.codeFontSize
@@ -90,9 +95,17 @@ final class CodeExplanationPlayer: NSObject {
         wrapButton.setAccessibilityIdentifier("explanationSoftWrap")
         let firstRow = NSStackView(views: [stepList, progress, fonts, fontMenu])
         firstRow.spacing = 7
+        currentFile.target = self; currentFile.action = #selector(openCurrentFile)
+        currentFile.image = NSImage(systemSymbolName: "doc.text.magnifyingglass", accessibilityDescription: nil)
+        currentFile.imagePosition = .imageOnly
+        currentFile.controlSize = .small
+        currentFile.bezelStyle = .rounded
+        currentFile.toolTip = L10n.string("Aktuelle Projektdatei zur Erklärung öffnen…")
+        currentFile.setAccessibilityLabel(currentFile.toolTip)
+        currentFile.isHidden = origin == nil
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let secondRow = NSStackView(views: [previous, next, pauseButton, returnButton, spacer, wrapButton, end])
+        let secondRow = NSStackView(views: [previous, next, pauseButton, returnButton, currentFile, spacer, wrapButton, end])
         secondRow.spacing = 5
         footer.orientation = .vertical; footer.alignment = .leading; footer.spacing = 3
         for row in [firstRow, secondRow] {
@@ -157,6 +170,7 @@ final class CodeExplanationPlayer: NSObject {
 
     func pause() {
         guard state != "cancelled" else { return }
+        fileChoice = nil
         observer?.cancel(); observer = nil
         if let id = jobID, let controller {
             _ = try? controller.execute(ControlRequest(operation: "cancel", jobID: id))
@@ -186,7 +200,46 @@ final class CodeExplanationPlayer: NSObject {
         } catch { state = "failed"; session.showFailure(error as? ControlFailure); update() }
     }
 
-    func closed() { observer?.cancel(); observer = nil; jobID = nil; state = "cancelled" }
+    func closed() {
+        observer?.cancel(); observer = nil; jobID = nil; fileChoice = nil; state = "cancelled"
+    }
+
+    @objc private func openCurrentFile() {
+        guard let origin, let session, let source = package.loadedSources[displayedSource],
+              package.manifest.steps[index].sourceID == displayedSource else { return }
+        guard origin.isCurrent else {
+            showFileNotice(L10n.string("Das Projekt wurde gewechselt. Öffne die Erklärung im aktuellen Projekt erneut."))
+            return
+        }
+        let step = package.manifest.steps[index]
+        pause()
+        let choice = UUID()
+        fileChoice = choice
+        let panel = NSOpenPanel()
+        panel.directoryURL = origin.root
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = L10n.string("Wähle die aktuelle Projektdatei zu dieser Erklärung.")
+        panel.beginSheetModal(for: session.window) { [weak self] response in
+            guard let self, self.fileChoice == choice, response == .OK, let url = panel.url else { return }
+            Task {
+                let outcome = await origin.open(url, frozen: source, selection: NSRange(location: step.location, length: step.length)) {
+                    self.fileChoice == choice && self.session?.window.isVisible == true
+                }
+                if self.fileChoice == choice {
+                    self.fileChoice = nil
+                    if let outcome { self.showFileNotice(outcome) }
+                }
+            }
+        }
+    }
+
+    private func showFileNotice(_ text: String) {
+        guard let window = session?.window else { return }
+        let alert = NSAlert()
+        alert.messageText = text
+        alert.beginSheetModal(for: window)
+    }
     @objc private func back() { go(to: index - 1) }
     @objc private func forward() { go(to: index + 1) }
     @objc private func toggleWrap() {
@@ -243,16 +296,22 @@ final class CodeExplanationPlayer: NSObject {
         stepList.selectItem(at: index); stepList.isEnabled = state != "loadingStep"
         next.isEnabled = index + 1 < package.manifest.steps.count && state != "loadingStep"
         returnButton.isEnabled = state != "loadingStep"
+        currentFile.isEnabled = state != "loadingStep" && step.sourceID == displayedSource
     }
 
     static func openPackage() {
+        let origin = CommandTargeting.targetWorkspace().flatMap(CodeExplanationOrigin.init)
         let panel = NSOpenPanel()
+        panel.directoryURL = origin?.root
         panel.canChooseDirectories = false; panel.allowsMultipleSelection = false
         panel.title = L10n.string("Code-Erklärung öffnen…")
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             MainActor.assumeIsolated {
-                do { _ = try LocalControlController.shared.execute(ControlRequest(operation: "explanation", path: url.path)) }
+                do {
+                    _ = try LocalControlController.shared.execute(
+                        ControlRequest(operation: "explanation", path: url.path), explanationOrigin: origin)
+                }
                 catch {
                     let alert = NSAlert(); alert.messageText = L10n.string("Code-Erklärung konnte nicht geöffnet werden.")
                     alert.runModal()

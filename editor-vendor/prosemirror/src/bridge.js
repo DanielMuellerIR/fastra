@@ -506,8 +506,9 @@ export function installFastraVisualBridge() {
       if (parsed) {
         targetOriginals.set(block.id, {
           source: block.source,
+          list: parsed.nodes.length === 1 && parsed.nodes[0].type === schema.nodes.bullet_list
+            ? parsed.nodes[0] : null,
           canonicalSnapshot: parsed.canonicalSnapshot,
-          structure: parsed.structure,
           context,
           ignoredHeadings: parsed.ignoredHeadings
         });

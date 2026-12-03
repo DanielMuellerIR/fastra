@@ -1,6 +1,6 @@
 # Optionaler Linux-tool4d-LSP-Adapter
 
-Der native Werkzeugdialog „4D-Diagnosen (tool4d) …“ ergänzt den statischen
+Der native Werkzeugdialog „4D-Werkzeuge (tool4d) …“ ergänzt den statischen
 4D-Index. Er fragt ausschließlich vollständige Dokumentdiagnosen oder
 Parameterhilfe am gebundenen Cursor ab. Kein Compilerlauf, keine Methoden,
 Makros, Formatter oder Workspace-Edits. Die Runtime wird separat bereitgestellt;

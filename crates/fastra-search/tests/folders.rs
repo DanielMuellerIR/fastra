@@ -30,18 +30,50 @@ fn planned_write_paths_exclude_unapproved_and_ineffective_inputs() {
     let c = Cancellation::default();
     let mut r = request(d.path().into());
     let p = preview(&r, 1, &c).unwrap();
-    assert_eq!(p.files().len(), 3);
+    assert_eq!(p.checked_file_count(), 3);
     assert_eq!(
-        p.changed_paths(1, &[vec![0], vec![], vec![]], &c).unwrap(),
+        p.changed_paths(1, &[vec![0], vec![]], &c).unwrap(),
         vec![d.path().join("a.txt")]
     );
-    assert!(p.changed_paths(2, &[vec![0], vec![], vec![]], &c).is_err());
+    assert!(p.changed_paths(2, &[vec![0], vec![]], &c).is_err());
     r.search.replacement = "cat".into();
     let p = preview(&r, 2, &c).unwrap();
     assert!(p
-        .changed_paths(2, &[vec![0], vec![0], vec![]], &c)
+        .changed_paths(2, &[vec![0], vec![0]], &c)
         .unwrap()
         .is_empty());
+}
+#[test]
+fn oversized_replacement_refuses_the_whole_transaction_before_writing() {
+    let d = dir();
+    let small = d.path().join("a.txt");
+    let large = d.path().join("b.txt");
+    let maximum_bytes = 8 * 1024 * 1024;
+    let mut source = "x".repeat(1023) + "\n";
+    source = source.repeat(8192);
+    source.replace_range(0..3, "cat");
+    std::fs::write(&small, "cat\n").unwrap();
+    std::fs::write(&large, &source).unwrap();
+    let cancel = Cancellation::default();
+    let mut r = request(d.path().into());
+    r.search.replacement = "dogs".into();
+    let p = preview(&r, 1, &cancel).unwrap();
+    let both = &[vec![0], vec![0]];
+    for error in [
+        p.changed_paths(1, both, &cancel).unwrap_err(),
+        p.apply(1, both, &cancel).unwrap_err(),
+    ] {
+        assert!(matches!(
+            error,
+            Error::OutputLimit { path, maximum_bytes: limit }
+                if path == large && limit == maximum_bytes
+        ));
+    }
+    assert_eq!(std::fs::read_to_string(&small).unwrap(), "cat\n");
+    assert_eq!(std::fs::read_to_string(&large).unwrap(), source);
+
+    let only_small = &[vec![0], vec![]];
+    assert_eq!(p.changed_paths(1, only_small, &cancel).unwrap(), vec![small]);
 }
 #[test]
 fn raw_filenames_work_without_unicode_exclusions_and_are_explicit_with_them() {
@@ -158,12 +190,27 @@ fn symlink_fifo_binary_and_long_line_are_visible_skips() {
 }
 
 #[test]
+fn folder_preview_accepts_an_eight_mib_text_file() {
+    let d = dir();
+    let path = d.path().join("large.txt");
+    let mut line = [b'.'; 1024];
+    line[1023] = b'\n';
+    let mut contents = line.repeat(8192);
+    contents[4096..4099].copy_from_slice(b"cat");
+    std::fs::write(&path, &contents).unwrap();
+    let p = preview(&request(d.path().into()), 1, &Cancellation::default()).unwrap();
+    assert!(p.is_complete());
+    assert_eq!(p.matches(), 1);
+    assert_eq!(p.checked_file_count(), 1);
+}
+
+#[test]
 fn incomplete_folder_retains_hits_and_rejects_even_after_oversize_source_shrinks() {
     let d = dir();
     let hit = d.path().join("edit.txt");
     let skipped = d.path().join("oversize.txt");
     std::fs::write(&hit, b"cat\r\n").unwrap();
-    std::fs::File::create(&skipped).unwrap().set_len(33_554_433).unwrap();
+    std::fs::File::create(&skipped).unwrap().set_len(8_388_609).unwrap();
     let c = Cancellation::default();
     let p = preview(&request(d.path().into()), 1, &c).unwrap();
     assert_eq!(p.matches(), 1);
@@ -326,11 +373,94 @@ fn nonmatching_input_is_retained_until_apply() {
     std::fs::write(&b, "none").unwrap();
     let c = Cancellation::default();
     let p = preview(&request(d.path().into()), 1, &c).unwrap();
-    assert_eq!(p.files().len(), 2);
+    assert_eq!(p.checked_file_count(), 2);
     std::fs::write(&b, "cat").unwrap();
-    assert!(p.apply(1, &[vec![0], vec![]], &c).is_err());
+    assert!(matches!(
+        p.apply(1, &[vec![0]], &c),
+        Err(Error::File(fastra_io::Error::Stale)),
+    ));
     assert_eq!(std::fs::read_to_string(a).unwrap(), "cat");
 }
+
+#[test]
+fn folder_apply_and_undo_below_input_descriptor_count() {
+    use std::{os::unix::process::CommandExt, process::Command};
+
+    const CHILD: &str = "FASTRA_SEARCH_LOW_NOFILE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "folder_apply_and_undo_below_input_descriptor_count"])
+            .env(CHILD, "1");
+        // Nur das Kind erhält das Limit. Die übrigen Tests laufen parallel.
+        unsafe {
+            command.pre_exec(|| {
+                let limit = libc::rlimit {
+                    rlim_cur: 64,
+                    rlim_max: 64,
+                };
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr),
+        );
+        return;
+    }
+
+    let d = dir();
+    for index in 0..96 {
+        let parent = d.path().join(format!("{index:03}"));
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::write(parent.join("hit.txt"), "cat").unwrap();
+        std::fs::write(parent.join("other.txt"), "none").unwrap();
+    }
+    let cancel = Cancellation::default();
+    let request = request(d.path().into());
+    let plan = preview(&request, 1, &cancel).unwrap();
+    assert!(plan.is_complete());
+    assert_eq!(plan.matches(), 96);
+    assert_eq!(plan.checked_file_count(), 192);
+    let mut approvals = vec![vec![]; 96];
+    approvals[0].push(0);
+    approvals[95].push(0);
+
+    let untouched = d.path().join("095/other.txt");
+    let first = d.path().join("000/hit.txt");
+    let last = d.path().join("095/hit.txt");
+    std::fs::write(&untouched, "cat").unwrap();
+    assert!(matches!(
+        plan.apply(1, &approvals, &cancel),
+        Err(Error::File(fastra_io::Error::Stale)),
+    ));
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "cat");
+    assert_eq!(std::fs::read_to_string(&last).unwrap(), "cat");
+
+    std::fs::write(&untouched, "none").unwrap();
+    let refreshed = preview(&request, 2, &cancel).unwrap();
+    let transaction = refreshed.apply(2, &approvals, &cancel).unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), "dog");
+    assert_eq!(std::fs::read_to_string(&last).unwrap(), "dog");
+    assert_eq!(
+        std::fs::read_to_string(d.path().join("001/hit.txt")).unwrap(),
+        "cat"
+    );
+    let journal = transaction.path().to_owned();
+    drop(transaction);
+    let mut transaction = fastra_io::Transaction::reopen(&journal).unwrap();
+    transaction.undo(&cancel).unwrap();
+    transaction.discard(&cancel).unwrap();
+    assert_eq!(std::fs::read_to_string(first).unwrap(), "cat");
+    assert_eq!(std::fs::read_to_string(last).unwrap(), "cat");
+}
+
 #[test]
 fn replacement_storage_has_an_aggregate_budget() {
     let d = dir();
@@ -341,7 +471,8 @@ fn replacement_storage_has_an_aggregate_budget() {
     r.search.replacement = "x".repeat(8 * 1024 * 1024);
     assert!(matches!(
         preview(&r, 1, &Cancellation::default()),
-        Err(Error::Limit)
+        Err(Error::PreviewBudget { checked_files: 15, maximum_bytes })
+            if maximum_bytes == 128 * 1024 * 1024
     ));
 }
 
@@ -391,4 +522,74 @@ fn project_file_sets_filter_before_read_and_keep_verified_apply_undo() {
     let p = fastra_search::preview_selected(&r, Some(&["linked".into()]), 9, &c).unwrap();
     assert!(p.files().is_empty());
     assert_eq!(p.skipped()[0].reason, SkipReason::LinkOrSpecial);
+}
+
+#[test]
+fn saved_folder_members_survive_restart_and_block_replacement() {
+    use fastra_workflow::search_locations::{Change, FolderStatus, SavedFolderSet, Store};
+    let d = dir();
+    let first = d.path().join("first");
+    let second = d.path().join("second");
+    let config = d.path().join("config");
+    for path in [&first, &second, &config] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let hit = first.join("a.txt");
+    std::fs::write(&hit, "cat\n").unwrap();
+    std::fs::write(second.join("b.txt"), "neutral\n").unwrap();
+    let set = SavedFolderSet::capture(
+        "set".into(),
+        "Test".into(),
+        &[first.clone(), second.clone()],
+    )
+    .unwrap();
+    Store::open(&config).unwrap().apply(&Change::AddFolderSet(set.clone())).unwrap();
+    let settings = Store::open(&config).unwrap().load().unwrap();
+    assert_eq!(settings.selected_folders(), Some(&set));
+
+    let mut r = request(first);
+    r.roots = set.folders.iter().map(|member| member.path()).collect();
+    let c = Cancellation::default();
+    let p = fastra_search::preview_saved_folders(&r, &set.folders, 1, &c).unwrap();
+    assert_eq!(p.matches(), 1);
+    std::fs::rename(&second, d.path().join("moved")).unwrap();
+    assert_eq!(set.folders[1].status(), FolderStatus::Unavailable);
+    std::fs::create_dir(&second).unwrap();
+    std::fs::write(second.join("b.txt"), "neutral\n").unwrap();
+    assert_eq!(set.folders[1].status(), FolderStatus::Replaced);
+    assert!(matches!(
+        fastra_search::preview_saved_folders(&r, &set.folders, 2, &c),
+        Err(Error::SavedFolder { status: FolderStatus::Replaced, .. })
+    ));
+    assert!(matches!(p.apply(1, &[vec![0]], &c), Err(Error::Stale | Error::SavedFolder { .. })));
+    assert_eq!(std::fs::read(hit).unwrap(), b"cat\n");
+}
+
+#[test]
+fn saved_matching_files_never_expand_a_directory_replacement() {
+    use fastra_workflow::search_locations::{Change, SavedFolderSet, Store};
+    let d = dir();
+    let config = d.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    let selected = d.path().join("selected.txt");
+    std::fs::write(&selected, "cat\n").unwrap();
+    std::fs::write(d.path().join("later.txt"), "cat\n").unwrap();
+    let set = SavedFolderSet::from_matches("set".into(), "Found files".into(), "first query".into(),
+        std::slice::from_ref(&selected));
+    let store = Store::open(&config).unwrap();
+    store.apply(&Change::AddFolderSet(set)).unwrap();
+    let settings = Store::open(&config).unwrap().load().unwrap();
+    let saved = settings.selected_folders().unwrap().matches.as_ref().unwrap();
+    let files: Vec<_> = saved.paths().collect();
+    let mut r = request(d.path().into());
+    r.roots.clear();
+    let c = Cancellation::default();
+    let p = fastra_search::preview_saved_files(&r, &files, 4, &c).unwrap();
+    assert_eq!(p.matches(), 1);
+    assert_eq!(p.files()[0].path(), selected);
+    std::fs::rename(&selected, d.path().join("moved.txt")).unwrap();
+    std::fs::create_dir(&selected).unwrap();
+    std::fs::write(selected.join("child.txt"), "cat\n").unwrap();
+    assert!(matches!(fastra_search::preview_saved_files(&r, &files, 5, &c),
+        Err(Error::SavedFile(path)) if path == selected));
 }

@@ -103,6 +103,12 @@ struct Page {
     configuration: Value,
     fragment: String,
 }
+fn bullet_marker(source: &str, offset: usize) -> Option<char> {
+    match source.as_bytes().get(offset).copied() {
+        Some(marker @ (b'+' | b'-' | b'*')) => Some(char::from(marker)),
+        _ => None,
+    }
+}
 fn append_blank_gap(
     source: &str,
     mut source_start: usize,
@@ -197,6 +203,10 @@ fn page_images(source:&str,session:&str,dark:bool,de:bool,image_sources:Option<&
         let before = formulas.partition_point(|r| r.end <= start);
         protected |= formulas.get(before).is_some_and(|r| r.start < end);
         let id = blocks.len();
+        let bullet_markers = events.iter()
+            .filter(|(event, _)| matches!(event, Event::Start(Tag::List(None))))
+            .map(|(_, range)| bullet_marker(parser_source, range.start))
+            .collect::<Vec<_>>();
         let marked = if protected { None } else {
             match mark::rewrite(parser_block, options) { Ok(value) => value, Err(_) => { protected = true; None } }
         };
@@ -258,7 +268,7 @@ fn page_images(source:&str,session:&str,dark:bool,de:bool,image_sources:Option<&
         };
         clipboard_fragment.push_str(&fragment);
         body.push_str(&format!("<div data-md-block=\"{id}\">{fragment}</div>"));
-        blocks.push(json!({"id":id,"source":original,"hidden":false}));
+        blocks.push(json!({"id":id,"source":original,"hidden":false,"bulletMarkers":bullet_markers}));
         if blocks.len() > MAX_BLOCKS || body.len() > 8 * MAX_BYTES {
             return Err("size");
         }
@@ -311,26 +321,6 @@ fn resource(name: &str) -> Option<&'static [u8]> {
     }
 }
 
-fn changed_range(old: &str, new: &str) -> (usize, usize) {
-    let mut prefix = old
-        .bytes()
-        .zip(new.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !old.is_char_boundary(prefix) || !new.is_char_boundary(prefix) {
-        prefix -= 1;
-    }
-    let mut suffix = old.as_bytes()[prefix..]
-        .iter()
-        .rev()
-        .zip(new.as_bytes()[prefix..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !old.is_char_boundary(old.len() - suffix) || !new.is_char_boundary(new.len() - suffix) {
-        suffix -= 1;
-    }
-    (prefix, suffix)
-}
 pub(super) type CloseStamp = (bool,bool,bool,bool,u64,u64,u64,u64,bool);
 type Completion = Box<dyn FnOnce(bool)>;
 pub struct RichEditor {
@@ -718,7 +708,7 @@ impl RichEditor {
         }
         if markdown != *self.expected.borrow() {
             let old = self.expected.borrow();
-            let (prefix, suffix) = changed_range(&old, markdown);
+            let (prefix, suffix) = crate::text_change::unchanged_edges(&old, markdown);
             let start = old[..prefix].chars().count() as i32;
             let end = old[..old.len() - suffix].chars().count() as i32;
             let replacement = &markdown[prefix..markdown.len() - suffix];
@@ -1668,6 +1658,23 @@ impl Drop for RichEditor {fn drop(&mut self){self.image_cancel.cancel();}}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visual_list_markers_follow_the_original_offsets() {
+        for heading in ["", "Math $x$ and an autolink https://example.invalid.\n\n"] {
+            for ending in ["\n", "\r\n", "\r"] {
+                let source = format!("{heading}+ Äußerer Punkt\n  * Unterpunkt\n+ Ende\n")
+                    .replace('\n', ending);
+                let rendered = page(&source, "markers", false, false).unwrap();
+                let blocks = rendered.configuration["blocks"].as_array().unwrap();
+                let list = blocks.iter().find(|block| {
+                    block["source"].as_str().is_some_and(|text| text.starts_with("+ Äußerer Punkt"))
+                }).unwrap();
+                assert_eq!(list["bulletMarkers"], json!(["+", "*"]));
+            }
+        }
+    }
+
     fn check_global_reference_destinations(prefix: &str) {
         let directory=tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("pic.png"), include_bytes!("../tests/fixtures/pixel-1.png")).unwrap();
@@ -1854,7 +1861,7 @@ mod tests {
             ("α", "αβ", 2, 0),
             ("same", "same", 4, 0),
         ] {
-            assert_eq!(changed_range(old, new), (prefix, suffix));
+            assert_eq!(crate::text_change::unchanged_edges(old, new), (prefix, suffix));
             let mut rebuilt = old[..prefix].to_owned();
             rebuilt.push_str(&new[prefix..new.len() - suffix]);
             rebuilt.push_str(&old[old.len() - suffix..]);

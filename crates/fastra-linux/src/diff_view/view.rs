@@ -45,6 +45,18 @@ pub(super) struct View {
 }
 impl View {
     pub fn new(lang: Language, owner: &impl IsA<gtk::Window>) -> Rc<Self> {
+        Self::new_with_preferences(lang, owner, true)
+    }
+
+    pub fn new_review(lang: Language, owner: &impl IsA<gtk::Window>) -> Rc<Self> {
+        Self::new_with_preferences(lang, owner, false)
+    }
+
+    fn new_with_preferences(
+        lang: Language,
+        owner: &impl IsA<gtk::Window>,
+        persist_preferences: bool,
+    ) -> Rc<Self> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.set_vexpand(true);
         root.add_css_class("file-comparison");
@@ -357,30 +369,32 @@ impl View {
             glib::ControlFlow::Continue
         });
         super::palette::watch(&view);
-        let parent = owner.as_ref().downgrade();
-        let target = Rc::downgrade(&view);
-        view.columns.writer(move |ratio| {
-            if let Some(parent) = parent.upgrade() {
-                let target = target.clone();
-                preferences::submit_window(
-                    &parent,
-                    Some(fastra_workflow::comparison_preferences::Change::SplitRatio(
-                        ratio,
-                    )),
-                    move |result| {
-                        if let (Err(error), Some(view)) = (result, target.upgrade()) {
-                            view.error(&format!(
-                                "{} {error}",
-                                lang.text(
-                                    "Spaltenteilung konnte nicht gespeichert werden:",
-                                    "Could not save the column split:"
-                                )
-                            ));
-                        }
-                    },
-                );
-            }
-        });
+        if persist_preferences {
+            let parent = owner.as_ref().downgrade();
+            let target = Rc::downgrade(&view);
+            view.columns.writer(move |ratio| {
+                if let Some(parent) = parent.upgrade() {
+                    let target = target.clone();
+                    preferences::submit_window(
+                        &parent,
+                        Some(fastra_workflow::comparison_preferences::Change::SplitRatio(
+                            ratio,
+                        )),
+                        move |result| {
+                            if let (Err(error), Some(view)) = (result, target.upgrade()) {
+                                view.error(&format!(
+                                    "{} {error}",
+                                    lang.text(
+                                        "Spaltenteilung konnte nicht gespeichert werden:",
+                                        "Could not save the column split:"
+                                    )
+                                ));
+                            }
+                        },
+                    );
+                }
+            });
+        }
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let target = Rc::downgrade(&view);
@@ -652,17 +666,60 @@ impl View {
             );
         }
     }
+    pub fn reveal_review_position(
+        &self,
+        side: usize,
+        target: &gtk::TextIter,
+        previous: Option<(i32, i32, i32)>,
+    ) -> Option<(i32, i32, i32)> {
+        let text = &self.texts[side];
+        let adjustment = self.scrolls[side].vadjustment();
+        if !text.is_mapped() || adjustment.page_size() <= 0. {
+            return None;
+        }
+        let y = text.iter_location(target).y();
+        let geometry = (y, adjustment.upper() as i32, adjustment.page_size() as i32);
+        if previous == Some(geometry) {
+            return previous;
+        }
+        // Beim Layout großer, umbrochener Vergleiche ändern sich die
+        // Zeilenpositionen noch. Nur ein neuer Layoutstand löst einen Sprung aus.
+        self.following_user_scroll.set(true);
+        adjustment
+            .set_value((f64::from(y) - adjustment.page_size() * 0.35).max(adjustment.lower()));
+        let horizontal = self.viewport.hadjustment();
+        horizontal.set_value(if side == 0 {
+            horizontal.lower()
+        } else {
+            horizontal.upper() - horizontal.page_size()
+        });
+        let mark = text
+            .buffer()
+            .mark("commit-review-scroll")
+            .unwrap_or_else(|| {
+                text.buffer()
+                    .create_mark(Some("commit-review-scroll"), target, true)
+            });
+        text.buffer().move_mark(&mark, target);
+        text.scroll_to_mark(&mark, 0.1, true, 0.2, 0.35);
+        Some(geometry)
+    }
+
     fn follow_scroll(&self) {
         if !self.ready.get() || !self.following_user_scroll.get() {
             return;
         }
+        let text = &self.texts[0];
+        let row = text.line_at_y(text.visible_rect().y()).0.line().max(0) as usize;
+        self.select_review_block(row);
+    }
+
+    pub fn select_review_block(&self, row: usize) {
         let index = {
             let data = self.data.borrow();
             let Some(data) = data.as_ref().filter(|data| !data.blocks.is_empty()) else {
                 return;
             };
-            let text = &self.texts[0];
-            let row = text.line_at_y(text.visible_rect().y()).0.line().max(0) as usize;
             data.blocks
                 .partition_point(|block| block.start <= row)
                 .saturating_sub(1)
@@ -751,37 +808,31 @@ impl View {
         self.model.splice(0, self.model.n_items(), &[]);
         let [normal_tags, tags, gap_tags, emphasis_tags] = super::palette::tags(&self.texts);
         let owner = Rc::downgrade(self);
-        let mut offsets = if data.blocks.is_empty() {
+        let show_message = data.blocks.is_empty() && !data.review;
+        let mut offsets = if show_message {
             data.columns.each_ref().map(|column| column.display.len())
         } else {
             [0usize; 2]
         };
         let mut tag_index = data.columns.each_ref().map(|column| {
-            if data.blocks.is_empty() {
+            if show_message {
                 column.changed.len()
             } else {
                 0
             }
         });
-        let mut gap_index = data.columns.each_ref().map(|column| {
-            if data.blocks.is_empty() {
-                column.gaps.len()
-            } else {
-                0
-            }
-        });
+        let mut gap_index =
+            data.columns
+                .each_ref()
+                .map(|column| if show_message { column.gaps.len() } else { 0 });
         let mut emphasis_index = data.columns.each_ref().map(|column| {
-            if data.blocks.is_empty() {
+            if show_message {
                 column.emphasis.len()
             } else {
                 0
             }
         });
-        let mut fold_index = if data.blocks.is_empty() {
-            data.folds.len()
-        } else {
-            0
-        };
+        let mut fold_index = if show_message { data.folds.len() } else { 0 };
         let mut label_index = 0;
         let mut done = Some(done);
         glib::idle_add_local(move || {
@@ -860,7 +911,7 @@ impl View {
                     view.option_summary.set_text(&options);
                     view.option_summary.set_tooltip_text(Some(&options));
                     view.spinner.stop();
-                    if data.blocks.is_empty() {
+                    if show_message {
                         view.spinner.set_visible(false);
                         view.message_icon.set_visible(true);
                         view.message_title

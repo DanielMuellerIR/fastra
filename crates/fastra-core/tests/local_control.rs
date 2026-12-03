@@ -20,7 +20,7 @@ fn exact_operation_fields_and_deadline_boundaries() {
         match op {
             "snapshot" => r = snapshot(1),
             "sourceSnapshot" => continue,
-            "explanation" => r.path = Some("/manifest".into()),
+            "explanation" | "commitReview" => r.path = Some("/manifest".into()),
             "navigate" => {
                 r.session_id = Some(id(2));
                 r.document_id = Some(id(3));
@@ -222,7 +222,8 @@ fn capabilities_and_failures_keep_wire_compatibility() {
     let c = serde_json::to_value(Capabilities::default()).unwrap();
     assert_eq!(c["maximumSessions"], 16);
     assert!(c.get("runtimeID").is_none());
-    assert_eq!(c["operations"].as_array().unwrap().len(), 9);
+    assert!(c["operations"].as_array().unwrap().contains(&serde_json::json!("commitReview")));
+    assert_eq!(c["operations"].as_array().unwrap().len(), 10);
     let f = serde_json::to_value(Failure::new("invalidID")).unwrap();
     assert_eq!(f["appleScriptNumber"], -1728);
 }

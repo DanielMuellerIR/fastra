@@ -13,6 +13,9 @@ When integrating from another program, launch this executable directly and pass
 an argument array. No shell is necessary. Development bundles provide the same
 relative path, `Contents/Helpers/fastra-diff`.
 
+To open findings tied to a Git parent and commit, use the separate
+[Commit Review package](COMMIT-REVIEW.md) through `fastra-control`.
+
 ## Protocol 1
 
 Exactly two file paths must follow the mandatory `--` separator. Relative paths
@@ -146,7 +149,14 @@ letter case does not create another UUID. Confirmation follows creation of the
 separate read-only window. No input becomes an editable document tab, project or
 session entry. File reading and comparison run in bounded background workers.
 Binary, unsupported or excessive inputs receive a visible explanation; acceptance
-is not a promise that the file can be rendered. The helper limits remain four MiB combined text, 5,000 lines per side and two MiB for the complete report.
+is not a promise that the file can be rendered. Starting with Linux 1.243.16,
+the helper uses the ordinary file comparison's limits of 32 MiB of text and
+200,000 logical lines per side. The complete report can be up to 64 MiB.
+The comparator also limits computation and memory. In particular, a section
+that needs a comparison on both sides can contain up to 30,000 lines in total
+without shared line anchors. Highly dissimilar inputs can hit these limits at
+much smaller file sizes. The window shows the reason and the comparison can
+be started again with smaller sections.
 
 From Linux 1.214.0, external windows use the same comparison renderer as document
 comparison tabs: actual source line numbers, intraline highlights, expandable
@@ -163,7 +173,8 @@ Closing the last comparison leaves the accepted service available. “Quit Fastr
 any unsaved editor windows. A cold service start without an accepted request expires after
 eleven seconds. At most four file validators and four comparison readers run;
 64 live comparison windows and 4,096 retained request identities bound resources.
-Closing a window cancels its reader and frees window capacity. A blocked reader
+Closing a window cancels its reading, comparison and report preparation and
+frees window capacity. A blocked reader
 retains its worker slot until it actually ends.
 
 After `./build.sh`, run the matching native contract check on a development

@@ -321,6 +321,9 @@ struct FastraApp: App {
                 .disabled(activeDocumentContext.workspace?.activeTab == nil)
             Toggle("Seitenleiste anzeigen", isOn: $showSidebar)
                 .disabled(activeDocumentContext.workspace == nil)
+            if let workspace = commandWorkspace {
+                HiddenProjectFilesMenuItem(workspace: workspace)
+            }
             Toggle("Markdown-Vorschau rechts anzeigen", isOn: $showMarkdownPreview)
             .keyboardShortcut("m", modifiers: [.command, .shift])
             if let workspace = commandWorkspace {
@@ -367,6 +370,7 @@ struct FastraApp: App {
             }
                 .keyboardShortcut("o", modifiers: .command)
             Button("Code-Erklärung öffnen…") { CodeExplanationPlayer.openPackage() }
+            Button("Commit-Review öffnen…") { CommitReviewPlayer.openPackage() }
             // Ordner als Projekt öffnen:
             // lädt den Dateibaum in die Seitenleiste und merkt den Ordner
             // in „Zuletzt benutzte Projekte" (Willkommensbildschirm).
@@ -556,6 +560,11 @@ struct FastraApp: App {
                 commandWorkspace?.presentFolderComparisonDialog()
             }.disabled(commandWorkspace == nil)
 
+            Button("Externe Änderungen prüfen…") {
+                commandWorkspace?.presentExternalChangesReview()
+            }
+            .disabled(commandWorkspace?.projectURL == nil)
+
             // BBEdit „Compare Against Disk File": ungespeicherten
             // Editor-Inhalt gegen den Plattenstand derselben Datei —
             // ohne Dialog, direkt ins Differenzfenster.
@@ -584,6 +593,10 @@ struct FastraApp: App {
             Button("Dokument formatieren") { postDocumentFormatting() }
                 .keyboardShortcut("f", modifiers: [.option, .shift])
                 .disabled(commandWorkspace?.activeDocumentFormattingID == nil)
+            Button("Gespeichertes 4D-Projekt prüfen…") { commandWorkspace?.presentFourDProjectDiagnostics() }
+                .disabled(commandWorkspace?.projectURL == nil)
+            Button("4D-Code formatieren…") { commandWorkspace?.presentFourDIndentation() }
+                .disabled(commandWorkspace?.canFormatFourDIndentation != true)
             // Etappe 6: native JSON-/XML-Prüfung mit Fehlerposition und
             // konservatives Minify — bewusst keine gebündelten Fremd-Linter
             // (JS/CSS/HTML bleiben außen vor).
@@ -714,6 +727,9 @@ struct FastraApp: App {
                 markdownFormatButton(.link)
                 markdownFormatButton(.insertTable)
                 Divider()
+                Button("Markdown als HTML exportieren…") {
+                    if let workspace = commandWorkspace { MarkdownHTMLExport.present(in: workspace) }
+                }
                 Button("Images-Ordner aufräumen…") { MarkdownImageCleanup.present() }
                 Button("Lokale Verweise prüfen…") {
                     if let workspace = commandWorkspace { workspace.markdownReferences.present(in: workspace) }
@@ -818,6 +834,16 @@ private struct PrintMenuItems: View {
 
     private var defaultTarget: PrintTarget? {
         document.flatMap { PrintRouting.defaultTarget($0) }
+    }
+}
+
+private struct HiddenProjectFilesMenuItem: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        Toggle("Unsichtbare Dateien anzeigen", isOn: $workspace.showsHiddenProjectFiles)
+            .keyboardShortcut(".", modifiers: [.command, .shift])
+            .disabled(workspace.projectURL == nil)
     }
 }
 

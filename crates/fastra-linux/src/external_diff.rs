@@ -1,5 +1,5 @@
 //! Externe Vergleiche besitzen eigene readonly Fenster und keine Editor-Dokumente.
-use super::{git_view as support, Language};
+use super::{diff_view, git_view as support, Language};
 use fastra_diff_helper::{Request, PATH};
 use gtk::{gio, glib, prelude::*};
 use std::{
@@ -309,40 +309,19 @@ fn compute(
     cancel: &fastra_diff::Cancellation,
     language: Language,
 ) -> Result<super::diff_view::ReadOnlyData, String> {
+    let limits = fastra_diff::Limits::default();
     let load = |path: &str| -> Result<fastra_document::ReadOnlyTextDocument, String> {
         io.check().map_err(|e| e.to_string())?;
         fastra_document::ReadOnlyTextDocument::open_bounded(
             std::path::Path::new(path),
             None,
-            4 * 1024 * 1024,
+            limits.max_text_bytes,
             io,
         )
-        .map_err(|error| match error {
-            fastra_document::Error::NotText => language
-                .text(
-                    "Binär-/Abschnittsdateien sind kein vollständiger Textvergleich.",
-                    "Binary/section files are not a complete text comparison.",
-                )
-                .into(),
-            fastra_document::Error::Snapshot(fastra_io::Error::Limit) => language
-                .text(
-                    "Die Vergleichsdatei überschreitet 4 MiB.",
-                    "The comparison file exceeds 4 MiB.",
-                )
-                .into(),
-            error => error.to_string(),
-        })
+        .map_err(|error| diff_view::document_error(language, error))
     };
     let left = load(&request.left_path)?;
     let right = load(&request.right_path)?;
-    if left.text().len() + right.text().len() > 4 * 1024 * 1024 {
-        return Err(language
-            .text(
-                "Die vollständige Vergleichsansicht ist auf 4 MiB Text begrenzt.",
-                "The complete comparison view is limited to 4 MiB of text.",
-            )
-            .into());
-    }
     let snap = |side: &str, text: &str| fastra_diff::TextSnapshot {
         document_id: side.into(),
         revision: 0,
@@ -353,27 +332,67 @@ fn compute(
         snap("right", right.text()),
         0,
         Default::default(),
-        fastra_diff::Limits {
-            max_lines: 5000,
-            max_report_bytes: 2 * 1024 * 1024,
-            max_output_bytes: 4 * 1024 * 1024,
-            ..Default::default()
-        },
+        limits,
         cancel,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| diff_view::diff_error(language, error))?;
     let data = super::diff_view::ReadOnlyData::prepare(
         &comparison,
-        [&left, &right],
         [
-            std::path::PathBuf::from(&request.left_path),
-            std::path::PathBuf::from(&request.right_path),
+            Some(std::path::PathBuf::from(&request.left_path)),
+            Some(std::path::PathBuf::from(&request.right_path)),
         ],
+        [&left, &right].map(|file| fastra_io::FileIdentity {
+            device: file.identity().device(),
+            inode: file.identity().inode(),
+        }).to_vec(),
         &[request.left_label.clone(), request.right_label.clone()],
         language,
         cancel,
     )?;
-    left.verify_current(io).map_err(|e| e.to_string())?;
-    right.verify_current(io).map_err(|e| e.to_string())?;
+    left.verify_current(io)
+        .map_err(|error| diff_view::document_error(language, error))?;
+    right
+        .verify_current(io)
+        .map_err(|error| diff_view::document_error(language, error))?;
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fmt::Write, fs};
+
+    #[test]
+    fn external_comparison_accepts_ten_thousand_lines_per_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let left = directory.path().join("left.txt");
+        let right = directory.path().join("right.txt");
+        let mut original = String::new();
+        let mut modified = String::new();
+        for line in 0..10_000 {
+            writeln!(original, "row {line:05} value original line").unwrap();
+            let value = if line % 83 == 0 { "revised!" } else { "original" };
+            writeln!(modified, "row {line:05} value {value} line").unwrap();
+        }
+        fs::write(&left, original).unwrap();
+        fs::write(&right, modified).unwrap();
+        let request = Request::parse(
+            &[
+                "--".into(),
+                left.to_str().unwrap().into(),
+                right.to_str().unwrap().into(),
+            ],
+            directory.path(),
+        )
+        .unwrap()
+        .unwrap();
+        compute(
+            &request,
+            &fastra_core::Cancellation::default(),
+            &fastra_diff::Cancellation::default(),
+            Language(false),
+        )
+        .unwrap();
+    }
 }

@@ -12751,19 +12751,22 @@
       group: "block",
       attrs: {
         ...blockOriginAttrs(),
-        tight: { default: true }
+        tight: { default: true },
+        mdBulletMarker: { default: null }
       },
       parseDOM: [{
         tag: "ul",
         getAttrs(dom) {
+          const marker = dom.getAttribute("data-md-bullet-marker");
           return {
             ...readBlockOrigin(dom),
-            tight: !dom.querySelector(":scope > li > p")
+            tight: !dom.querySelector(":scope > li > p"),
+            mdBulletMarker: ["+", "-", "*"].includes(marker) ? marker : null
           };
         }
       }],
-      toDOM() {
-        return ["ul", 0];
+      toDOM(node) {
+        return node.attrs.mdBulletMarker ? ["ul", { "data-md-bullet-marker": node.attrs.mdBulletMarker }, 0] : ["ul", 0];
       }
     },
     ordered_list: {
@@ -13423,17 +13426,6 @@
       content: children
     };
   }
-  function canonicalGroupStructure(nodes2) {
-    function nodeSignature(node) {
-      if (node.isText) return "";
-      if (node.type.name === "hard_break") return "(BR)";
-      if (node.isLeaf) return `(${node.type.name})`;
-      const inner = [];
-      node.content.forEach((child) => inner.push(nodeSignature(child)));
-      return `(${node.type.name}${inner.join("")})`;
-    }
-    return nodes2.map(nodeSignature).join("");
-  }
   function findUnusedSentinel(text) {
     for (const ch of ["\uE001", "\uE002", "\uF001", "\uF002"]) {
       if (!text.includes(ch)) return ch;
@@ -13526,6 +13518,16 @@
         const subHolder = ownerDocument.createElement("div");
         while (child.firstChild) subHolder.appendChild(child.firstChild);
         normalizeLooseBlankDivs(subHolder);
+        const original = blockMap.get(blockId);
+        if (original?.bulletMarkers?.length) {
+          const lists = subHolder.querySelectorAll("ul");
+          if (lists.length === original.bulletMarkers.length) {
+            lists.forEach((list, index) => {
+              const marker = original.bulletMarkers[index];
+              if (["+", "-", "*"].includes(marker)) list.setAttribute("data-md-bullet-marker", marker);
+            });
+          }
+        }
         const parsedSub = subHolder.childNodes.length ? parseWithInlineCodeSpaces(subHolder, pmParser) : schema2.nodes.doc.create(null, schema2.nodes.paragraph.create({ mdEmpty: true }));
         const group = [];
         const total = parsedSub.content.childCount;
@@ -13534,7 +13536,6 @@
           group.push(stamped);
           topNodes.push(stamped);
         });
-        const original = blockMap.get(blockId);
         if (original) {
           const escapeSelector = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(blockId) : blockId.replace(/([^\w-])/g, "\\$1");
           const origDomNode = container.querySelector(`[data-md-block="${escapeSelector}"]`);
@@ -13542,7 +13543,6 @@
           parsedGroups.set(blockId, {
             nodes: group,
             canonicalSnapshot: JSON.stringify(group.map(canonicalNodeSnapshot)),
-            structure: canonicalGroupStructure(group),
             ignoredHeadings
           });
         }
@@ -13567,7 +13567,6 @@
           parsedGroups.set(bid, {
             nodes: [stamped],
             canonicalSnapshot: JSON.stringify([canonicalNodeSnapshot(stamped)]),
-            structure: canonicalGroupStructure([stamped]),
             ignoredHeadings: []
           });
         });
@@ -14113,7 +14112,8 @@
       return { orderedDelimiter, bulletMarker: "-" };
     }
     if (node.type.name === "bullet_list") {
-      const bulletMarker = state.kind === "bullet" && state.bulletMarker === "-" ? "*" : "-";
+      const preferred = node.attrs.mdBulletMarker || "-";
+      const bulletMarker = state.kind === "bullet" && state.bulletMarker === preferred ? preferred === "-" ? "*" : "-" : preferred;
       state.kind = "bullet";
       state.bulletMarker = bulletMarker;
       return { orderedDelimiter: ".", bulletMarker };
@@ -14121,7 +14121,59 @@
     state.kind = null;
     return { orderedDelimiter: ".", bulletMarker: "-" };
   }
-  function serializeBlockNode(node, { opaqueSources = {}, protect = null, insideContainer = false, orderedDelimiter = ".", bulletMarker = "-" } = {}) {
+  function preserveNestedOutdent(original, list) {
+    const before = original?.list;
+    if (!before?.sameMarkup(list) || list.childCount !== before.childCount + 1) return null;
+    let parentIndex = 0;
+    while (parentIndex < before.childCount && before.child(parentIndex).eq(list.child(parentIndex))) parentIndex++;
+    if (parentIndex === before.childCount) return null;
+    const parent = before.child(parentIndex);
+    const updated = list.child(parentIndex);
+    const nested = parent.lastChild;
+    const remaining = updated.lastChild;
+    if (!parent.sameMarkup(updated) || parent.childCount !== 2 || updated.childCount !== 2 || !parent.firstChild.eq(updated.firstChild) || nested.type.name !== "ordered_list" || !nested.sameMarkup(remaining) || nested.childCount !== remaining.childCount + 1 || !nested.lastChild.eq(list.child(parentIndex + 1))) return null;
+    for (let index = 0; index < remaining.childCount; index++) {
+      if (!nested.child(index).eq(remaining.child(index))) return null;
+    }
+    for (let index = parentIndex + 1; index < before.childCount; index++) {
+      if (!before.child(index).eq(list.child(index + 1))) return null;
+    }
+    const lines = original.source.split(/(\r\n|\n|\r)/);
+    let lineIndex = 0;
+    function readItem(item, marker) {
+      if (item.attrs.task !== null || item.firstChild.type.name !== "paragraph") return null;
+      while (lineIndex < lines.length && /^[ \t]*$/.test(lines[lineIndex])) lineIndex += 2;
+      const index = lineIndex;
+      const match = lines[index]?.match(marker);
+      if (!match || match[2] !== serializeBlockNode(item.firstChild)) return null;
+      lineIndex += 2;
+      return { index, prefix: match[1], text: match[2] };
+    }
+    let liftedLine = null;
+    let parentPrefix = "";
+    for (let index = 0; index < before.childCount; index++) {
+      const item = before.child(index);
+      const row = readItem(item, /^( {0,3}[-+*] {1,4})(\S.*)$/);
+      if (!row) return null;
+      if (index !== parentIndex) {
+        if (item.childCount !== 1) return null;
+        continue;
+      }
+      parentPrefix = row.prefix;
+      for (let child = 0; child < nested.childCount; child++) {
+        const item2 = nested.child(child);
+        if (item2.childCount !== 1) return null;
+        const previousLine = liftedLine;
+        liftedLine = readItem(item2, /^( +\d{1,9}[.)] {1,4})(\S.*)$/);
+        if (!liftedLine) return null;
+        if (child === nested.childCount - 1 && liftedLine.index - previousLine?.index !== 2) return null;
+      }
+    }
+    if (!liftedLine || lines.slice(lineIndex).some((line) => /\S/.test(line))) return null;
+    lines[liftedLine.index] = parentPrefix + liftedLine.text;
+    return lines.join("");
+  }
+  function serializeBlockNode(node, { opaqueSources = {}, protect = null, insideContainer = false, orderedDelimiter = ".", bulletMarker = node.attrs.mdBulletMarker || "-" } = {}) {
     switch (node.type.name) {
       case "blank_line":
         return node.content.size > 0 ? serializeInline(node.content, { opaqueSources, protect }) : "  ";
@@ -14360,6 +14412,16 @@ $$`;
             idx += total;
             continue;
           }
+          const outdentedSource = total === 1 ? preserveNestedOutdent(original, node) : null;
+          if (outdentedSource !== null) {
+            usedOrigins.add(fullId);
+            emitHiddenForBlock(fullId);
+            output += outdentedSource;
+            updateListState(listState, node, outdentedSource);
+            prevBlockWasVerbatim = true;
+            idx++;
+            continue;
+          }
         }
       }
       for (const originId of collectBlockOrigins(node)) {
@@ -14386,8 +14448,8 @@ $$`;
           let text2 = ending !== "\n" ? rendered2.replace(/\r\n?|\n/g, ending) : rendered2;
           text2 = protector.restore(text2);
           const rawTail2 = original.source.match(/[\r\n]*$/)?.[0] ?? "";
-          const needsSeparator = idx + total < topNodes.length && lineEndingCount(rawTail2) < 2;
-          const suffix = !needsSeparator && canonicalGroupStructure(group) === original.structure ? rawTail2 : ending + ending;
+          const hasNext2 = idx + total < topNodes.length;
+          const suffix = hasNext2 && lineEndingCount(rawTail2) < 2 ? ending + ending : rawTail2;
           output += text2 + suffix;
           prevBlockWasVerbatim = false;
           idx += total;
@@ -14417,11 +14479,9 @@ $$`;
       const rawLineCount = lineEndingCount(rawTail);
       const safeTail = hasNext && rawLineCount < 2 ? ending + ending : rawTail;
       if (original && total === 1 && !isSplitSingleOrigin) {
-        const suffix = canonicalGroupStructure([node]) === original.structure ? safeTail : ending + ending;
-        output += text + suffix;
+        output += text + safeTail;
       } else if (isSplitSingleOrigin && !hasNext && original) {
-        const tailSuffix = canonicalGroupStructure([node]) === original.structure ? rawTail : ending + ending;
-        output += text + tailSuffix;
+        output += text + rawTail;
       } else {
         output += text ? `${text}${ending}${ending}` : ending;
       }
@@ -18280,8 +18340,8 @@ $$`;
         if (parsed) {
           targetOriginals.set(block.id, {
             source: block.source,
+            list: parsed.nodes.length === 1 && parsed.nodes[0].type === schema.nodes.bullet_list ? parsed.nodes[0] : null,
             canonicalSnapshot: parsed.canonicalSnapshot,
-            structure: parsed.structure,
             context,
             ignoredHeadings: parsed.ignoredHeadings
           });

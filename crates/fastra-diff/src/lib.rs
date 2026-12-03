@@ -34,6 +34,10 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone, Default)]
 pub struct Cancellation(Arc<AtomicBool>);
 impl Cancellation {
+    pub fn from_shared_flag(flag: Arc<AtomicBool>) -> Self {
+        Self(flag)
+    }
+
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
     }
@@ -522,16 +526,54 @@ impl Comparison {
         self.left.text == self.right.text
     }
     pub fn content(&self, left: bool, number: usize) -> Option<&str> {
-        if left {
-            self.left_lines
-                .get(number.checked_sub(1)?)
-                .map(|l| &self.left.text[l.content.clone()])
-        } else {
-            self.right_lines
-                .get(number.checked_sub(1)?)
-                .map(|l| &self.right.text[l.content.clone()])
-        }
+        let text = if left { &self.left.text } else { &self.right.text };
+        text.get(self.content_range(left, number)?)
     }
+    /// Das ursprüngliche Ende einer 1-basierten Diff-Zeile, einschließlich leerem EOF.
+    pub fn line_ending(&self, left: bool, number: usize) -> Option<&str> {
+        let (lines, source) = if left {
+            (&self.left_lines, &self.left)
+        } else {
+            (&self.right_lines, &self.right)
+        };
+        source.text.get(lines.get(number.checked_sub(1)?)?.terminator.clone())
+    }
+    /// Bytebereich einer 1-basierten Diff-Zeile ohne Zeilenende.
+    pub fn content_range(&self, left: bool, number: usize) -> Option<Range<usize>> {
+        let lines = if left { &self.left_lines } else { &self.right_lines };
+        lines.get(number.checked_sub(1)?).map(|line| line.content.clone())
+    }
+    /// Projiziert eine geprüfte UTF-16-Auswahl auf reale Diff-Zeilen und
+    /// ihre nullbasierten Skalarspalten. Umbrüche bleiben eigene Zielstellen.
+    pub fn review_spans(
+        &self, left: bool, selection: Range<usize>, cancel: &Cancellation,
+    ) -> Result<Vec<(usize, Range<usize>)>, Error> {
+        let (lines, text) = if left {
+            (&self.left_lines, &self.left.text)
+        } else {
+            (&self.right_lines, &self.right.text)
+        };
+        let mut spans = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            cancel.check()?;
+            if line.utf16_terminator.end <= selection.start { continue; }
+            if line.utf16_content.start >= selection.end { break; }
+            let start = selection.start.saturating_sub(line.utf16_content.start);
+            let stop = selection.end.saturating_sub(line.utf16_content.start);
+            let content = &text[line.content.clone()];
+            let column = |target: usize| {
+                let mut units = 0;
+                content.chars().take_while(|character| {
+                    let before = units;
+                    units += character.len_utf16();
+                    before < target
+                }).count()
+            };
+            spans.push((index + 1, column(start)..column(stop)));
+        }
+        Ok(spans)
+    }
+
     fn current(
         &self,
         left: &TextSnapshot,

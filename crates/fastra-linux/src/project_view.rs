@@ -4,8 +4,8 @@ use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
-    ffi::CString,
-    fs::{self, File},
+    ffi::{CString, OsStr},
+    fs::{self, File, Metadata},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::{
@@ -26,6 +26,9 @@ mod recent_projects;
 const MAX_ENTRIES: usize = 4000;
 const MAX_DEPTH: usize = 32;
 const MAX_NAMES: usize = 1024 * 1024;
+const MAX_DIRECT_ENTRIES: usize = 20_000;
+const MAX_DIRECT_NAMES: usize = 4 * 1024 * 1024;
+const DIRECTORY_PAGE_SIZE: usize = 250;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Entry {
     relative: PathBuf,
@@ -34,12 +37,110 @@ struct Entry {
     openable: bool,
     identity: (u64, u64, u64, i64, i64),
 }
+impl Entry {
+    fn new(relative: PathBuf, depth: usize, metadata: &Metadata) -> Self {
+        Self {
+            relative,
+            depth,
+            directory: metadata.is_dir(),
+            openable: metadata.is_file(),
+            identity: (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.len(),
+                metadata.mtime(),
+                metadata.mtime_nsec(),
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct OpenDirectory {
+    root: RootBinding,
+    ancestors: Vec<Entry>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DirectDirectory {
+    relative: PathBuf,
+    issue: Option<DirectIssue>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DirectIssue {
+    Size,
+    Time,
+    Unreadable(String),
+}
+
+impl DirectIssue {
+    fn message(&self, lang: super::Language) -> String {
+        match self {
+            Self::Size => lang.text(
+                "Der Ordner überschreitet 20.000 Einträge oder 4 MiB Dateinamen.",
+                "The folder exceeds 20,000 entries or 4 MiB of file names.",
+            ).into(),
+            Self::Time => lang.text(
+                "Der Ordner konnte innerhalb von zwei Sekunden nicht vollständig gelesen werden.",
+                "The folder could not be fully read within two seconds.",
+            ).into(),
+            Self::Unreadable(error) => format!(
+                "{} {error}",
+                lang.text("Ordner nicht vollständig gelesen.", "Folder not completely read."),
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TreeLimit {
+    Entries,
+    Depth,
+    Time,
+}
+
+impl TreeLimit {
+    fn message(self, lang: super::Language) -> &'static str {
+        match self {
+            Self::Entries => lang.text(
+                "Der vollständige Baum überschreitet 4.000 Einträge oder 1 MiB Dateinamen.",
+                "The full tree exceeds 4,000 entries or 1 MiB of file names.",
+            ),
+            Self::Depth => lang.text(
+                "Der vollständige Baum hat mehr als 32 Ordnerebenen.",
+                "The full tree exceeds 32 folder levels.",
+            ),
+            Self::Time => lang.text(
+                "Der vollständige Baum konnte innerhalb von zwei Sekunden nicht gelesen werden.",
+                "The full tree could not be read within two seconds.",
+            ),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum TreeError {
+    Limit(TreeLimit),
+    Other(String),
+}
+
+impl From<String> for TreeError {
+    fn from(error: String) -> Self { Self::Other(error) }
+}
+impl From<&str> for TreeError {
+    fn from(error: &str) -> Self { Self::Other(error.into()) }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct Tree {
     root: PathBuf,
     identity: (u64, u64),
     entries: Vec<Entry>,
     issues: Vec<String>,
+    branch_limit: Option<TreeLimit>,
+    opened: HashSet<PathBuf>,
+    direct: Option<DirectDirectory>,
 }
 pub(super) fn display(path: &Path) -> String {
     match path.to_str() {
@@ -56,21 +157,154 @@ pub(super) fn display(path: &Path) -> String {
         None => support::bytes(path.as_os_str().as_bytes()),
     }
 }
+#[cfg(test)]
 fn scan(path: &Path, hidden: bool, cancel: &AtomicBool) -> Result<Tree, String> {
+    scan_directories(path, hidden, cancel, None).map_err(|error| match error {
+        TreeError::Limit(limit) => limit.message(super::Language(false)).to_owned(),
+        TreeError::Other(text) => text,
+    })
+}
+
+#[cfg(test)]
+fn scan_directories(
+    path: &Path,
+    hidden: bool,
+    cancel: &AtomicBool,
+    expanded: Option<&HashSet<PathBuf>>,
+) -> Result<Tree, TreeError> {
+    let (root, file) = open_project_root(path)?;
+    scan_bound_directory(&root, file, hidden, cancel, expanded)
+}
+
+fn open_project_root(path: &Path) -> Result<(RootBinding, File), TreeError> {
     fastra_io::check_runtime_path(path).map_err(|e| e.to_string())?;
-    let root = fs::canonicalize(path).map_err(|e| e.to_string())?;
+    let canonical = fs::canonicalize(path).map_err(|e| e.to_string())?;
+    fastra_io::check_runtime_path(&canonical).map_err(|e| e.to_string())?;
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&root)
+        .open(&canonical)
         .map_err(|e| e.to_string())?;
     fastra_io::check_runtime_file(&file).map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
+    Ok((RootBinding { path: canonical, identity: (meta.dev(), meta.ino()) }, file))
+}
+
+fn open_child_directory(directory: &File, name: &OsStr) -> std::io::Result<File> {
+    let name = CString::new(name.as_bytes())
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    // Gehaltene Verzeichnisdeskriptoren verhindern das Folgen ausgetauschter Symlinks.
+    let fd = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+fn open_checked_directory(root: &File, trail: &[Entry]) -> Result<File, String> {
+    let mut directory = root.try_clone().map_err(|error| error.to_string())?;
+    for entry in trail {
+        let name = entry.relative.file_name().ok_or("Invalid folder name")?;
+        directory = open_child_directory(&directory, name).map_err(|error| error.to_string())?;
+        fastra_io::check_runtime_file(&directory).map_err(|error| error.to_string())?;
+        let metadata = directory.metadata().map_err(|error| error.to_string())?;
+        if (metadata.dev(), metadata.ino()) != (entry.identity.0, entry.identity.1) {
+            return Err("Directory identity changed".into());
+        }
+    }
+    Ok(directory)
+}
+
+fn order_component(directory: bool, name: &OsStr) -> (bool, String, Vec<u8>) {
+    (!directory, display(Path::new(name)).to_lowercase(), name.as_bytes().to_vec())
+}
+
+fn scan_direct_index(
+    root: &RootBinding,
+    root_file: &File,
+    trail: &[Entry],
+    hidden: bool,
+    cancel: &AtomicBool,
+) -> Result<Tree, TreeError> {
+    let relative = trail.last().map(|entry| entry.relative.clone()).unwrap_or_default();
+    let read = || -> Result<Vec<Entry>, DirectIssue> {
+        let error = |error: std::io::Error| DirectIssue::Unreadable(error.to_string());
+        let start = Instant::now();
+        let directory = open_checked_directory(root_file, trail).map_err(DirectIssue::Unreadable)?;
+        let stamp = |metadata: &Metadata| (metadata.mtime(), metadata.mtime_nsec(), metadata.ctime(), metadata.ctime_nsec());
+        let before = stamp(&directory.metadata().map_err(error)?);
+        let fdpath = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
+        let mut entries = Vec::new();
+        let mut names = 0;
+        for item in fs::read_dir(&fdpath).map_err(error)? {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(DirectIssue::Unreadable("Cancelled".into()));
+            }
+            if start.elapsed() > Duration::from_secs(2) {
+                return Err(DirectIssue::Time);
+            }
+            let name = item.map_err(error)?.file_name();
+            if !hidden && name.as_bytes().first() == Some(&b'.') {
+                continue;
+            }
+            names += name.as_bytes().len();
+            if entries.len() >= MAX_DIRECT_ENTRIES || names > MAX_DIRECT_NAMES {
+                return Err(DirectIssue::Size);
+            }
+            let child = relative.join(&name);
+            fastra_io::check_runtime_path(&root.path.join(&child))
+                .map_err(|error| DirectIssue::Unreadable(error.to_string()))?;
+            let metadata = fs::symlink_metadata(fdpath.join(&name)).map_err(error)?;
+            entries.push(Entry::new(child, 0, &metadata));
+        }
+        let current = open_checked_directory(root_file, trail).map_err(DirectIssue::Unreadable)?;
+        if stamp(&current.metadata().map_err(error)?) != before {
+            return Err(DirectIssue::Unreadable("Directory changed while reading".into()));
+        }
+        entries.sort_by_cached_key(|entry| order_component(entry.directory, entry.relative.file_name().unwrap()));
+        Ok(entries)
+    };
+    let result = read();
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    root.validate()?;
+    let (entries, issue) = match result {
+        Ok(entries) => (entries, None),
+        Err(issue) => (Vec::new(), Some(issue)),
+    };
+    Ok(Tree {
+        root: root.path.clone(),
+        identity: root.identity,
+        entries,
+        issues: Vec::new(),
+        branch_limit: Some(TreeLimit::Entries),
+        opened: HashSet::new(),
+        direct: Some(DirectDirectory { relative, issue }),
+    })
+}
+
+fn scan_bound_directory(
+    root: &RootBinding,
+    file: File,
+    hidden: bool,
+    cancel: &AtomicBool,
+    expanded: Option<&HashSet<PathBuf>>,
+) -> Result<Tree, TreeError> {
     let mut tree = Tree {
-        root,
-        identity: (meta.dev(), meta.ino()),
+        root: root.path.clone(),
+        identity: root.identity,
         entries: Vec::new(),
         issues: Vec::new(),
+        branch_limit: None,
+        opened: HashSet::new(),
+        direct: None,
     };
     let started = Instant::now();
     let mut names = 0;
@@ -80,12 +314,13 @@ fn scan(path: &Path, hidden: bool, cancel: &AtomicBool) -> Result<Tree, String> 
         depth: usize,
         tree: &mut Tree,
         hidden: bool,
+        expanded: Option<&HashSet<PathBuf>>,
         budget: (&AtomicBool, Instant, &mut usize),
-    ) -> Result<(), String> {
+    ) -> Result<(), TreeError> {
         let (cancel, started, names) = budget;
         fastra_io::check_runtime_file(&file).map_err(|e| e.to_string())?;
         if depth > MAX_DEPTH {
-            return Err("Depth limit: 32".into());
+            return Err(TreeError::Limit(TreeLimit::Depth));
         }
         let fdpath = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
         let mut children = Vec::new();
@@ -94,7 +329,7 @@ fn scan(path: &Path, hidden: bool, cancel: &AtomicBool) -> Result<Tree, String> 
                 return Err("Cancelled".into());
             }
             if started.elapsed() > Duration::from_secs(2) {
-                return Err("Scan time limit: 2 seconds".into());
+                return Err(TreeError::Limit(TreeLimit::Time));
             }
             let item = item.map_err(|e| e.to_string())?;
             let name = item.file_name();
@@ -104,7 +339,7 @@ fn scan(path: &Path, hidden: bool, cancel: &AtomicBool) -> Result<Tree, String> 
             }
             *names += name.as_bytes().len();
             if tree.entries.len() + children.len() >= MAX_ENTRIES || *names > MAX_NAMES {
-                return Err("Tree limit: 4000 entries / 1 MiB names".into());
+                return Err(TreeError::Limit(TreeLimit::Entries));
             }
             let meta = fs::symlink_metadata(fdpath.join(&name)).map_err(|e| e.to_string())?;
             children.push((name, meta));
@@ -119,47 +354,22 @@ fn scan(path: &Path, hidden: bool, cancel: &AtomicBool) -> Result<Tree, String> 
                 return Err("Cancelled".into());
             }
             if tree.entries.len() >= MAX_ENTRIES {
-                return Err("Tree limit: 4000 entries".into());
+                return Err(TreeError::Limit(TreeLimit::Entries));
             }
             let child = relative.join(&name);
             let directory = meta.is_dir();
-            tree.entries.push(Entry {
-                relative: child.clone(),
-                depth,
-                directory,
-                openable: meta.is_file(),
-                identity: (
-                    meta.dev(),
-                    meta.ino(),
-                    meta.len(),
-                    meta.mtime(),
-                    meta.mtime_nsec(),
-                ),
-            });
-            if directory {
-                let name = CString::new(name.as_bytes()).map_err(|e| e.to_string())?;
-                // Gehaltene Verzeichnisdeskriptoren verhindern das Folgen ausgetauschter Symlinks.
-                let fd = unsafe {
-                    libc::openat(
-                        file.as_raw_fd(),
-                        name.as_ptr(),
-                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                    )
+            tree.entries.push(Entry::new(child.clone(), depth, &meta));
+            if directory && expanded.is_none_or(|paths| paths.contains(&child)) {
+                let childfile = match open_child_directory(&file, &name) {
+                    Ok(file) => file,
+                    Err(error) => {
+                        if tree.issues.len() >= 32 {
+                            return Err("Too many unreadable directories (32)".into());
+                        }
+                        tree.issues.push(format!("{}: {error}", display(&child)));
+                        continue;
+                    }
                 };
-                if fd < 0 {
-                    if tree.issues.len() >= 32 {
-                        return Err("Too many unreadable directories (32)".into());
-                    }
-                    if tree.issues.len() < 32 {
-                        tree.issues.push(format!(
-                            "{}: {}",
-                            display(&child),
-                            std::io::Error::last_os_error()
-                        ));
-                    }
-                    continue;
-                }
-                let childfile = unsafe { File::from_raw_fd(fd) };
                 fastra_io::check_runtime_file(&childfile).map_err(|e| e.to_string())?;
                 let m = childfile.metadata().map_err(|e| e.to_string())?;
                 if m.dev() != meta.dev() || m.ino() != meta.ino() {
@@ -171,25 +381,90 @@ fn scan(path: &Path, hidden: bool, cancel: &AtomicBool) -> Result<Tree, String> 
                     depth + 1,
                     tree,
                     hidden,
+                    expanded,
                     (cancel, started, names),
                 )?;
             }
         }
+        if expanded.is_some() && depth > 0 { tree.opened.insert(relative.to_path_buf()); }
         Ok(())
     }
-    walk(
+    let traversed = walk(
         file,
         Path::new(""),
         0,
         &mut tree,
         hidden,
+        expanded,
         (cancel, started, &mut names),
-    )?;
-    let after = fs::metadata(&tree.root).map_err(|e| e.to_string())?;
-    if (after.dev(), after.ino()) != tree.identity {
-        return Err("Project root changed during scan".into());
-    }
+    );
+    root.validate()?;
+    traversed?;
     Ok(tree)
+}
+
+fn read_view_tree(
+    path: &Path,
+    hidden: bool,
+    cancel: &AtomicBool,
+    previous_limit: Option<(RootBinding, TreeLimit)>,
+    expanded: &HashSet<PathBuf>,
+    browse: Option<&OpenDirectory>,
+    expanding: Option<&OpenDirectory>,
+) -> Result<Tree, TreeError> {
+    let (root, file) = open_project_root(path)?;
+    if let Some(browse) = browse.filter(|browse| browse.root == root && !browse.ancestors.is_empty()) {
+        return scan_direct_index(&root, &file, &browse.ancestors, hidden, cancel);
+    }
+    let read = |expanded| {
+        let copy = file.try_clone().map_err(|error| error.to_string())?;
+        scan_bound_directory(&root, copy, hidden, cancel, expanded)
+    };
+    let known = previous_limit.filter(|(previous, _)| *previous == root).map(|(_, limit)| limit);
+    let first_limit = if let Some(limit) = known {
+        limit
+    } else {
+        match read(None) {
+            Ok(tree) => return Ok(tree),
+            Err(TreeError::Limit(limit)) => limit,
+            Err(error) => return Err(error),
+        }
+    };
+    let collapsed = HashSet::new();
+    let mut listing = read(Some(expanded));
+    let mut root_limited = expanded.is_empty();
+    if matches!(listing, Err(TreeError::Limit(_))) && !expanded.is_empty() {
+        match read(Some(&collapsed)) {
+            Ok(tree) if known.is_none() => listing = Ok(tree),
+            Ok(_) => {},
+            Err(error) => { listing = Err(error); root_limited = true; }
+        }
+    }
+    match listing {
+        Ok(mut tree) => {
+            tree.branch_limit = Some(first_limit);
+            Ok(tree)
+        }
+        Err(TreeError::Limit(TreeLimit::Entries)) if root_limited => {
+            scan_direct_index(&root, &file, &[], hidden, cancel)
+        }
+        Err(TreeError::Limit(limit)) if root_limited => {
+            // Ein begrenzter Baum liefert keine Teilliste. Die Projektsuche
+            // enumeriert die separat gebundene Wurzel mit ihren eigenen Grenzen.
+            Ok(Tree {
+                root: root.path, identity: root.identity, entries: Vec::new(), issues: Vec::new(),
+                branch_limit: Some(limit), opened: HashSet::new(), direct: None,
+            })
+        }
+        Err(TreeError::Limit(limit)) => {
+            if let Some(target) = expanding.filter(|target| target.root == root) {
+                scan_direct_index(&root, &file, &target.ancestors, hidden, cancel)
+            } else {
+                Err(TreeError::Limit(limit))
+            }
+        }
+        result => result,
+    }
 }
 fn validate_loaded(
     root: &Path,
@@ -319,8 +594,8 @@ pub(super) fn search(ui: &Rc<Ui>) {
     } else {
         open(ui);
         ui.status.set_text(ui.lang.text(
-            "Projektordner wählen und vollständigen Baum abwarten. Danach Projekt durchsuchen.",
-            "Choose a project folder and wait for its complete tree. Then search the project.",
+            "Projektordner wählen. Danach Projekt durchsuchen.",
+            "Choose a project folder. Then search the project.",
         ));
     }
 }
@@ -331,11 +606,19 @@ pub(super) struct State {
     hidden: gtk::CheckButton,
     filter: gtk::Entry,
     filter_status: gtk::Label,
+    directory_controls: gtk::Box,
+    directory_up: gtk::Button,
+    page_previous: gtk::Button,
+    page_next: gtk::Button,
     list: gtk::ListBox,
+    list_scroll: gtk::ScrolledWindow,
     rows: RefCell<Vec<(PathBuf, gtk::glib::WeakRef<gtk::Button>)>>,
     status: gtk::Label,
     tree: RefCell<Option<Tree>>,
     collapsed: RefCell<HashSet<PathBuf>>,
+    browse: RefCell<Option<OpenDirectory>>,
+    expanding: RefCell<Option<OpenDirectory>>,
+    page: Cell<usize>,
     generation: Cell<u64>,
     request: Cell<u64>,
     busy: Cell<bool>,
@@ -441,6 +724,8 @@ impl State {
         self.path.set_text(&display(&path));
         self.setting_path.set(false);
         self.collapsed.borrow_mut().clear();
+        self.browse.borrow_mut().take();
+        self.page.set(0);
         self.paused.set(false);
         self.invalidate();
         self.refresh();
@@ -466,12 +751,17 @@ impl State {
             gtk::glib::ControlFlow::Continue
         });
     }
-    fn invalidate(&self) {
+    fn retire_scan(&self) {
         self.cancel.borrow().store(true, Ordering::Relaxed);
-        self.generation.set(self.generation.get() + 1);
         self.request.set(self.request.get() + 1);
+    }
+    fn invalidate(&self) {
+        self.retire_scan();
+        self.expanding.borrow_mut().take();
+        self.generation.set(self.generation.get() + 1);
         self.tree.borrow_mut().take();
         self.filter_status.set_visible(false);
+        self.directory_controls.set_visible(false);
         while let Some(child) = self.list.first_child() {
             self.list.remove(&child);
         }
@@ -488,6 +778,19 @@ impl State {
             return;
         }
         let hidden = self.hidden.is_active();
+        let tree = self.tree.borrow();
+        let previous_limit = tree.as_ref().and_then(|tree| tree.branch_limit.map(|limit| {
+            (RootBinding { path: tree.root.clone(), identity: tree.identity }, limit)
+        }));
+        let had_limit = previous_limit.is_some();
+        let browse = self.browse.borrow().clone();
+        let expanding = self.expanding.borrow().clone();
+        let collapsed = self.collapsed.borrow();
+        let expanded: HashSet<_> = tree.iter().filter(|tree| tree.direct.is_none()).flat_map(|tree| tree.entries.iter())
+            .filter(|entry| entry.directory && !collapsed.contains(&entry.relative))
+            .map(|entry| entry.relative.clone()).collect();
+        drop(tree);
+        drop(collapsed);
         let request = self.request.get() + 1;
         self.request.set(request);
         self.busy.set(true);
@@ -498,21 +801,32 @@ impl State {
         self.status
             .set_text(ui.lang.text("Projekt wird gelesen …", "Reading project …"));
         support::background(
-            move || scan(&path, hidden, &cancel),
+            move || Ok(read_view_tree(
+                &path, hidden, &cancel, previous_limit, &expanded, browse.as_ref(), expanding.as_ref(),
+            )),
             move |result| {
                 let Some(state) = weak.upgrade() else { return };
                 state.busy.set(false);
                 if !state.window.is_visible()
                     || state.ui.upgrade().is_none_or(|ui| !ui.window.is_visible())
-                    || state.request.get() != request
                 {
                     return;
                 }
+                if state.request.get() != request {
+                    if !state.paused.get() {
+                        state.refresh();
+                    }
+                    return;
+                }
                 let Some(ui) = state.ui.upgrade() else { return };
+                let expanding = state.expanding.borrow_mut().take();
                 match result {
-                    Ok(tree) => {
-                        if state.tree.borrow().is_none() {
-                            state.collapsed.borrow_mut().extend(tree.entries.iter().filter(|entry| entry.directory).map(|entry| entry.relative.clone()));
+                    Ok(Ok(tree)) => {
+                        let tree_was_empty = state.tree.borrow().is_none();
+                        if tree.direct.is_none() && (tree_was_empty || tree.branch_limit.is_some()) {
+                            state.collapsed.borrow_mut().extend(tree.entries.iter()
+                                .filter(|entry| entry.directory && !tree.opened.contains(&entry.relative))
+                                .map(|entry| entry.relative.clone()));
                         }
                         let selected = RootBinding {
                             path: tree.root.clone(),
@@ -520,7 +834,18 @@ impl State {
                         };
                         if state.selected.borrow().as_ref() != Some(&selected) {
                             state.invalidate_root();
-                            *state.selected.borrow_mut() = Some(selected);
+                            state.browse.borrow_mut().take();
+                            state.page.set(0);
+                            *state.selected.borrow_mut() = Some(selected.clone());
+                        }
+                        let entering = expanding.filter(|target| target.root == selected
+                            && tree.direct.as_ref().is_some_and(|direct| {
+                                target.ancestors.last().is_some_and(|entry| entry.relative == direct.relative)
+                            }));
+                        let clear_filter = entering.is_some() && !state.filter.text().is_empty();
+                        if let Some(target) = entering {
+                            *state.browse.borrow_mut() = Some(target);
+                            state.page.set(0);
                         }
                         state.search_project.set_sensitive(true);
                         state.reveal.set_sensitive(!state.reveal_request.pending());
@@ -544,10 +869,35 @@ impl State {
                         if changed {
                             state.generation.set(state.generation.get() + 1);
                             *state.tree.borrow_mut() = Some(tree);
-                            state.render();
+                            if clear_filter {
+                                state.filter.set_text("");
+                            } else {
+                                state.render();
+                            }
                         }
                     }
-                    Err(error) => {
+                    Ok(Err(TreeError::Limit(limit))) if had_limit => {
+                        let current = state.tree.borrow();
+                        if let Some(tree) = current.as_ref() {
+                            state.collapsed.borrow_mut().extend(tree.entries.iter()
+                                .filter(|entry| entry.directory && !tree.opened.contains(&entry.relative))
+                                .map(|entry| entry.relative.clone()));
+                        }
+                        drop(current);
+                        state.render();
+                        let message = format!("{} {}", limit.message(ui.lang),
+                            ui.lang.text("Einen kleineren Ordner öffnen oder einen anderen schließen.",
+                                         "Open a smaller folder or close another folder."));
+                        state.status.set_text(&message);
+                        state.filter_status.set_text(&message);
+                        state.filter_status.set_visible(true);
+                    }
+                    result => {
+                        let error = match result {
+                            Ok(Err(TreeError::Other(error))) | Err(error) => error,
+                            Ok(Err(TreeError::Limit(limit))) => limit.message(ui.lang).into(),
+                            Ok(Ok(_)) => unreachable!(),
+                        };
                         state.invalidate_root();
                         state.selected.borrow_mut().take();
                         state.search_project.set_sensitive(false);
@@ -564,6 +914,53 @@ impl State {
             },
         );
     }
+    fn tree_branch(&self, entry: &Entry) -> Option<OpenDirectory> {
+        let tree = self.tree.borrow();
+        let tree = tree.as_ref()?;
+        let root = self.selected.borrow().clone()?;
+        let mut ancestors = entry.relative.ancestors().skip(1)
+            .take_while(|path| !path.as_os_str().is_empty())
+            .map(|path| tree.entries.iter().find(|ancestor| ancestor.directory && ancestor.relative == path).cloned())
+            .collect::<Option<Vec<_>>>()?;
+        ancestors.reverse();
+        ancestors.push(entry.clone());
+        Some(OpenDirectory { root, ancestors })
+    }
+
+    fn browse_to(self: &Rc<Self>, browse: OpenDirectory) {
+        *self.browse.borrow_mut() = (!browse.ancestors.is_empty()).then_some(browse);
+        self.page.set(0);
+        self.paused.set(false);
+        self.invalidate();
+        self.filter.set_text("");
+        self.refresh();
+    }
+
+    fn open_directory(self: &Rc<Self>, entry: Entry) {
+        let Some(root) = self.selected.borrow().clone() else { return };
+        let mut browse = self.browse.borrow().clone()
+            .filter(|browse| browse.root == root)
+            .unwrap_or(OpenDirectory { root, ancestors: Vec::new() });
+        let parent = browse.ancestors.last().map_or(Path::new(""), |entry| entry.relative.as_path());
+        if entry.relative.parent() != Some(parent) { return; }
+        browse.ancestors.push(entry);
+        self.browse_to(browse);
+    }
+
+    fn parent_directory(self: &Rc<Self>) {
+        let Some(mut browse) = self.browse.borrow().clone() else { return };
+        browse.ancestors.pop();
+        self.browse_to(browse);
+    }
+
+    fn change_page(self: &Rc<Self>, next: bool) {
+        let page = self.page.get();
+        self.page.set(if next { page + 1 } else { page.saturating_sub(1) });
+        self.generation.set(self.generation.get() + 1);
+        self.render();
+        self.list_scroll.vadjustment().set_value(0.0);
+    }
+
     fn render(self: &Rc<Self>) {
         self.rows.borrow_mut().clear();
         while let Some(child) = self.list.first_child() {
@@ -575,22 +972,44 @@ impl State {
         let filtering = !needle.is_empty();
         let mut files = 0;
         let mut matching_files = 0;
+        let direct = tree.direct.as_ref();
         let mut entries: Vec<_> = tree.entries.iter().collect();
-        // Nur die Darstellung wird sprachfreundlich sortiert. Der geprüfte
-        // Scan und sämtliche Dateibindungen behalten ihre unveränderten Pfade.
-        entries.sort_by_cached_key(|entry| {
-            let parts: Vec<_> = entry.relative.components().collect();
-            parts.iter().enumerate().map(|(index, part)| {
-                let directory = index + 1 < parts.len() || entry.directory;
-                (!directory, display(Path::new(part.as_os_str())).to_lowercase(), part.as_os_str().as_bytes().to_vec())
-            }).collect::<Vec<_>>()
-        });
+        let mut shown = None;
+        if let Some(directory) = direct {
+            if filtering {
+                entries.retain(|entry| display(Path::new(entry.relative.file_name().unwrap()))
+                    .to_lowercase().contains(&needle));
+            }
+            let count = entries.len();
+            let page = self.page.get().min(count.saturating_sub(1) / DIRECTORY_PAGE_SIZE);
+            self.page.set(page);
+            let start = page * DIRECTORY_PAGE_SIZE;
+            let end = (start + DIRECTORY_PAGE_SIZE).min(count);
+            shown = Some((start, end, count));
+            entries = entries[start..end].to_vec();
+            self.directory_up.set_visible(!directory.relative.as_os_str().is_empty());
+            self.page_previous.set_visible(count > DIRECTORY_PAGE_SIZE);
+            self.page_next.set_visible(count > DIRECTORY_PAGE_SIZE);
+            self.page_previous.set_sensitive(start > 0);
+            self.page_next.set_sensitive(end < count);
+            self.directory_controls.set_visible(!directory.relative.as_os_str().is_empty() || count > DIRECTORY_PAGE_SIZE);
+        } else {
+            self.directory_controls.set_visible(false);
+            // Nur die Darstellung wird sprachfreundlich sortiert. Der geprüfte
+            // Scan und sämtliche Dateibindungen behalten ihre unveränderten Pfade.
+            entries.sort_by_cached_key(|entry| {
+                let parts: Vec<_> = entry.relative.components().collect();
+                parts.iter().enumerate().map(|(index, part)| {
+                    order_component(index + 1 < parts.len() || entry.directory, part.as_os_str())
+                }).collect::<Vec<_>>()
+            });
+        }
         for entry in entries {
             files += usize::from(entry.openable);
-            if filtering && !display(&entry.relative).to_lowercase().contains(&needle) {
+            if direct.is_none() && filtering && !display(&entry.relative).to_lowercase().contains(&needle) {
                 continue;
             }
-            if !filtering
+            if direct.is_none() && !filtering
                 && entry
                     .relative
                     .ancestors()
@@ -603,7 +1022,7 @@ impl State {
             let text = format!(
                 "{} {}",
                 if entry.directory {
-                    if self.collapsed.borrow().contains(&entry.relative) {
+                    if direct.is_some() || self.collapsed.borrow().contains(&entry.relative) {
                         "▸"
                     } else {
                         "▾"
@@ -617,7 +1036,13 @@ impl State {
             );
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             row.set_margin_start((entry.depth * 16) as i32);
-            let disclosure = gtk::Image::from_icon_name(if entry.directory { if self.collapsed.borrow().contains(&entry.relative) { "pan-end-symbolic" } else { "pan-down-symbolic" } } else { "" });
+            let disclosure = gtk::Image::from_icon_name(if entry.directory {
+                if direct.is_some() || self.collapsed.borrow().contains(&entry.relative) {
+                    "pan-end-symbolic"
+                } else {
+                    "pan-down-symbolic"
+                }
+            } else { "" });
             disclosure.set_pixel_size(10); disclosure.set_size_request(10, -1); row.append(&disclosure);
             let image = gtk::Image::from_icon_name(if entry.directory { "fastra-folder-symbolic" } else { "fastra-file-symbolic" }); image.set_pixel_size(14); row.append(&image);
             let label = gtk::Label::new(Some(&display(Path::new(entry.relative.file_name().unwrap()))));
@@ -632,32 +1057,84 @@ impl State {
             button.set_sensitive(entry.directory || entry.openable);
             self.rows.borrow_mut().push((tree.root.join(&entry.relative), button.downgrade()));
             let entry = entry.clone();
+            let paged = direct.is_some();
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
                 let Some(state) = weak.upgrade() else { return };
-                if entry.directory {
-                    if !state.collapsed.borrow_mut().remove(&entry.relative) {
+                if entry.directory && paged {
+                    state.open_directory(entry.clone());
+                } else if entry.directory {
+                    let opening = state.collapsed.borrow_mut().remove(&entry.relative);
+                    if !opening {
                         state.collapsed.borrow_mut().insert(entry.relative.clone());
                     }
                     state.render();
+                    if state.tree.borrow().as_ref().is_some_and(|tree| tree.branch_limit.is_some()) {
+                        *state.expanding.borrow_mut() = if opening { state.tree_branch(&entry) } else { None };
+                        state.retire_scan();
+                        state.refresh();
+                    }
                 } else {
                     state.open_entry(&entry);
                 }
             });
             self.list.append(&button);
         }
-        if filtering {
-            if let Some(ui) = self.ui.upgrade() {
-                let text = match (ui.lang.0, tree.issues.is_empty()) {
+        if let Some(ui) = self.ui.upgrade() {
+            if let Some((directory, (start, end, count))) = direct.zip(shown) {
+                let name = if directory.relative.as_os_str().is_empty() {
+                    ui.lang.text("Projektwurzel", "Project root").to_owned()
+                } else {
+                    display(&directory.relative)
+                };
+                let message = if let Some(issue) = &directory.issue {
+                    issue.message(ui.lang)
+                } else if count == 0 && filtering {
+                    ui.lang.text("Keine passenden Einträge", "No matching entries").into()
+                } else if count == 0 {
+                    ui.lang.text("Ordner leer", "Folder empty").into()
+                } else {
+                    let noun = if filtering {
+                        ui.lang.text("Treffer", "Matches")
+                    } else {
+                        ui.lang.text("Einträge", "Entries")
+                    };
+                    let of = ui.lang.text("von", "of");
+                    format!("{noun} {}–{end} {of} {count}", start + 1)
+                };
+                self.filter_status.set_text(&format!("{name} · {message}"));
+                self.filter_status.set_visible(true);
+                return;
+            }
+            let complete = tree.issues.is_empty() && tree.branch_limit.is_none();
+            let counts = if filtering {
+                match (ui.lang.0, complete) {
                     (true, true) => format!("{matching_files} von {files} Dateien"),
                     (false, true) => format!("{matching_files} of {files} files"),
                     (true, false) => format!("{matching_files} von {files} erfassten Dateien"),
                     (false, false) => format!("{matching_files} of {files} scanned files"),
+                }
+            } else {
+                String::new()
+            };
+            let hint = tree.branch_limit.map(|limit| {
+                let action = if tree.entries.is_empty() {
+                    ui.lang.text("Die Projektsuche bleibt für diesen Ordner verfügbar.",
+                                 "Project search is available for this folder.")
+                } else {
+                    ui.lang.text("Ordner zum Lesen aufklappen. Der Filter erfasst geladene Einträge.",
+                                 "Expand folders to read them. The filter covers loaded entries.")
                 };
-                self.filter_status.set_text(&text);
-            }
+                format!("{} {action}", limit.message(ui.lang))
+            });
+            let text = match (counts.is_empty(), hint) {
+                (true, Some(hint)) => hint,
+                (false, Some(hint)) => format!("{counts}\n{hint}"),
+                (_, None) => counts,
+            };
+            self.filter_status.set_text(&text);
+            self.filter_status.set_visible(filtering || tree.branch_limit.is_some());
         }
-        self.filter_status.set_visible(filtering);
     }
     fn open_entry(self: &Rc<Self>, entry: &Entry) {
         let Some(ui) = self.ui.upgrade() else { return };
@@ -687,6 +1164,47 @@ impl State {
         );
     }
 }
+pub(super) fn jump_to_snapshot(
+    editor: &Rc<Ui>,
+    snapshot: fastra_io::Snapshot,
+    decoded: Arc<fastra_core::encoding::Decoded>,
+    range: (i32, i32),
+) -> bool {
+    let path = snapshot.path();
+    let existing = editor.documents.borrow().iter().enumerate()
+        .find(|(_, doc)| doc.disk_path().as_ref() == Some(&path))
+        .map(|(index, doc)| (index, doc.clone()));
+    let document = if let Some((index, document)) = existing {
+        let same_version = document.snapshot.borrow().as_ref().is_some_and(|open| {
+            snapshot.binding_digest().ok().zip(open.binding_digest().ok())
+                .is_some_and(|(current, saved)| current == saved)
+        });
+        if !same_version || document.buffer.is_modified() || document.source_edits_locked()
+            || document.close_pending.get() || document.saving.get()
+        {
+            return false;
+        }
+        editor.tabs.set_current_page(Some(index as u32));
+        document
+    } else {
+        let name = path.file_name().map(|name| display(Path::new(name))).unwrap_or_default();
+        editor.add_loaded_text(&name, decoded.clone(), snapshot)
+    };
+    let Some(target) = super::source_panes::capture(&document) else { return false };
+    if target.buffer.text(&target.buffer.start_iter(), &target.buffer.end_iter(), true).as_str()
+        != decoded.text()
+    {
+        return false;
+    }
+    let mut start = target.buffer.iter_at_offset(range.0);
+    let end = target.buffer.iter_at_offset(range.1);
+    target.buffer.select_range(&start, &end);
+    editor.window.present();
+    target.view.grab_focus();
+    target.view.scroll_to_iter(&mut start, 0.15, false, 0., 0.);
+    true
+}
+
 pub(super) fn open_path(ui: &Rc<Ui>, path: PathBuf) {
     open(ui).choose_root(path);
 }
@@ -723,8 +1241,8 @@ pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {
     let window = ui.window.clone().upcast::<gtk::Window>();
     let root = support::column();
     root.append(&support::label(ui.lang.text(
-        "Lokaler Projektbaum · Nur reguläre Dateien öffnen · Höchstens 4000 Einträge",
-        "Local project tree · Open regular files only · At most 4000 entries",
+        "Lokaler Projektbaum · Nur reguläre Dateien öffnen · Bis 4.000 Einträge im Baum und 20.000 pro einzeln angezeigtem Ordner",
+        "Local project tree · Open regular files only · Up to 4,000 tree entries or 20,000 in a single folder",
     )));
     let path = gtk::Entry::builder()
         .hexpand(true)
@@ -739,8 +1257,12 @@ pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {
     root.append(&line);
     let hidden = gtk::CheckButton::with_label(
         ui.lang
-            .text("Versteckte Einträge anzeigen", "Show hidden entries"),
+            .text("Unsichtbare anzeigen", "Show Hidden Files"),
     );
+    hidden.set_tooltip_text(Some(ui.lang.text(
+        "Zeigt versteckte Dateien und Ordner im Dateibaum. (Strg+H)",
+        "Shows hidden files and folders in the file tree. (Ctrl+H)",
+    )));
     root.append(&hidden);
     let filter = gtk::Entry::builder()
         .max_length(256)
@@ -751,10 +1273,28 @@ pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {
         .build();
     root.append(&filter);
     let filter_status = gtk::Label::new(None);
+    filter_status.set_wrap(true);
     filter_status.set_xalign(0.);
-    filter_status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    filter_status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     filter_status.set_visible(false);
     filter_status.add_css_class("sidebar-filter-status");
+    let directory_controls = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+    directory_controls.set_margin_start(10);
+    directory_controls.set_margin_end(10);
+    directory_controls.set_margin_bottom(4);
+    directory_controls.set_visible(false);
+    let directory_up = super::chrome::icon(
+        "go-up-symbolic", ui.lang.text("Übergeordneter Ordner", "Parent folder"),
+    );
+    let page_previous = super::chrome::icon(
+        "go-previous-symbolic", ui.lang.text("Vorherige Seite", "Previous page"),
+    );
+    let page_next = super::chrome::icon(
+        "go-next-symbolic", ui.lang.text("Nächste Seite", "Next page"),
+    );
+    for control in [&directory_up, &page_previous, &page_next] {
+        directory_controls.append(control);
+    }
     let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let refresh = gtk::Button::with_label(ui.lang.text("Aktualisieren", "Refresh"));
     let cancel = gtk::Button::with_label(ui.lang.text("Abbrechen", "Cancel"));
@@ -788,11 +1328,19 @@ pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {
         hidden: hidden.clone(),
         filter: filter.clone(),
         filter_status: filter_status.clone(),
+        directory_controls: directory_controls.clone(),
+        directory_up: directory_up.clone(),
+        page_previous: page_previous.clone(),
+        page_next: page_next.clone(),
         list: list.clone(),
+        list_scroll: list_scroll.clone(),
         rows: RefCell::new(Vec::new()),
         status,
         tree: RefCell::new(None),
         collapsed: RefCell::new(HashSet::new()),
+        browse: RefCell::new(None),
+        expanding: RefCell::new(None),
+        page: Cell::new(0),
         generation: Cell::new(0),
         request: Cell::new(0),
         busy: Cell::new(false),
@@ -845,6 +1393,8 @@ pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {
     let weak = Rc::downgrade(&state);
     hidden.connect_toggled(move |_| {
         if let Some(s) = weak.upgrade() {
+            s.browse.borrow_mut().take();
+            s.page.set(0);
             s.paused.set(false);
             s.invalidate();
             s.refresh();
@@ -853,10 +1403,25 @@ pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {
     let weak = Rc::downgrade(&state);
     filter.connect_changed(move |_| {
         if let Some(s) = weak.upgrade() {
+            s.page.set(0);
             s.generation.set(s.generation.get() + 1);
             s.render();
         }
     });
+    let weak = Rc::downgrade(&state);
+    directory_up.connect_clicked(move |_| {
+        if let Some(state) = weak.upgrade() {
+            state.parent_directory();
+        }
+    });
+    for (button, next) in [(&page_previous, false), (&page_next, true)] {
+        let weak = Rc::downgrade(&state);
+        button.connect_clicked(move |_| {
+            if let Some(state) = weak.upgrade() {
+                state.change_page(next);
+            }
+        });
+    }
     let weak = Rc::downgrade(&state);
     refresh.connect_clicked(move |_| {
         if let Some(s) = weak.upgrade() {
@@ -929,7 +1494,7 @@ pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {
         }
     });
     *ui.project.borrow_mut() = Some(state.clone());
-    super::chrome::sidebar(ui, &root, &path, &filter, &filter_status, &list_scroll);
+    super::chrome::sidebar(ui, &root, &path, &filter, &hidden, &filter_status, &directory_controls, &list_scroll);
     state.start_polling();
     window.present();
     state
@@ -1070,6 +1635,15 @@ pub(super) fn scope_selftest(ui: Rc<Ui>) {
     scope_test::run(ui);
 }
 
+pub(super) fn toggle_hidden(ui: &Ui) -> bool {
+    let Some(state) = ui.project.borrow().clone() else { return false };
+    if state.root_path.borrow().as_os_str().is_empty() {
+        return false;
+    }
+    state.hidden.set_active(!state.hidden.is_active());
+    true
+}
+
 pub(super) fn current_binding(ui: &Rc<Ui>) -> Option<Binding> {
     ui.project
         .borrow()
@@ -1109,7 +1683,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("folder")).unwrap();
         fs::write(dir.path().join("folder/a"), "x").unwrap();
-        fs::write(dir.path().join(".hidden"), "h").unwrap();
+        fs::write(dir.path().join(".gitignore"), "h").unwrap();
+        fs::create_dir(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".git/index"), "admin").unwrap();
+        fs::write(dir.path().join("folder/.git"), "gitdir: ../.git").unwrap();
         let raw = std::ffi::OsString::from_vec(vec![b'x', 0xff]);
         fs::write(dir.path().join(&raw), "raw").unwrap();
         std::os::unix::fs::symlink("/", dir.path().join("escape")).unwrap();
@@ -1128,9 +1705,28 @@ mod tests {
                 .unwrap()
                 .openable
         );
-        assert_eq!(scan(dir.path(), true, &cancel).unwrap().entries.len(), 5);
+        let visible = scan(dir.path(), true, &cancel).unwrap();
+        assert_eq!(visible.entries.len(), 8);
+        assert!(visible.entries.iter().any(|entry| entry.relative == Path::new(".gitignore")));
+        assert!(visible.entries.iter().any(|entry| entry.relative == Path::new(".git/index")));
+        assert!(visible.entries.iter().any(|entry| entry.relative == Path::new("folder/.git")));
         cancel.store(true, Ordering::Relaxed);
         assert!(scan(dir.path(), true, &cancel).is_err());
+    }
+    #[test]
+    fn opened_branches_keep_root_files_and_skip_closed_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".git/objects")).unwrap();
+        fs::write(dir.path().join(".gitignore"), "target").unwrap();
+        fs::write(dir.path().join(".git/config"), "metadata").unwrap();
+        fs::write(dir.path().join(".git/objects/unopened"), "blob").unwrap();
+        let open = HashSet::from([PathBuf::from(".git")]);
+        let tree = scan_directories(dir.path(), true, &AtomicBool::new(false), Some(&open)).unwrap();
+        assert_eq!(tree.opened, open);
+        let entries = tree.entries.iter().map(|item| item.relative.as_path()).collect::<HashSet<_>>();
+        assert_eq!(entries, HashSet::from([
+            Path::new(".git"), Path::new(".gitignore"), Path::new(".git/config"), Path::new(".git/objects"),
+        ]));
     }
     #[test]
     fn bounds_stop_before_partial_tree_is_exposed() {
@@ -1139,6 +1735,63 @@ mod tests {
             fs::write(dir.path().join(i.to_string()), []).unwrap();
         }
         assert!(scan(dir.path(), true, &AtomicBool::new(false)).is_err());
+        let tree = read_view_tree(dir.path(), false, &AtomicBool::new(false), None, &HashSet::new(), None, None).unwrap();
+        assert_eq!(tree.branch_limit, Some(TreeLimit::Entries));
+        assert_eq!(tree.entries.len(), MAX_ENTRIES + 1);
+        assert!(tree.direct.is_some_and(|directory| directory.issue.is_none()));
+        let root = RootBinding { path: tree.root, identity: tree.identity };
+        root.validate().unwrap();
+    }
+    #[test]
+    fn large_visible_tree_starts_with_verified_root_and_nearby_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("sources");
+        fs::create_dir(&folder).unwrap();
+        fs::write(dir.path().join("root.txt"), b"open").unwrap();
+        for i in 0..=MAX_ENTRIES {
+            fs::write(folder.join(i.to_string()), []).unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let tree = read_view_tree(dir.path(), false, &cancel, None, &HashSet::new(), None, None).unwrap();
+        assert_eq!(tree.branch_limit, Some(TreeLimit::Entries));
+        assert_eq!(tree.entries.iter().map(|entry| entry.relative.as_path()).collect::<Vec<_>>(),
+                   [Path::new("sources"), Path::new("root.txt")]);
+        let root = RootBinding { path: tree.root, identity: tree.identity };
+        let expanded = HashSet::from([PathBuf::from("sources")]);
+        assert!(matches!(read_view_tree(dir.path(), false, &cancel,
+            Some((root.clone(), TreeLimit::Entries)), &expanded, None, None), Err(TreeError::Limit(TreeLimit::Entries))));
+        let target = OpenDirectory { root: root.clone(), ancestors: vec![tree.entries[0].clone()] };
+        let direct = read_view_tree(dir.path(), false, &cancel,
+            Some((root.clone(), TreeLimit::Entries)), &expanded, None, Some(&target)).unwrap();
+        assert_eq!(direct.direct.unwrap().relative, Path::new("sources"));
+        assert_eq!(direct.entries.len(), MAX_ENTRIES + 1);
+        assert!(direct.entries.iter().all(|entry| entry.relative.starts_with("sources")));
+        assert_eq!(direct.root, root.path);
+        root.validate().unwrap();
+    }
+    #[test]
+    fn direct_limit_or_replaced_child_keeps_the_root_binding_and_hides_unchecked_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let child = path.join("folder");
+        fs::create_dir(&child).unwrap();
+        let entry = Entry::new("folder".into(), 0, &child.metadata().unwrap());
+        let (root, root_file) = open_project_root(path).unwrap();
+        let cancel = AtomicBool::new(false);
+        for i in 0..=MAX_DIRECT_ENTRIES {
+            fs::write(child.join(i.to_string()), []).unwrap();
+        }
+        let tree = scan_direct_index(&root, &root_file, std::slice::from_ref(&entry), false, &cancel).unwrap();
+        assert_eq!(tree.direct.unwrap().issue, Some(DirectIssue::Size));
+        assert!(tree.entries.is_empty());
+
+        fs::rename(&child, path.join("old")).unwrap();
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join("replacement.txt"), []).unwrap();
+        let tree = scan_direct_index(&root, &root_file, &[entry], false, &cancel).unwrap();
+        assert!(matches!(tree.direct.unwrap().issue, Some(DirectIssue::Unreadable(_))));
+        assert!(tree.entries.is_empty());
+        root.validate().unwrap();
     }
     #[test]
     fn stale_file_and_root_cannot_validate_a_loaded_tab() {

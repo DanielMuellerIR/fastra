@@ -69,15 +69,11 @@ als unvollständiger Text eingesetzt. Mehrere `<method>`-Aufrufe bleiben
 gesperrt: Ein späterer leerer Aufruf darf keinen früheren Aufruf verdecken.
 Trennlinien und reine Anzeigeeinträge bleiben ebenfalls nicht ausführbar.
 
-Bekannte Komplettieren-Varianten werden als **Runtime-Makro** erkannt und
-unter Linux sichtbar gesperrt. Der Mac-Pfad ist eine eigene Schnittstelle:
-Ein konfiguriertes Engine-Projekt muss `MacroRun` enthalten; Tool4D startet
-es mit `--startup-method MacroRun` und
-`--user-param input|output|variant|method`. Dazu gehören Detokenisierung,
-Retokenisierung, eine serialisierte Watch-Datei-Transaktion sowie die
-Auswertung von `OK`, `UNVERAENDERT` und `FEHLER` in der Statusdatei.
-Der vorhandene Linux-LSP ist lesend und ersetzt diesen Vertrag nicht.
-Die Textmakrofunktion stellt deshalb keinen ausführbaren MacroRun-Ersatz dar.
+Vier bekannte Komplettieren-Varianten laufen mit einer bereitgestellten
+Linux-Tool4D-Runtime und einem kompatiblen Engine-Projekt mit `MacroRun.4dm`.
+Das Ergebnis erscheint als vollständiger Diff vor der Übernahme. Einzelheiten
+zum Einrichten, zur Isolation und zum Ausführungsvertrag stehen in
+[4D-Makros unter Linux](LINUX-4D-MACRO-RUNTIME.md). Textmakros laufen ohne Runtime.
 
 Arbeitsgrenzen: 4096 Verzeichniseinträge pro Suche, 256 XML-Quellen, 8 MiB je
 XML, 4096 Makros/131072 Teile/4 Mi UTF-16-Einheiten pro XML und insgesamt

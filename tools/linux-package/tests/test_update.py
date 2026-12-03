@@ -1,8 +1,10 @@
+import base64
 import hashlib
 import io
 import json
 import multiprocessing
 import os
+import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -12,16 +14,15 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import feed
 import update
 import verify
 
 
 def release(current="2.0.0", data=b"package"):
-    name = f"fastra-{current}-linux-x86_64.tar.gz"
-    return {"draft": False, "prerelease": False, "tag_name": f"v{current}", "assets": [{
-        "name": name, "state": "uploaded", "size": len(data),
-        "digest": "sha256:" + hashlib.sha256(data).hexdigest(),
-        "browser_download_url": f"https://github.com/{update.REPOSITORY}/releases/download/v{current}/{name}"}]}
+    return {"schema": 1, "product": "fastra", "arch": "x86_64", "package": "tar.gz",
+            "version": current, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+            "url": feed.package_url(current)}
 
 
 def paused_check(connection):
@@ -42,6 +43,7 @@ def paused_check(connection):
     try:
         with patch.object(update, "installed_runtime", side_effect=installed_runtime), \
              patch.object(update, "fetch", side_effect=fetch), \
+             patch.object(update, "read_feed", side_effect=json.loads), \
              patch.object(sys, "argv", ["update.py", "check"]):
             connection.send(update.main())
     finally:
@@ -53,19 +55,44 @@ class Updates(unittest.TestCase):
         self.assertEqual(update.select_release(release(), "1.189.0")["status"], "available")
         self.assertEqual(update.select_release(release(), "2.0.0")["status"], "current")
         self.assertEqual(update.select_release(release(), "3.0.0")["status"], "current")
-        value = release(); value["assets"] = []
-        self.assertEqual(update.select_release(value, "1.189.0")["status"], "no-linux-package")
-        for field, bad in (("digest", None), ("digest", "sha256:bad"),
-                           ("browser_download_url", "https://example.org/evil.tar.gz"),
-                           ("size", update.MAX_PACKAGE + 1), ("size", True), ("state", "new")):
-            value = release(); value["assets"][0][field] = bad
-            with self.subTest(field=field, bad=bad), self.assertRaises(ValueError):
-                update.select_release(value, "1.189.0")
-        for changes in ({"prerelease": True}, {"draft": True}, {"tag_name": "v../../evil"}):
-            value = release(); value.update(changes)
-            with self.assertRaises(ValueError): update.select_release(value, "1.189.0")
-        value = release(); value["assets"] *= 2
-        with self.assertRaises(ValueError): update.select_release(value, "1.189.0")
+
+    def test_linux_feed_uses_the_project_publisher_key(self):
+        plist = Path(__file__).resolve().parents[3] / "app" / "Info.plist"
+        self.assertEqual(feed.PUBLIC_KEY, plistlib.loads(plist.read_bytes())["SUPublicEDKey"])
+
+    def test_signed_manifest_verifies_exact_bytes_and_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            key, payload, signature = (work / name for name in ("key", "payload", "signature"))
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
+            public_der = subprocess.check_output(
+                ["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"])
+            public_key = base64.b64encode(public_der[-32:])
+
+            def signed(value):
+                payload.write_text(json.dumps(value))
+                subprocess.run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key,
+                                "-in", payload, "-out", signature], check=True)
+                return {"payload": payload.read_text(),
+                        "signature": base64.b64encode(signature.read_bytes()).decode()}
+
+            def read(envelope):
+                return feed.read_feed(json.dumps(envelope).encode(), public_key)
+
+            value = release()
+            self.assertEqual(read(signed(value)), value)
+            tampered = signed(value)
+            tampered["payload"] += " "
+            with self.assertRaisesRegex(ValueError, "signature"):
+                read(tampered)
+            with self.assertRaises(ValueError):
+                feed.read_feed(json.dumps(signed(value)).encode())  # Fremder Schlüssel.
+            for field, bad in (("sha256", None), ("arch", "aarch64"), ("product", "other"),
+                               ("package", "deb"), ("url", "https://example.org/evil.tar.gz"),
+                               ("size", feed.MAX_PACKAGE + 1), ("size", True),
+                               ("version", "v../../evil")):
+                with self.subTest(field=field, bad=bad), self.assertRaises(ValueError):
+                    read(signed({**value, field: bad}))
 
     def test_https_downgrade_refused(self):
         with self.assertRaises(ValueError):
@@ -148,6 +175,10 @@ class Updates(unittest.TestCase):
             file = runtime / name; file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(b"#!/bin/sh\nexit 0\n"); file.chmod(0o755)
             hashes[name] = hashlib.sha256(file.read_bytes()).hexdigest()
+        if tuple(map(int, value.split("."))) >= (1, 243, 14):
+            name = "libexec/fastra-update/feed.py"
+            (runtime / name).write_text("# Synthetic update helper\n")
+            hashes[name] = hashlib.sha256((runtime / name).read_bytes()).hexdigest()
         if tuple(map(int, value.split("."))) >= (1, 198, 0):
             for name in ("runtime/LICENSE", "grammar/LICENSE", "runtime/src/unicode/LICENSE", "SOURCES.json"):
                 name = "share/licenses/fastra/regex-syntax/" + name
@@ -226,7 +257,7 @@ class Updates(unittest.TestCase):
             old_runtime = link.resolve()
             new = self.package(root, "2.0.0")
             data = new.read_bytes()
-            ticket = update.select_release(release(data=data), "1.189.0")
+            ticket = update.select_release(feed.package_manifest(new, "2.0.0"), "1.189.0")
             opener = unittest.mock.Mock()
             opener.open.return_value = io.BytesIO(b"corrupted")
             with patch.object(update.urllib.request, "build_opener", return_value=opener):

@@ -41,7 +41,7 @@ struct FloatingSearchDialog: View {
     /// über Re-Render hinweg stabil; die Klassen selbst sind leichtgewichtig.)
     @State private var findFieldController = RegexFieldController()
     @State private var replaceFieldController = RegexFieldController()
-    @State private var showProjectFileSetEditor = false
+    @State private var projectFileSetDraft: ProjectFileSetDraft?
     @State private var showExtractionDialog = false
     // Dieselbe Defaults-Suite wie der Workspace: Im Normalbetrieb `.standard`,
     // im Selbsttest die isolierte Suite — sonst schrieben Selbsttests eigene
@@ -163,15 +163,18 @@ struct FloatingSearchDialog: View {
             showExtractionDialog = sheet == "extraction"
             showPatternEditor = sheet == "patterns"
             showExampleTransformation = sheet == "example"
-            showProjectFileSetEditor = sheet == "fileset"
+            projectFileSetDraft = sheet == "fileset"
+                ? ProjectFileSetDraft(root: workspace.projectURL) : nil
         }
-        .sheet(isPresented: $showProjectFileSetEditor) {
-            ProjectFileSetEditor { name, paths in
+        .sheet(item: $projectFileSetDraft) { draft in
+            ProjectFileSetEditor(matchedPaths: draft.matchedPaths) { name, paths in
+                guard workspace.projectURL == draft.root else { return false }
                 var config = workspace.projectSearchConfiguration
                 let set = ProjectFileSet(name: name, paths: paths)
                 config.fileSets.append(set)
                 config.activeSetID = set.id
                 workspace.projectSearchConfiguration = config
+                return true
             }
         }
         .sheet(isPresented: $showExtractionDialog) {
@@ -358,7 +361,7 @@ struct FloatingSearchDialog: View {
             .help(L10n.format("Datei-Set „%@“ — Pfade: %@",
                               L10n.string(workspace.projectSearchConfiguration.activeSet?.name ?? "—"),
                               workspace.projectSearchConfiguration.activeSet?.paths.joined(separator: ", ") ?? "—"))
-            Button { showProjectFileSetEditor = true } label: {
+            Button { projectFileSetDraft = ProjectFileSetDraft(root: workspace.projectURL) } label: {
                 Image(systemName: "plus.circle")
             }
             .buttonStyle(.plain)
@@ -369,7 +372,42 @@ struct FloatingSearchDialog: View {
             .buttonStyle(.plain)
             .disabled(workspace.projectSearchConfiguration.fileSets.count <= 1)
             .help("Aktives Datei-Set löschen")
+            Button(action: saveMatchingProjectFiles) {
+                Image(systemName: "list.bullet.rectangle")
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSaveMatchingProjectFiles)
+            .help("Trefferdateien als Datei-Set speichern")
+            .accessibilityLabel("Trefferdateien als Datei-Set speichern")
         }
+    }
+
+    private var canSaveMatchingProjectFiles: Bool {
+        workspace.scope == .project
+            && workspace.projectURL != nil
+            && workspace.folderTotalMatches > 0
+            && workspace.searchApproval.isComplete
+            && !workspace.folderSearching
+            && !workspace.folderNeedsSearch
+            && !workspace.folderResultsAreStale
+            && !workspace.folderApplying
+    }
+
+    private func saveMatchingProjectFiles() {
+        guard canSaveMatchingProjectFiles, let root = workspace.projectURL else { return }
+        let rootPath = root.standardizedFileURL.path
+        let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        var paths: [String] = []
+        for result in workspace.folderResults where !result.matches.isEmpty {
+            let path = result.url.standardizedFileURL.path
+            guard path.hasPrefix(prefix), path != prefix else {
+                workspace.folderNavigationNotice = L10n.string("Eine Trefferdatei liegt außerhalb des Projekts. Das Datei-Set wurde nicht angelegt.")
+                return
+            }
+            paths.append(String(path.dropFirst(prefix.count)))
+        }
+        guard !paths.isEmpty else { return }
+        projectFileSetDraft = ProjectFileSetDraft(root: root, matchedPaths: paths)
     }
 
     private func fileTypeControls(labelWidth: CGFloat?) -> some View {
@@ -418,24 +456,21 @@ struct FloatingSearchDialog: View {
                     .fastraFont(.small)
                     .foregroundColor(Theme.textSecondary)
                     .frame(width: 80 * uiScale, alignment: .leading)
-                Text("Zuletzt verwendete Ordner (Auswahl zum Durchsuchen ankreuzen):")
-                    .fastraFont(size: 11)
-                    .foregroundColor(Theme.textSecondary)
-                Spacer()
+                SavedSearchFolderControls(workspace: workspace)
+                Spacer(minLength: 0)
             }
 
-            // Gleiche Fehlerklasse wie die entfernte „GEÖFFNET"-Liste
-            //: Diese Liste wächst mit jedem hinzugefügten
-            // Ordner unbegrenzt und würde den fest bemessenen Suchdialog
-            // irgendwann sprengen. Ab acht Einträgen scrollt sie deshalb in
-            // fester Höhe; darunter bleibt sie wie bisher kompakt ohne
-            // Leerraum (eine ScrollView beansprucht ihre Maximalhöhe auch
-            // bei wenigen Zeilen).
             Group {
-                if workspace.recentSearchFolders.count > 7 {
+                if let selected = workspace.savedSearchFolders.selected {
+                    if selected.paths.count > 7 {
+                        ScrollView { SavedSearchFolderMembers(set: selected) }
+                            .frame(height: 168 * uiScale)
+                    } else {
+                        SavedSearchFolderMembers(set: selected)
+                    }
+                } else if workspace.recentSearchFolders.count > 7 {
+                    // Ab acht Einträgen scrollt die Liste in fester Höhe.
                     ScrollView(.vertical) {
-                        // Lazy: Nur sichtbare Zeilen werden gebaut — die
-                        // Liste ist unbegrenzt.
                         LazyVStack(spacing: 2) { folderEntryRows }
                     }
                     .frame(height: 168 * uiScale)
@@ -451,11 +486,13 @@ struct FloatingSearchDialog: View {
 
             HStack(spacing: 8) {
                 Spacer().frame(width: 80 * uiScale)
-                Button("Ordner hinzufügen…") {
-                    workspace.addSearchFolders()
+                if workspace.savedSearchFolders.selected == nil {
+                    Button("Ordner hinzufügen…") {
+                        workspace.addSearchFolders()
+                    }
+                    .controlSize(.small)
+                    .help("Einen oder mehrere Ordner zur Liste hinzufügen.")
                 }
-                .controlSize(.small)
-                .help("Einen oder mehrere Ordner zur Liste hinzufügen.")
 
                 Picker("Dateitypen", selection: $workspace.fileTypeFilter) {
                     ForEach(FileTypeFilter.allCases) { f in
@@ -2295,39 +2332,69 @@ private struct ElementRowButtonStyle: ButtonStyle {
 /// Kleiner Editor für ein persistentes Projekt-Datei-Set. Pfade sind bewusst
 /// projekt-relativ und komma-/zeilengetrennt, damit ein Set schnell aus einer
 /// Handvoll Ordner oder Einzeldateien zusammengestellt werden kann.
+private struct ProjectFileSetDraft: Identifiable {
+    let id = UUID()
+    let root: URL?
+    var matchedPaths: [String]? = nil
+}
+
 private struct ProjectFileSetEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var paths = "Sources, Tests"
-    let onSave: (String, [String]) -> Void
+    @State private var projectChanged = false
+    let matchedPaths: [String]?
+    let onSave: (String, [String]) -> Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Projekt-Datei-Set")
                 .fastraFont(.headline)
             TextField("Name", text: $name)
-            Text("Projekt-relative Dateien oder Ordner, durch Komma oder Zeilenumbruch getrennt:")
-                .fastraFont(.small)
-                .foregroundColor(Theme.textSecondary)
-            TextEditor(text: $paths)
-                .fastraFont(.monoSmall)
-                .frame(minHeight: 100)
+            if let matchedPaths {
+                Text("Dateien aus der vollständigen Trefferliste")
+                    .fastraFont(.small)
+                    .foregroundColor(Theme.textSecondary)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(matchedPaths.indices, id: \.self) { index in
+                            Text(verbatim: String(reflecting: matchedPaths[index]))
+                                .fastraFont(.monoSmall)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+                }
+                .frame(height: 110)
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.stroke))
+            } else {
+                Text("Projekt-relative Dateien oder Ordner, durch Komma oder Zeilenumbruch getrennt:")
+                    .fastraFont(.small)
+                    .foregroundColor(Theme.textSecondary)
+                TextEditor(text: $paths)
+                    .fastraFont(.monoSmall)
+                    .frame(minHeight: 100)
+                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.stroke))
+            }
+            if projectChanged {
+                Text("Das Projekt wurde gewechselt. Öffne das Datei-Set im aktuellen Projekt erneut.")
+                    .fastraFont(.small)
+            }
             HStack {
                 Button("Abbrechen") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Sichern") {
-                    let parsed = paths
-                        .split(whereSeparator: { $0 == "," || $0.isNewline })
-                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                        .filter { !$0.isEmpty }
-                    onSave(name.trimmingCharacters(in: .whitespacesAndNewlines), parsed)
-                    dismiss()
+                    if onSave(name.trimmingCharacters(in: .whitespacesAndNewlines), parsedPaths) {
+                        dismiss()
+                    } else {
+                        projectChanged = true
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                          || parsedPaths.isEmpty)
+                          || parsedPaths.isEmpty || projectChanged)
             }
         }
         .padding(18)
@@ -2336,7 +2403,8 @@ private struct ProjectFileSetEditor: View {
     }
 
     private var parsedPaths: [String] {
-        paths.split(whereSeparator: { $0 == "," || $0.isNewline })
+        if let matchedPaths { return matchedPaths }
+        return paths.split(whereSeparator: { $0 == "," || $0.isNewline })
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }

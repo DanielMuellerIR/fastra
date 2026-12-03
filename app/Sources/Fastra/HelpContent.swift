@@ -63,10 +63,12 @@ enum HelpContent {
 
     /// Schreibt jedem `<h1>`–`<h6>` eine `id` aus dem Überschriftstext ins
     /// gerenderte HTML — die Sprungziele für „Hilfe öffnen bei Anker X“.
-    static func addingHeadingAnchors(to html: String) -> String {
+    static func addingHeadingAnchors(to html: String, unique: Bool = false) -> String {
         let ns = html as NSString
         var result = ""
         var cursor = 0
+        var used: Set<String> = []
+        var nextSuffix: [String: Int] = [:]
         for match in heading.matches(in: html, range: NSRange(location: 0, length: ns.length)) {
             result += ns.substring(with: NSRange(location: cursor,
                                                  length: match.range.location - cursor))
@@ -76,7 +78,16 @@ enum HelpContent {
             // Für den Slug zählt der reine Text (ohne Inline-Markup).
             let plain = inner.replacingOccurrences(of: "<[^>]+>", with: "",
                                                    options: .regularExpression)
-            let slug = anchor(forHeading: plain)
+            var slug = anchor(forHeading: unique ? MarkdownHTMLEntities.decode(plain) : plain)
+            if unique {
+                let base = slug.isEmpty ? "heading" : slug
+                var suffix = nextSuffix[base, default: 0]
+                repeat {
+                    slug = suffix == 0 ? base : "\(base)-\(suffix)"
+                    suffix += 1
+                } while !used.insert(slug).inserted
+                nextSuffix[base] = suffix
+            }
             if slug.isEmpty {
                 result += ns.substring(with: match.range)
             } else {

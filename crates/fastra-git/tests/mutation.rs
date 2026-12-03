@@ -66,6 +66,9 @@ fn apply(r: &Repository, p: IndexPreview) {
 fn index(path: &Path) -> Option<Vec<u8>> {
     fs::read(path.join(".git/index")).ok()
 }
+fn object_inventory(path: &Path) -> Vec<u8> {
+    git(path, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objecttype)"])
+}
 fn no_lock(path: &Path) {
     assert!(!path.join(".git/index.lock").exists());
     assert!(!fs::read_dir(path.join(".git")).unwrap().any(|p| p
@@ -73,6 +76,199 @@ fn no_lock(path: &Path) {
         .file_name()
         .to_string_lossy()
         .starts_with("fastra-index-")));
+}
+
+#[test]
+fn one_external_blob_preview_can_be_applied_and_undone_on_the_exact_index() {
+    let d = fixture(true);
+    let root = d.path();
+    let file = root.join("tracked");
+    fs::write(&file, b"preexisting staged\noriginal target\noriginal tail\n").unwrap();
+    git(root, &["add", "--", "tracked"]);
+    git(root, &["config", "filter.unused.clean", "false"]);
+    let original = index(root);
+    let expected_working = b"preexisting staged\nselected target\nworking-only tail\n";
+    fs::write(&file, expected_working).unwrap();
+    let r = repo(root);
+    let path = raw(b"tracked");
+    let cancel = Cancellation::default();
+    let policy = Policy::default();
+    let expected = b"preexisting staged\nselected target\noriginal tail\n";
+    let preview = || r.prepare_external_index(&path, expected_working, policy, &cancel, |blob| {
+        assert_eq!(blob, b"preexisting staged\noriginal target\noriginal tail\n");
+        Ok(expected.to_vec())
+    }).unwrap();
+
+    let stale = preview();
+    assert_eq!(index(root), original);
+    fs::write(&file, b"changed after preview\n").unwrap();
+    assert!(matches!(r.apply_external_index(stale, policy, &cancel), Err(Error::StalePreview)));
+    assert_eq!(index(root), original);
+    fs::write(&file, expected_working).unwrap();
+
+    let prepared = preview();
+    let patch = String::from_utf8_lossy(&prepared.diff().stdout);
+    assert!(patch.contains("+selected target\n"));
+    assert!(!patch.contains("working-only tail"));
+    let undo = r.apply_external_index(prepared, policy, &cancel).unwrap();
+    assert_eq!(git(root, &["show", ":tracked"]), expected);
+    assert_eq!(fs::read(&file).unwrap(), expected_working);
+    r.undo_external_index(&undo, policy, &cancel).unwrap();
+    assert_eq!(index(root), original);
+    assert_eq!(fs::read(&file).unwrap(), expected_working);
+    no_lock(root);
+}
+
+#[test]
+fn external_index_set_publishes_no_path_if_a_later_file_is_replaced() {
+    let d = fixture(true);
+    let root = d.path();
+    let first = root.join("tracked");
+    let second = root.join("second");
+    let third = root.join("third");
+    fs::write(&second, b"second baseline\n").unwrap();
+    fs::write(&third, b"third baseline\n").unwrap();
+    git(root, &["add", "--", "second", "third"]);
+    git(root, &["commit", "-q", "-m", "track the other files"]);
+    fs::write(&first, b"staged first\n").unwrap();
+    fs::write(&second, b"staged second\n").unwrap();
+    fs::write(&third, b"staged third\n").unwrap();
+    git(root, &["add", "--", "tracked", "second", "third"]);
+    let original = index(root);
+    let first_work = b"selected first\nunstaged tail\n";
+    let second_work = b"selected second\nunstaged tail\n";
+    let third_work = b"selected third\nunstaged tail\n";
+    fs::write(&first, first_work).unwrap();
+    fs::write(&second, second_work).unwrap();
+    fs::write(&third, third_work).unwrap();
+    let repo = repo(root);
+    let first_path = raw(b"tracked");
+    let second_path = raw(b"second");
+    let third_path = raw(b"third");
+    let cancel = Cancellation::default();
+    let policy = Policy::default();
+    let preview = || repo.prepare_external_index_set(&[
+        ExternalIndexEdit {
+            path: &first_path,
+            expected_working: first_work,
+            project_index: &|blob| {
+                assert_eq!(blob, b"staged first\n");
+                Ok(b"selected first\n".to_vec())
+            },
+        },
+        ExternalIndexEdit {
+            path: &second_path,
+            expected_working: second_work,
+            project_index: &|blob| {
+                assert_eq!(blob, b"staged second\n");
+                Ok(b"selected second\n".to_vec())
+            },
+        },
+        ExternalIndexEdit {
+            path: &third_path,
+            expected_working: third_work,
+            project_index: &|blob| {
+                assert_eq!(blob, b"staged third\n");
+                Ok(b"selected third\n".to_vec())
+            },
+        },
+    ], policy, &cancel);
+    let original_objects = object_inventory(root);
+    drop(preview().unwrap());
+    assert_eq!(object_inventory(root), original_objects);
+    assert_eq!(index(root), original);
+
+    let replacement = root.join("replacement");
+    for (path, working) in [(&second, second_work.as_slice()), (&third, third_work.as_slice())] {
+        let stale = preview().unwrap();
+        fs::write(&replacement, working).unwrap();
+        fs::rename(&replacement, path).unwrap();
+        assert!(matches!(repo.apply_external_index(stale, policy, &cancel), Err(Error::StalePreview)));
+        assert_eq!(index(root), original);
+        assert_eq!(object_inventory(root), original_objects);
+    }
+
+    let prepared = preview().unwrap();
+    let patch = String::from_utf8_lossy(&prepared.diff().stdout);
+    for line in ["selected first", "selected second", "selected third"] {
+        assert!(patch.contains(&format!("+{line}\n")));
+    }
+    assert!(!patch.contains("unstaged tail"));
+    assert_eq!(object_inventory(root), original_objects);
+    let undo = repo.apply_external_index(prepared, policy, &cancel).unwrap();
+    let published_objects = object_inventory(root);
+    let original_rows = original_objects.split(|&byte| byte == b'\n').collect::<std::collections::HashSet<_>>();
+    let added: Vec<_> = published_objects.split(|&byte| byte == b'\n')
+        .filter(|row| !original_rows.contains(row)).collect();
+    assert_eq!(added.len(), 3);
+    assert!(added.iter().all(|row| row.ends_with(b" blob")));
+    assert_eq!(git(root, &["show", ":tracked"]), b"selected first\n");
+    assert_eq!(git(root, &["show", ":second"]), b"selected second\n");
+    assert_eq!(git(root, &["show", ":third"]), b"selected third\n");
+    repo.undo_external_index(&undo, policy, &cancel).unwrap();
+    assert_eq!(index(root), original);
+    assert_eq!(fs::read(first).unwrap(), first_work);
+    assert_eq!(fs::read(second).unwrap(), second_work);
+    assert_eq!(fs::read(&third).unwrap(), third_work);
+    const BLOB_LIMIT: usize = 256 * 1024;
+    fs::write(&third, vec![b'\n'; BLOB_LIMIT + 1]).unwrap();
+    git(root, &["add", "--", "third"]);
+    fs::write(&third, third_work).unwrap();
+    let oversized_index = index(root);
+    let oversized_objects = object_inventory(root);
+    assert!(matches!(
+        preview(),
+        Err(Error::ExternalIndexBlobTooLarge { path, actual_bytes, maximum_bytes })
+            if path == third_path && actual_bytes == BLOB_LIMIT + 1 && maximum_bytes == BLOB_LIMIT
+    ));
+    assert_eq!(index(root), oversized_index);
+    assert_eq!(object_inventory(root), oversized_objects);
+    assert_eq!(fs::read(third).unwrap(), third_work);
+    no_lock(root);
+}
+
+#[test]
+fn external_index_preview_reads_the_shared_object_directory_of_a_worktree() {
+    let initial = fixture(true);
+    let directory = tempfile::tempdir().unwrap();
+    let main = directory.path().join("repo:\"quoted\"");
+    fs::rename(initial.path(), &main).unwrap();
+    let worktree = directory.path().join("other checkout");
+    git(&main, &["worktree", "add", "-b", "topic", worktree.to_str().unwrap()]);
+    fs::write(worktree.join("tracked"), b"new text\n").unwrap();
+    let repository = repo(&worktree);
+    let policy = Policy::default();
+    let cancel = Cancellation::default();
+    let before = object_inventory(&main);
+    let preview = repository.prepare_external_index(
+        &raw(b"tracked"), b"new text\n", policy, &cancel, |_| Ok(b"new text\n".to_vec()),
+    ).unwrap();
+    assert_eq!(object_inventory(&main), before);
+    repository.apply_external_index(preview, policy, &cancel).unwrap();
+    assert_eq!(git(&worktree, &["show", ":tracked"]), b"new text\n");
+    assert_eq!(git(&main, &["show", ":tracked"]), b"first\n");
+}
+
+#[test]
+fn external_index_preview_protects_flags_and_declines_active_attributes() {
+    let d = fixture(true);
+    let root = d.path();
+    let r = repo(root);
+    fs::write(root.join("tracked"), b"already staged\n").unwrap();
+    git(root, &["add", "--", "tracked"]);
+    let work = b"tool change\n";
+    fs::write(root.join("tracked"), work).unwrap();
+    git(root, &["update-index", "--assume-unchanged", "tracked"]);
+    let flagged = index(root);
+    let request = || r.prepare_external_index(&raw(b"tracked"), work, Policy::default(), &Cancellation::default(), |_| Ok(work.to_vec()));
+    assert!(matches!(request(), Err(Error::InvalidInput(message)) if message.contains("assume-unchanged")));
+    assert_eq!(index(root), flagged);
+    git(root, &["update-index", "--no-assume-unchanged", "tracked"]);
+    fs::write(root.join(".gitattributes"), b"tracked filter=unused\n").unwrap();
+    let unflagged = index(root);
+    assert!(matches!(request(), Err(Error::InvalidInput(message)) if message.contains("conversion attributes")));
+    assert_eq!(index(root), unflagged);
+    no_lock(root);
 }
 #[test]
 fn exact_preview_stages_raw_names_binary_symlink_and_deletion_without_touching_worktree() {

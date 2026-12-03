@@ -102,12 +102,13 @@ extension FolderSearch {
                     guard stat(url.path, &current) == 0,
                           FileSnapshot.describesSameOpenedVersion(version, current) else { throw Failure.changed }
                 }
+                try selection.verifySavedSources(shouldCancel: shouldStop)
                 try check()
             } catch {
                 try check()
                 switch error {
                 case let failure as Failure: throw failure
-                case SourceSelection.Failure.missingRoot: throw Failure.changed
+                case is SourceSelection.Failure, is SavedSearchFolder.Failure: throw Failure.changed
                 case RipgrepFileEnumerator.Failure.timedOut: throw Failure.timedOut
                 case RipgrepFileEnumerator.Failure.outputLimit: throw Failure.limit
                 default: throw Failure.unavailable

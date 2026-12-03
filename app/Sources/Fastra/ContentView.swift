@@ -16,6 +16,7 @@ struct ContentView: View {
     /// SwiftUI entfernt das Sheet bereits aus seinem Zustand, während AppKit
     /// es noch am Fenster hält. Die Sitzung lebt bis zum AppKit-Abschluss.
     @State private var presentedTextWorkflowSession: TextWorkflowSession?
+    @State private var presentedFourDIndentation: FourDIndentationSession?
 
     /// Sichtbarkeit des dezenten Donation-Banners (Donationware-Modell).
     /// Entscheidung beim Erscheinen über die pure DonationPrompt-Logik
@@ -108,6 +109,16 @@ struct ContentView: View {
             FourDMacroPreviewSheet(state: state)
                 .environmentObject(workspace)
         }
+        .sheet(item: $workspace.fourDIndentationSession, onDismiss: {
+            presentedFourDIndentation?.restoreEditorFocus()
+            presentedFourDIndentation = nil
+        }) { session in
+            FourDIndentationSheet(session: session)
+                .onAppear { presentedFourDIndentation = session }
+        }
+        .sheet(item: $workspace.fourDProjectDiagnosticsSession) { session in
+            FourDProjectDiagnosticsSheet(session: session)
+        }
         .sheet(item: $workspace.textWorkflowSession) { session in
             TextWorkflowSheet(session: session)
                 .onAppear {
@@ -150,6 +161,11 @@ struct ContentView: View {
         }
         .sheet(isPresented: $workspace.showFolderComparisonDialog) {
             FolderComparisonDialog(workspace: workspace)
+        }
+        .sheet(isPresented: $workspace.showExternalChangesReview) {
+            ExternalChangesReviewView(review: workspace.externalChangesReview) { request in
+                workspace.openFileDiffTab(request: request)
+            }
         }
         .background(MarkdownReferencePresentation(workspace: workspace, controller: workspace.markdownReferences))
     }

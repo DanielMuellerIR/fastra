@@ -230,7 +230,7 @@ enum SelfTest {
         let sidebar: String?
         switch name {
         case "gitshot", "gitstagefolder", "gitignorefile", "gitpushbutton",
-             "gitmultidiscard", "gitstickyheader",
+             "gitchangesdualstatus", "gitmultidiscard", "gitstickyheader",
              "gitstickyshot": sidebar = "changes"
         case "graphshot", "historyshot": sidebar = "graph"
         default: sidebar = nil
@@ -388,6 +388,16 @@ enum SelfTest {
             .init(name: "typescroll", route: .mainWindow { runTypeScrollTest() }),
             .init(name: "emojishot", route: .mainWindow { runEmojiShot() }),
             .init(name: "comment4d", route: .mainWindow { runFourDCommentEditTest() }),
+            .init(name: "indentation4d", route: .mainWindow {
+                Task { @MainActor in
+                    testLabel = "indentation4d"
+                    guard let workspace = Workspace.shared, let window = mainWindowForAXChecks() else {
+                        finish(false, "Workspace oder Fenster fehlt")
+                    }
+                    let result = await FourDIndentationGUIProbe.run(workspace: workspace, window: window)
+                    finish(result.0, result.1)
+                }
+            }),
             .init(name: "sighelp4d", route: .mainWindow { runFourDSignatureHelpTest() }),
             .init(name: "sighelpshot", route: .mainWindow { runFourDSignatureHelpShot() }),
             .init(name: "replaceall", route: .mainQueue { runReplaceAllTest() }),
@@ -514,6 +524,7 @@ enum SelfTest {
             .init(name: "gitstickyheader", route: .mainWindow { runGitStickyHeaderTest() }),
             // Echte Fensterklicks: Klick + Shift-Klick + Cmd-Klick markieren
             // mehrere Änderungszeilen, Verwerfen wirkt auf die ganze Auswahl.
+            .init(name: "gitchangesdualstatus", route: .mainWindow { runGitChangesDualStatusTest() }),
             .init(name: "gitmultidiscard", route: .mainWindow { runGitMultiDiscardTest() }),
             // Fensterlos — Such-Scope „Geöffnet" end-to-end über Workspace +
             // SearchRunner (Multi-Tab-Suche + Alle-ersetzen über alle Tabs).
@@ -18440,6 +18451,87 @@ enum SelfTest {
                 + "der Abschnittskopf bleibt an der Listenoberkante stehen "
                 + "(y=\(Int(after.minY)) vor und nach dem Scrollen) und die "
                 + "Sammel-Knöpfe sitzen weiter darin")
+        }
+    }
+
+    private static func runGitChangesDualStatusTest() {
+        testLabel = "gitchangesdualstatus"
+        guard ProcessInfo.processInfo.environment["FASTRA_SIDEBAR"] == "changes" else {
+            finish(false, "Launch-Fixture FASTRA_SIDEBAR=changes fehlt")
+        }
+        guard let ws = Workspace.shared else { finish(false, "Workspace.shared ist nil") }
+        guard GitRunner.isAvailable else { finish(.skip, "git nicht verfügbar") }
+        workspaceDefaults().set(GitChangesLayoutMode.flat.rawValue, forKey: "git.changesLayout")
+        let fm = FileManager.default
+        let root = selfTestTemporaryDirectory().appendingPathComponent("fastra-gitdual-\(UUID().uuidString)")
+        let modified = "added-modified.txt", deleted = "added-deleted.txt"
+
+        func end(_ passed: Bool, _ message: String) -> Never {
+            try? fm.removeItem(at: root)
+            finish(passed, message)
+        }
+
+        func visibleMarker(_ id: String, in view: NSView) -> NSView? {
+            guard !view.isHiddenOrHasHiddenAncestor else { return nil }
+            if view.accessibilityIdentifier() == id && !view.visibleRect.isEmpty { return view }
+            for child in view.subviews {
+                if let matching = visibleMarker(id, in: child) { return matching }
+            }
+            return nil
+        }
+
+        let rowMarkers = ["staged", "unstaged"].flatMap { section in
+            [modified, deleted].map { "gitChangeRow-\(section)-\(Data($0.utf8).hashValue)" }
+        }
+        let stages: [GitChangesLayoutMode] = [.flat, .tree, .flat]
+        func check(_ step: Int) {
+            let expected = stages[step]
+            var missing = rowMarkers
+            waitFor(budget: 5, pause: 0.05, condition: {
+                guard let content = mainWindowForAXChecks()?.contentView else { return false }
+                missing = rowMarkers.filter { visibleMarker($0, in: content) == nil }
+                return workspaceDefaults().string(forKey: "git.changesLayout") == expected.rawValue
+                    && missing.isEmpty
+            }, onTimeout: { book in
+                end(false, "\(expected.rawValue): AM/AD-Zeilen fehlen (\(missing)) — \(book.summary)")
+            }, then: {
+                guard step + 1 < stages.count else {
+                    end(true, "AM und AD in beiden Abschnitten sichtbar: Liste → Baum → Liste")
+                }
+                guard let window = mainWindowForAXChecks(), let content = window.contentView,
+                      let toggle = visibleMarker("gitChangesLayoutToggle", in: content) else {
+                    end(false, "Umschalter der Änderungen-Liste fehlt")
+                }
+                window.layoutIfNeeded()
+                let center = toggle.convert(NSPoint(x: toggle.bounds.midX, y: toggle.bounds.midY), to: nil)
+                guard sendMouseClick(at: center, in: window, modifiers: [], viaApp: true) else {
+                    end(false, "Umschalter der Änderungen-Liste ist nicht klickbar")
+                }
+                check(step + 1)
+            })
+        }
+
+        do {
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            for name in [modified, deleted] {
+                try "Index\n".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            }
+        } catch { end(false, error.localizedDescription) }
+        let setup = [
+            ["init", "-b", "main"], ["config", "user.name", "Fastra Test"],
+            ["config", "user.email", "test@example.invalid"], ["config", "commit.gpgsign", "false"],
+            ["commit", "--allow-empty", "-m", "Initial"], ["add", "--", modified, deleted]
+        ]
+        runGitSequence(setup, in: root) { ok, error in
+            guard ok else { end(false, error) }
+            do {
+                try "Arbeitsdatei\n".write(to: root.appendingPathComponent(modified), atomically: true, encoding: .utf8)
+                try fm.removeItem(at: root.appendingPathComponent(deleted))
+            } catch { end(false, error.localizedDescription) }
+            DispatchQueue.main.async {
+                ws.openProject(at: root)
+                check(0)
+            }
         }
     }
 

@@ -195,6 +195,8 @@ enum FolderSearch {
                      maxResultsPerFile: Int = 5000,
                      maxTotalMatches: Int = 10_000,
                      diagnostics: Diagnostics? = nil,
+                     savedFolders: [SavedSearchFolder] = [],
+                     requiresSavedFiles: Bool = false,
                      shouldCancel: @escaping @Sendable () -> Bool = { false }) -> Result {
         let options = searchPlan.options
         guard !options.isEmpty, !shouldCancel() else { return .empty }
@@ -206,7 +208,8 @@ enum FolderSearch {
         // Wurde der Cap während der Enumeration ausgelöst?
         var capped = false
         let selection = SourceSelection(roots: folders, filter: filter, exclusions: excludedPatterns,
-                                        projectRoot: projectRoot)
+                                        projectRoot: projectRoot, savedFolders: savedFolders,
+                                        requiresSavedFiles: requiresSavedFiles)
         var textFiles: [URL: FileSnapshot] = [:]
         var scannedBytes: UInt64 = 0
 
@@ -239,6 +242,12 @@ enum FolderSearch {
             }
         } catch is CancellationError {
             return .empty
+        } catch let failure as SavedSearchFolder.Failure {
+            return Result(perFile: [], invalidPatternMessage: failure.localizedDescription, wasCapped: false)
+        } catch SourceSelection.Failure.invalidSavedFile(let file) {
+            return Result(perFile: [], invalidPatternMessage: L10n.format(
+                "Die gespeicherte Trefferdatei „%@“ fehlt oder ist keine reguläre Datei am geprüften Pfad.", file.path),
+                wasCapped: false)
         } catch SourceSelection.Failure.missingRoot(let folder) {
             return Result(perFile: [], invalidPatternMessage: L10n.format(
                 "Die Suchquelle „%@“ fehlt oder ist nicht zugänglich. Die Suche ist unvollständig.", folder.lastPathComponent),
@@ -258,16 +267,19 @@ enum FolderSearch {
 
     /// Dieselbe Pfadauswahl für den Suchlauf und seine spätere Prüfung.
     struct SourceSelection: Equatable, Sendable {
-        enum Failure: Error { case missingRoot(URL) }
+        enum Failure: Error { case missingRoot(URL), invalidSavedFile(URL) }
 
         let roots: [URL]
         let filter: FileTypeFilter
         let exclusions: [String]
         let projectRoot: URL?
+        var savedFolders: [SavedSearchFolder] = []
+        var requiresSavedFiles = false
 
         func visitFiles(diagnostics: Diagnostics? = nil,
                         shouldCancel: @escaping @Sendable () -> Bool,
                         visit: (URL) throws -> Bool) throws {
+            try verifySavedSources(shouldCancel: shouldCancel)
             // Überlappende Datei-Set-Wurzeln durchsuchen jede Datei nur einmal.
             var seenFiles = Set<String>()
             let exclusionMatcher = PathExclusion.Matcher(patterns: exclusions, relativeTo: projectRoot)
@@ -279,6 +291,7 @@ enum FolderSearch {
                 }
                 let urls: [URL]
                 if isDirectory.boolValue {
+                    if requiresSavedFiles { throw Failure.invalidSavedFile(root) }
                     let started = diagnostics.map { _ in ProcessInfo.processInfo.systemUptime }
                     do {
                         urls = try RipgrepFileEnumerator.files(in: root, excludedPatterns: exclusions,
@@ -307,7 +320,26 @@ enum FolderSearch {
                     // Worker ermittelte kanonische Pfadform.
                     let canonical = url.canonicalFileURL
                     guard seenFiles.insert(canonical.path).inserted else { continue }
-                    if try !visit(canonical) { return }
+                    if try !visit(canonical) {
+                        try verifySavedSources(shouldCancel: shouldCancel)
+                        return
+                    }
+                }
+            }
+            try verifySavedSources(shouldCancel: shouldCancel)
+        }
+
+        func verifySavedSources(shouldCancel: @escaping @Sendable () -> Bool) throws {
+            for folder in savedFolders {
+                if shouldCancel() { throw CancellationError() }
+                try folder.verify()
+            }
+            if requiresSavedFiles {
+                for file in roots {
+                    if shouldCancel() { throw CancellationError() }
+                    let fileType = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.type] as? FileAttributeType
+                    guard fileType == .typeRegular, file.canonicalFileURL.path == file.path
+                    else { throw Failure.invalidSavedFile(file) }
                 }
             }
         }

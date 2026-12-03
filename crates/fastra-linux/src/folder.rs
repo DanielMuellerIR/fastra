@@ -285,6 +285,12 @@ impl FolderWindow {
             .set_sensitive(!sources_locked && self.files.is_empty());
         let editable =
             !busy && self.pending.borrow().is_some() && self.transaction.borrow().is_none();
+        if let Some(sources) = self.sources.borrow().as_ref() {
+            sources.save_matches.set_sensitive(
+                editable && self.pending.borrow().as_ref()
+                    .is_some_and(|preview| preview.is_complete() && preview.matches() > 0),
+            );
+        }
         self.pane.freeze(!editable);
         self.search
             .set_sensitive(!busy && self.transaction.borrow().is_none());
@@ -293,11 +299,52 @@ impl FolderWindow {
         self.cancel.borrow().cancel();
         self.generation.set(self.generation.get() + 1);
         self.pending.borrow_mut().take();
+        if let Some(sources) = self.sources.borrow().as_ref() {
+            sources.save_matches.set_sensitive(false);
+        }
         if let Some(stages) = &self.stages {
             stages.clear();
         }
         self.apply.set_sensitive(false);
         self.pane.clear();
+    }
+    fn save_matching_files(self: &Rc<Self>, sources: &Rc<search_sources::Controls>) {
+        if !self.project_current() {
+            self.project_stale();
+            return;
+        }
+        let preview = self.pending.borrow();
+        let Some(preview) = preview.as_ref().filter(|preview| {
+            !self.busy.get() && !sources.busy() && preview.is_complete() && preview.matches() > 0
+        }) else { return };
+        let matches = preview.files().iter()
+            .filter(|file| !file.preview().matches().is_empty());
+        let Some(project) = self.project.as_ref() else {
+            let generation = self.generation.get();
+            let owner = Rc::downgrade(self);
+            let current = Rc::new(move || owner.upgrade().is_some_and(|state| {
+                state.visible() && state.generation.get() == generation
+            }));
+            sources.edit_folder_set(Some(search_sources::MatchScopeDraft {
+                query: self.host.find.text().into(),
+                paths: matches.map(|file| file.path()).collect(),
+                is_current: current,
+            }));
+            return;
+        };
+        let paths = matches.map(|file| {
+                file.path().strip_prefix(&project.root.path).ok()
+                    .and_then(std::path::Path::to_str).map(str::to_owned)
+            }).collect::<Option<Vec<_>>>();
+        if let Some(paths) = paths {
+            sources.edit_set(Some((paths, project.clone())));
+        } else {
+            self.status.set_text(self.host.lang.text(
+                "Eine Trefferdatei liegt außerhalb des Projekts oder ihr Pfad ist kein UTF-8. Das Datei-Set wurde nicht angelegt.",
+                "A matching file is outside the project or its path is not UTF-8. The file set was not created.",
+            ));
+            self.status.set_visible(true);
+        }
     }
     fn search(self: &Rc<Self>) {
         if self.busy.get() || self.transaction.borrow().is_some() || !self.visible() {
@@ -331,6 +378,8 @@ impl FolderWindow {
             Err(error) => { self.set_busy(false); self.status.set_text(&error); return; }
         };
         let selected_paths = configuration.as_ref().and_then(|value|value.paths.clone());
+        let saved_folders = configuration.as_ref().map(|value| value.saved_folders.clone()).unwrap_or_default();
+        let saved_files = configuration.as_ref().map(|value| value.saved_files.clone()).unwrap_or_default();
         let request = Request {
             roots: configuration.as_ref().map(|value|value.roots.clone()).unwrap_or_else(||vec![self
                 .raw_root
@@ -387,8 +436,12 @@ impl FolderWindow {
                         generation,
                         &cancel,
                     )?
-                } else {
+                } else if !saved_files.is_empty() {
+                    fastra_search::preview_saved_files(&request, &saved_files, generation, &cancel)?
+                } else if saved_folders.is_empty() {
                     fastra_search::preview_selected(&request, selected_paths.as_deref(), generation, &cancel)?
+                } else {
+                    fastra_search::preview_saved_folders(&request, &saved_folders, generation, &cancel)?
                 };
                 check_project(project.as_ref(), &cancel)?;
                 Ok(result)
@@ -470,6 +523,7 @@ impl FolderWindow {
                                 })
                                 .collect();
                             let skipped_inputs = preview.skipped();
+                            let workflow = state.workflow.is_some();
                             let blocking_skips = skipped_inputs
                                 .iter()
                                 .filter(|item| item.reason.blocks_approval());
@@ -484,7 +538,7 @@ impl FolderWindow {
                                     format!(
                                         "{}: {}",
                                         project_view::display(&s.path),
-                                        skip_reason(state.host.lang, s.reason)
+                                        skip_reason(state.host.lang, s.reason, workflow)
                                     )
                                 })
                                 .collect::<Vec<_>>()
@@ -517,20 +571,24 @@ impl FolderWindow {
                             } else {
                                 format!(
                                     "{} {} · {} {}",
-                                    preview.matches(),
-                                    state.host.lang.text("Treffer", "matches"),
+                                    preview.checked_file_count(),
+                                    state.host.lang.text("Dateien geprüft", "files checked"),
                                     preview.skipped().len(),
                                     state.host.lang.text("übersprungen", "skipped")
                                 )
                             };
                             let complete = preview.is_complete();
                             if complete {
-                                state.status.set_text(&format!("{summary}\n{skipped}"));
+                                if skipped.is_empty() {
+                                    state.status.set_text(&summary);
+                                } else {
+                                    state.status.set_text(&format!("{summary}\n{skipped}"));
+                                }
                             } else {
                                 let lang = state.host.lang;
                                 let mut reasons = std::collections::BTreeMap::new();
                                 for item in blocking_skips {
-                                    *reasons.entry(skip_reason(lang, item.reason)).or_insert(0u32) += 1;
+                                    *reasons.entry(skip_reason(lang, item.reason, workflow)).or_insert(0u32) += 1;
                                 }
                                 let reasons = reasons.into_iter().map(|(reason, count)| format!("{reason} ({count})"))
                                     .collect::<Vec<_>>().join(" · ");
@@ -539,7 +597,7 @@ impl FolderWindow {
                                     incomplete_search(lang),
                                 ));
                             }
-                            state.status.set_visible(state.workflow.is_some() || !preview.skipped().is_empty());
+                            state.status.set_visible(true);
                             let preview = Arc::new(preview);
                             if let Some(stages) = &state.stages {
                                 stages.set(preview.clone());
@@ -575,20 +633,39 @@ impl FolderWindow {
             Error::File(error)=>io_error_text(lang,error),
             Error::Core(error)=>error_text(lang,error),
             Error::Stale=>lang.text("Die Ordnerbasis wurde geändert. Bitte eine neue Vorschau erstellen; kein Apply ausgeführt.","The folder basis changed. Create a new preview; Apply was not performed.").into(),
-            Error::Limit=>lang.text("Die Ordnersuche überschreitet eine angezeigte Zeit-, Mengen- oder Speichergrenze. Keine teilweise anwendbare Vorschau erzeugt.","The folder search exceeds a displayed time, count or memory limit. No partially applicable preview was produced.").into(),
+            Error::Limit=>lang.text("Die Ordnersuche hat eine Grenze erreicht: 20.000 geprüfte Dateien, 10.000 Treffer, 10.000 Ordner, 100.000 Einträge, 128 Ordnerebenen oder 30 Sekunden. Schränke den Suchbereich ein und suche erneut.","The folder search reached a limit: 20,000 checked files, 10,000 matches, 10,000 folders, 100,000 entries, 128 folder levels or 30 seconds. Narrow the scope and search again.").into(),
+            Error::PreviewBudget { checked_files, maximum_bytes } => lang.text(
+                "Die gemeinsame Vorschau überschreitet {limit} MiB für Treffer- und Prüfdaten. Vollständig geprüfte Dateien vor dem Abbruch: {count}. Schränke den Suchbereich ein und suche erneut.",
+                "The complete preview exceeds {limit} MiB of match and verification data. Files fully checked before stopping: {count}. Narrow the scope and search again.",
+            ).replace("{limit}", &(maximum_bytes / (1024 * 1024)).to_string())
+             .replace("{count}", &checked_files.to_string()),
             Error::InvalidRoots=>lang.text("Bitte einen lesbaren absoluten Ordnerpfad wählen.","Choose a readable absolute folder path.").into(),
+            Error::SavedFile(path)=>format!("{} {}", project_view::display(path), lang.text(
+                "Die gespeicherte Trefferdatei fehlt oder ist keine reguläre Datei am geprüften Pfad.",
+                "The saved matching file is missing or is not a regular file at the reviewed path.")),
+            Error::SavedFolder{path,status}=>format!("{} {}", project_view::display(path), match status {
+                fastra_workflow::search_locations::FolderStatus::Replaced => lang.text(
+                    "Der gespeicherte Suchordner wurde ausgetauscht. Wähle die Ordner erneut und speichere einen Suchbereich.",
+                    "The saved search folder was replaced. Select the folders again and save a search scope."),
+                _ => lang.text("Der gespeicherte Suchordner fehlt oder ist nicht zugänglich.", "The saved search folder is missing or inaccessible."),
+            }),
             Error::InvalidApproval=>lang.text("Die Freigaben passen nicht zur Vorschau. Bitte neu berechnen.","Approvals do not match the preview. Recalculate it.").into(),
             Error::Incomplete=>incomplete_search(lang).into(),
+            Error::OutputLimit{path,maximum_bytes}=>super::approval::output_limit_text(lang,&project_view::display(path),*maximum_bytes),
             Error::Workflow{path,error}=>format!("{} {}: {}",lang.text("Dateiauftrag vollständig abgelehnt:","Complete file workflow refused:"),project_view::display(path),crate::workflow_view::message(error,lang)),
             Error::Encoding{path,error}=>format!("{} {}: {}{}",lang.text("Dateiauftrag vollständig abgelehnt:","Complete file workflow refused:"),project_view::display(path),lang.text("Das Ergebnis ist in der ursprünglichen Dateikodierung nicht darstellbar. Keine Datei geändert.","The result cannot be represented in the original file encoding. No file changed."),match error{fastra_core::encoding::EncodingError::Unrepresentable(c)=>format!(" (U+{:04X})",*c as u32),_=>String::new()}),
             Error::WorkflowInput{path,message}=>format!("{} {}: {}",lang.text("Dateiauftrag vollständig abgelehnt:","Complete file workflow refused:"),project_view::display(path),match message.as_str(){"DuplicateInput"=>lang.text("Dieselbe Datei wurde mehrfach ausgewählt.","The same file was selected more than once."),"NotWritable"=>lang.text("Die Datei oder ihr Ordner ist nicht schreibbar.","The file or its directory is not writable."),"Binary"=>lang.text("Binärdaten oder nicht verlustfrei dekodierbar.","Binary data or not losslessly decodable."),"TooLarge"=>lang.text("Die Datei überschreitet die Größenbegrenzung.","The file exceeds the size limit."),"LongLine"|"NUL/long line"=>lang.text("NUL-Zeichen oder eine Zeile überschreitet die Anzeigegrenze.","NUL character or a line exceeds the display limit."),"LinkOrSpecial"|"not a regular file"=>lang.text("Verweise und besondere Dateien sind nicht zugelassen.","Links and special files are not allowed."),"UnsupportedFile"=>lang.text("Die Metadaten können nicht sicher erhalten werden.","Metadata cannot be preserved safely."),"NonUnicodePath"=>lang.text("Nicht-UTF-8-Pfad bei aktiven Ausschlussregeln.","Non-UTF-8 path with active exclusion rules."),_=>message}),
             Error::Io(error)=>format!("{} {error}",lang.text("Der Ordner konnte nicht vollständig gelesen werden.","The folder could not be read completely.")),
         };
         self.status.set_text(&message);
+        self.status.set_visible(true);
     }
     fn apply_error(&self, error: &fastra_search::Error) {
         if !self.invalidate_apply_preview(error) {
             self.error(error);
+            if matches!(error, fastra_search::Error::OutputLimit { .. }) {
+                self.pane.report_apply_problem(self.status.text().as_str());
+            }
             self.status.set_visible(true);
         }
     }
@@ -596,7 +673,7 @@ impl FolderWindow {
         use fastra_search::Error;
         let stale = matches!(error, Error::Stale | Error::File(fastra_io::Error::Stale));
         let limit = matches!(error, Error::File(fastra_io::Error::Limit));
-        if !stale && !limit && !matches!(error, Error::File(fastra_io::Error::RecoveryRequired(_))) {
+        if !stale && !limit && !matches!(error, Error::SavedFile(_) | Error::SavedFolder {..} | Error::File(fastra_io::Error::RecoveryRequired(_))) {
             return false;
         }
         self.transaction_paths.borrow_mut().clear();
@@ -887,7 +964,7 @@ impl FolderWindow {
                                 Ok(snapshots) => state.refresh(snapshots),
                                 Err(error) => {
                                     state.error(&error);
-                                    state.pending.borrow_mut().take();
+                                    state.invalidate();
                                     return glib::ControlFlow::Break;
                                 }
                             }
@@ -1025,14 +1102,18 @@ fn incomplete_search(lang: Language) -> &'static str {
         "Search incomplete. Matches remain visible, but approvals are disabled. Resolve the listed issues or narrow the scope, then search again.",
     )
 }
-fn skip_reason(lang: Language, reason: fastra_search::SkipReason) -> &'static str {
+fn skip_reason(lang: Language, reason: fastra_search::SkipReason, workflow: bool) -> &'static str {
     use fastra_search::SkipReason::*;
     match reason {
         LinkOrSpecial => lang.text("Verweis oder besondere Datei", "Link or special file"),
         Binary => lang.text("Binärdaten", "Binary data"),
         Undecodable => lang.text("Text nicht verlustfrei dekodierbar", "Text could not be decoded losslessly"),
         Unreadable => lang.text("Datei oder Ordner nicht lesbar", "Could not read file or folder"),
-        TooLarge => lang.text("Dateigrenze überschritten", "File size limit exceeded"),
+        TooLarge if workflow => lang.text("Datei überschreitet 4 MiB", "File exceeds 4 MiB"),
+        TooLarge => lang.text(
+            "Datei oder dekodierter Text überschreitet 8 MiB",
+            "File or decoded text exceeds 8 MiB",
+        ),
         SnapshotLimit => lang.text(
             "Datei oder Metadaten überschreiten eine Prüfgrenze",
             "File or metadata exceeds an inspection limit",
@@ -1222,7 +1303,7 @@ fn open_mode(
         controls.insert(b, -1)
     }
     root.append(&controls);
-    let status=gtk::Label::new(Some(lang.text("Versteckte Dateien werden ausgelassen. Grenzen: 4 MiB/Datei, 64 KiB/Zeile, 10.000 Treffer, 128 MiB Vorschau. Übersprungene Eingaben werden aufgelistet.","Hidden files are skipped. Limits: 4 MiB/file, 64 KiB/line, 10,000 matches, 128 MiB preview. Skipped inputs are listed.")));
+    let status=gtk::Label::new(Some(lang.text("Versteckte Dateien werden ausgelassen. Grenzen: 20.000 geprüfte Dateien, 8 MiB je Quelle und vorgeschlagenem Text, 64 KiB/Zeile, 10.000 Treffer und 128 MiB Vorschau. Übersprungene Eingaben werden aufgelistet.","Hidden files are skipped. Limits: 20,000 checked files, 8 MiB per source and proposed text, 64 KiB/line, 10,000 matches and 128 MiB of preview data. Skipped inputs are listed.")));
     if workflow.is_some() {
         status.set_text(lang.text("Vollständiger Dateiauftrag: höchstens 32 Dateien, 4 MiB je Datei, je 16 MiB Eingaben/Ausgaben und 32 MiB Zwischenstufen. Fehler sperren den gesamten Auftrag.","Complete file workflow: at most 32 files, 4 MiB per file, 16 MiB sources/outputs each and 32 MiB intermediate stages. Errors block the whole job."));
     }
@@ -1532,6 +1613,14 @@ fn open_mode(
         let weak = Rc::downgrade(&state);
         let source_changed = Rc::new(move || { if let Some(state) = weak.upgrade() { state.inputs_changed(); } });
         let sources = search_sources::Controls::new(host, &window, state.project.as_ref().map(|p|p.root.path.clone()), &state.excludes, &state.known_text, source_changed);
+        let weak = Rc::downgrade(&state);
+        sources.save_matches.connect_clicked(move |_| {
+            if let Some(state) = weak.upgrade() {
+                if let Some(sources) = state.sources.borrow().as_ref() {
+                    state.save_matching_files(sources);
+                }
+            }
+        });
         *state.sources.borrow_mut() = Some(sources.clone());
         let header = sources.header(&chrome::search::scopes(host, &window, 3));
         super::chrome::search::collection(host, super::chrome::search::Collection {

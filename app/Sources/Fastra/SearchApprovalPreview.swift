@@ -38,7 +38,9 @@ struct SearchApprovalPreview: Sendable {
             if workspace.scope.isFolderLike {
                 guard let basis = workspace.currentFolderSearchSourceBasis else { throw Failure.stale }
                 let results = workspace.folderResults.filter { !$0.matches.isEmpty }
-                guard results.count <= Limits.standard.files else { throw Failure.limits }
+                guard results.count <= Limits.standard.folderFiles else {
+                    throw Failure.fileCount(Limits.standard.folderFiles)
+                }
                 let inputs = try results.map { result in
                     guard let snapshot = result.snapshot else { throw Failure.stale }
                     return ApplyTransaction.Input(url: result.url, snapshot: snapshot,
@@ -85,6 +87,7 @@ struct SearchApprovalPreview: Sendable {
 
     struct Limits: Sendable {
         var files = TextWorkflowFilePlan.Limits.standard.files
+        var folderFiles = 1_000
         var originalBytes = TextWorkflowFilePlan.Limits.standard.originalBytes
         var outputBytes = TextWorkflowFilePlan.Limits.standard.outputBytes
         var previewBytes = TextWorkflowFilePlan.Limits.standard.previewBytes
@@ -95,11 +98,18 @@ struct SearchApprovalPreview: Sendable {
 
     enum Failure: Error, LocalizedError {
         case stale, limits, timeout, cancelled, incomplete
-        case tooManyLines(Int), tooDifferent(Int)
+        case fileCount(Int), previewByteLimit(Int), tooManyLines(Int), tooDifferent(Int)
         var errorDescription: String? {
             switch self {
             case .stale: return TextWorkflowFailure.stale
-            case .limits: return L10n.string("Die Freigabevorschau ist unvollständig: höchstens 500 Dateien, je 64 MiB Original-, Ausgabe- und Vorschautext, 32 MiB pro Datei sowie 100.000 Vorschauzeilen. Verfeinere die Suche.")
+            case .limits: return L10n.string("Die Freigabevorschau ist unvollständig: höchstens je 64 MiB Original-, Ausgabe- und Vorschautext, 32 MiB pro Datei sowie 100.000 Vorschauzeilen. Verfeinere die Suche.")
+            case .previewByteLimit(let limit):
+                let bytesPerMiB = 1024 * 1024
+                let size = limit.isMultiple(of: bytesPerMiB)
+                    ? "\(limit / bytesPerMiB) MiB"
+                    : L10n.format("%ld Byte", limit)
+                return L10n.format("Die gemeinsame Vorschau überschreitet %@ für die angezeigten Vorher- und Nachher-Texte. Schränke den Suchbereich ein oder gib weniger Treffer frei.", size)
+            case .fileCount(let limit): return L10n.format("Die Freigabevorschau ist auf %ld Trefferdateien begrenzt. Verfeinere die Suche.", limit)
             case .timeout: return L10n.string("Die gemeinsame Vorschau überschreitet 60 Sekunden. Verfeinere den Bereich.")
             case .cancelled: return L10n.string("Die Berechnung wurde abgebrochen.")
             case .incomplete: return L10n.string("Der Vergleich konnte nicht vollständig berechnet werden. Verfeinere die Suche; es wurde nichts angewendet.")
@@ -153,7 +163,9 @@ struct SearchApprovalPreview: Sendable {
                     isCancelled: cancelled)
             } catch {
                 try check()
-                if error is TextWorkflowError { throw Failure.limits }
+                if error as? TextWorkflowError == .sizeLimit {
+                    throw Failure.previewByteLimit(limits.previewBytes)
+                }
                 throw error
             }
             try check()
@@ -165,7 +177,8 @@ struct SearchApprovalPreview: Sendable {
                 }
             }
             let retained = document.rows.reduce(0) { $0 + ($1.before?.utf8.count ?? 0) + ($1.after?.utf8.count ?? 0) }
-            guard retained <= previewBytes, document.rows.count <= rows else { throw Failure.limits }
+            guard retained <= previewBytes else { throw Failure.previewByteLimit(limits.previewBytes) }
+            guard document.rows.count <= rows else { throw Failure.limits }
             previewBytes -= retained; rows -= document.rows.count
             let comparison = FileDiffRequest(left: .text("", name: L10n.string("Vorher")),
                 right: .text("", name: L10n.string("Nachher")), options: FileDiffOptions())
@@ -174,8 +187,9 @@ struct SearchApprovalPreview: Sendable {
         }
         switch request.source {
         case .memory(let source, let inputs, let range):
-            guard inputs.count <= limits.files, source.inputs.count == inputs.count,
-                  Set(inputs.map(\.tabID)).count == inputs.count else { throw Failure.limits }
+            guard inputs.count <= limits.files else { throw Failure.fileCount(limits.files) }
+            guard source.inputs.count == inputs.count,
+                  Set(inputs.map(\.tabID)).count == inputs.count else { throw Failure.stale }
             for (index, input) in inputs.enumerated() {
                 try check()
                 guard let document = source.inputs.first(where: { $0.tabID == input.tabID }) else { throw Failure.stale }
@@ -207,7 +221,8 @@ struct SearchApprovalPreview: Sendable {
                 progress(index + 1, inputs.count)
             }
         case .files(let inputs, let basis):
-            guard inputs.count <= limits.files, Set(inputs.map(\.url)).count == inputs.count else { throw Failure.limits }
+            guard inputs.count <= limits.folderFiles else { throw Failure.fileCount(limits.folderFiles) }
+            guard Set(inputs.map(\.url)).count == inputs.count else { throw Failure.stale }
             let identities = inputs.compactMap { $0.snapshot.identity }
             guard Set(identities).count == identities.count else {
                 throw TextWorkflowFilePlan.Failure.duplicateInput(inputs[0].url)

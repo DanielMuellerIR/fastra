@@ -7,6 +7,8 @@ use std::{
     rc::{Rc, Weak},
     sync::Arc,
 };
+const HISTORY_PAGE_SIZE: usize = 200;
+
 struct State {
     ui: Weak<Ui>,
     window: gtk::Window,
@@ -17,9 +19,22 @@ struct State {
     parents: gtk::DropDown,
     files: gtk::DropDown,
     reload: gtk::Button,
+    search_text: gtk::Entry,
+    search_button: gtk::Button,
+    search_result: gtk::Label,
+    query: RefCell<Option<String>>,
+    match_page: Cell<usize>,
+    match_navigation: gtk::Box,
+    newer_matches: gtk::Button,
+    older_matches: gtk::Button,
+    match_scroll: gtk::ScrolledWindow,
     cancel_button: gtk::Button,
     status: gtk::Label,
     graph: gtk::TextView,
+    graph_tab: gtk::Label,
+    history_surface: gtk::Stack,
+    matches: gtk::ListBox,
+    history_warning: gtk::Label,
     before: gtk::TextView,
     after: gtk::TextView,
     report: gtk::TextView,
@@ -72,6 +87,28 @@ fn policy() -> fastra_git::Policy {
         ..Default::default()
     }
 }
+fn search_failure(error: fastra_git::Error, lang: Language) -> String {
+    use fastra_git::Error;
+    match error {
+        Error::TimedOut(_) => lang.text(
+            "Die Verlaufssuche hat nach 15 Sekunden abgebrochen. Schränke den Suchtext ein.",
+            "History search stopped after 15 seconds. Narrow the search text.",
+        ).into(),
+        Error::OutputLimit(output) if output.stdout_truncated => lang.text(
+            "Die Verlaufssuche überschreitet 2 MiB Git-Ausgabe. Schränke den Suchtext ein.",
+            "History search exceeded 2 MiB of Git output. Narrow the search text.",
+        ).into(),
+        Error::OutputLimit(_) => lang.text(
+            "Die Verlaufssuche überschreitet 64 KiB Git-Diagnosen. Prüfe das Repository.",
+            "History search exceeded 64 KiB of Git diagnostics. Check the repository.",
+        ).into(),
+        Error::InvalidInput("history search text") => lang.text(
+            "Die Verlaufssuche unterstützt Suchtext bis 4.096 UTF-8-Bytes ohne Nullzeichen.",
+            "History search accepts up to 4,096 UTF-8 bytes without null characters.",
+        ).into(),
+        other => failure(other, lang),
+    }
+}
 fn failure(e: fastra_git::Error, lang: Language) -> String {
     match e {
         fastra_git::Error::GitFailed(o)
@@ -88,11 +125,33 @@ fn failure(e: fastra_git::Error, lang: Language) -> String {
             visible(&support::bytes(&o.stderr)),
             visible(&support::bytes(&o.stdout))
         ),
+        fastra_git::Error::HistoricalBlobTooLarge { actual_bytes, maximum_bytes } => {
+            lang.text(
+                "Eine gewählte Dateifassung enthält {actual} Byte. Der historische Vergleich unterstützt bis zu {maximum} Byte je Fassung.",
+                "One selected file version contains {actual} bytes. The historical comparison supports up to {maximum} bytes per version.",
+            )
+            .replace("{actual}", &actual_bytes.to_string())
+            .replace("{maximum}", &maximum_bytes.to_string())
+        }
         other => format!(
             "{}: {other}",
             lang.text("Historie nicht verfügbar", "History unavailable")
         ),
     }
+}
+fn comparison_failure(error: fastra_diff::Error, lang: Language) -> String {
+    match error {
+        fastra_diff::Error::Limit("diff work") => lang.text(
+            "Die beiden Dateifassungen liegen innerhalb der Größenbeschränkung. Ihre Textdifferenz überschreitet das Rechenbudget des historischen Vergleichs.",
+            "Both file versions are within the size limit. Their text difference exceeds the historical comparison's processing budget.",
+        ).into(),
+        other => other.to_string(),
+    }
+}
+fn commit_labels(commits: &[fastra_git::Commit]) -> Vec<String> {
+    commits.iter().map(|commit|
+        format!("{} · {} · {}", &commit.oid[..12], visible(&commit.date), visible(&commit.subject))
+    ).collect()
 }
 fn choices(drop: &gtk::DropDown, items: &[String]) {
     let model = gtk::StringList::new(&items.iter().map(String::as_str).collect::<Vec<_>>());
@@ -127,6 +186,10 @@ impl State {
             w.set_sensitive(!value);
         }
         self.reload.set_sensitive(!value);
+        self.search_text.set_sensitive(!value);
+        self.search_button.set_sensitive(!value);
+        self.matches.set_sensitive(!value);
+        self.match_navigation.set_sensitive(!value);
         self.cancel_button.set_sensitive(value);
     }
     fn stop(&self) {
@@ -170,15 +233,106 @@ impl State {
                     self.files.selected(),
                 )
     }
-    fn load(self: &Rc<Self>) {
+    fn clear_match_rows(&self) {
+        while let Some(row) = self.matches.first_child() {
+            self.matches.remove(&row);
+        }
+    }
+
+    fn set_match_page(self: &Rc<Self>, page: usize, history: &fastra_git::History) {
+        let start = page * HISTORY_PAGE_SIZE;
+        let count = history.commits.len();
+        let end = (start + HISTORY_PAGE_SIZE).min(count);
+        let Some(commits) = history.commits.get(start..end) else { return };
+        let labels = commit_labels(commits);
+        self.match_page.set(page);
+        self.changing.set(true);
+        choices(&self.commits, &labels);
+        choices(&self.parents, &[]);
+        choices(&self.files, &[]);
+        self.changing.set(false);
+        self.clear_match_rows();
+        for label in &labels {
+            let item = support::label(label);
+            item.set_margin_start(8);
+            item.set_margin_end(8);
+            item.set_margin_top(4);
+            item.set_margin_bottom(4);
+            self.matches.append(&item);
+        }
+        self.match_scroll.vadjustment().set_value(0.0);
+        let lang = self.lang();
+        let paged = count > HISTORY_PAGE_SIZE;
+        let title = lang.text("Passende Commits", "Matching commits");
+        let message = if count == 0 {
+            lang.text("Keine Commits ändern die Anzahl der Vorkommen.", "No commits change the number of occurrences.").to_owned()
+        } else if paged {
+            let of = lang.text("von", "of");
+            let suffix = if history.has_more { "+" } else { "" };
+            format!("{title} · {}–{end} {of} {count}{suffix}", start + 1)
+        } else {
+            format!("{title} · {count}")
+        };
+        let query = self.query.borrow();
+        let bound_query = visible(query.as_deref().unwrap_or_default());
+        self.search_result.set_tooltip_text(Some(&bound_query));
+        let excerpt = bound_query.chars().take(70).collect::<String>();
+        let suffix = if excerpt.len() < bound_query.len() { "…" } else { "" };
+        self.search_result.set_text(&format!("{message} · «{excerpt}{suffix}»"));
+        self.search_result.set_visible(true);
+        self.match_navigation.set_visible(paged);
+        self.newer_matches.set_sensitive(page > 0);
+        self.older_matches.set_sensitive(end < count);
+        self.pages.set_current_page(Some(0));
+        self.commit();
+    }
+
+    fn move_match_page(self: &Rc<Self>, next: bool) {
+        if self.busy.get() || !self.current() { return; }
+        let Some(history) = self.history.borrow().clone().filter(|history| history.graph.is_none()) else { return };
+        let page = self.match_page.get();
+        let destination = if next {
+            ((page + 1) * HISTORY_PAGE_SIZE < history.commits.len()).then_some(page + 1)
+        } else {
+            page.checked_sub(1)
+        };
+        if let Some(page) = destination {
+            self.set_match_page(page, &history);
+        }
+    }
+
+    fn selected_commit_index(&self) -> Option<usize> {
+        let index = self.commits.selected();
+        (index != gtk::INVALID_LIST_POSITION)
+            .then(|| self.match_page.get() * HISTORY_PAGE_SIZE + index as usize)
+    }
+
+    fn load(self: &Rc<Self>, query: Option<String>) {
         let Some((id, cancel, _)) = self.job() else {
             return;
         };
+        *self.query.borrow_mut() = query.clone();
+        self.history.borrow_mut().take();
         self.changes.borrow_mut().take();
         self.pair.borrow_mut().take();
+        self.search_result.set_visible(false);
+        self.match_navigation.set_visible(false);
+        self.match_page.set(0);
+        self.changing.set(true);
+        for dropdown in [&self.commits, &self.parents, &self.files] {
+            choices(dropdown, &[]);
+        }
+        self.changing.set(false);
+        self.job_selection.set((gtk::INVALID_LIST_POSITION, gtk::INVALID_LIST_POSITION, gtk::INVALID_LIST_POSITION));
+        for view in [&self.graph, &self.before, &self.after, &self.report] {
+            view.buffer().set_text("");
+        }
+        self.clear_match_rows();
+        self.history_warning.set_visible(false);
         let root = self.root.clone();
         let program = self.program.clone();
         let lang = self.lang();
+        let is_search = query.is_some();
         let weak = Rc::downgrade(self);
         support::background(
             move || {
@@ -186,9 +340,11 @@ impl State {
                     .and_then(|g| g.discover(&root, policy(), &cancel))
                     .map_err(|e| failure(e, lang))?;
                 let identity = repo.operation_identity().map_err(|e| failure(e, lang))?;
-                repo.history(200, policy(), &cancel)
-                    .map(|history| (identity, history))
-                    .map_err(|e| failure(e, lang))
+                let history = match query {
+                    Some(text) => repo.search_history(&text, fastra_git::MAX_HISTORY_SEARCH_MATCHES, policy(), &cancel),
+                    None => repo.history(200, policy(), &cancel),
+                }.map_err(|e| if is_search { search_failure(e, lang) } else { failure(e, lang) })?;
+                Ok((identity, history))
             },
             move |result| {
                 let Some(s) = weak.upgrade() else { return };
@@ -199,35 +355,49 @@ impl State {
                     Ok((identity, history)) => {
                         s.repository_identity.set(Some(identity));
                         s.changing.set(true);
-                        choices(
-                            &s.commits,
-                            &history
-                                .commits
-                                .iter()
-                                .map(|c| {
-                                    format!(
-                                        "{} · {} · {}",
-                                        &c.oid[..12],
-                                        visible(&c.date),
-                                        visible(&c.subject)
-                                    )
-                                })
-                                .collect::<Vec<_>>(),
-                        );
-                        choices(&s.parents, &[]);
-                        choices(&s.files, &[]);
-                        s.graph.buffer().set_text(&format!(
-                            "{}\n{}\n{}",
-                            visible(&support::bytes(&history.graph.stdout)),
-                            visible(&support::bytes(&history.graph.stderr)),
-                            visible(&support::bytes(&history.metadata_output.stderr))
-                        ));
-                        *s.history.borrow_mut() = Some(Arc::new(history));
+                        let warnings = visible(&support::bytes(&history.metadata_output.stderr));
+                        if let Some(graph) = &history.graph {
+                            choices(&s.commits, &commit_labels(&history.commits));
+                            s.graph.buffer().set_text(&format!(
+                                "{}\n{}\n{warnings}",
+                                visible(&support::bytes(&graph.stdout)),
+                                visible(&support::bytes(&graph.stderr)),
+                            ));
+                        } else {
+                            let mut warnings = warnings;
+                            if history.has_more {
+                                if !warnings.is_empty() { warnings.push('\n'); }
+                                warnings.push_str(lang.text(
+                                    "Nur die ersten 2.000 Treffer sind verfügbar. Schränke den Suchtext für weitere Treffer ein.",
+                                    "Only the first 2,000 matches are available. Narrow the search text to reach more matches.",
+                                ));
+                            }
+                            s.history_warning.set_text(&warnings);
+                            s.history_warning.set_visible(!warnings.is_empty());
+                        }
+                        s.history_surface.set_visible_child_name(if is_search { "matches" } else { "graph" });
+                        s.graph_tab.set_text(if is_search {
+                            lang.text("Trefferliste", "Matching commits")
+                        } else {
+                            lang.text("Git-Graph", "Git graph")
+                        });
+                        s.status.set_text("");
+                        let history = Arc::new(history);
+                        *s.history.borrow_mut() = Some(history.clone());
                         s.changing.set(false);
-                        s.pages.set_current_page(Some(0));
-                        s.commit();
+                        if is_search {
+                            s.set_match_page(0, &history);
+                        } else {
+                            s.pages.set_current_page(Some(0));
+                            s.commit();
+                        }
                     }
-                    Err(e) => s.error(&e),
+                    Err(e) => {
+                        s.error(&e);
+                        if is_search {
+                            s.status.set_text(e.lines().next().unwrap_or(&e));
+                        }
+                    }
                 }
             },
         );
@@ -239,10 +409,8 @@ impl State {
         let Some(history) = self.history.borrow().clone() else {
             return;
         };
-        let Some(commit) = history
-            .commits
-            .get(self.commits.selected() as usize)
-            .cloned()
+        let Some(commit) = self.selected_commit_index()
+            .and_then(|index| history.commits.get(index))
         else {
             return;
         };
@@ -276,13 +444,8 @@ impl State {
         let Some(history) = self.history.borrow().clone() else {
             return;
         };
-        if history
-            .commits
-            .get(self.commits.selected() as usize)
-            .is_none()
-        {
-            return;
-        }
+        let Some(index) = self.selected_commit_index().filter(|&index| index < history.commits.len())
+        else { return };
         let parent = self.parents.selected() as usize;
         let Some((id, cancel, _)) = self.job() else {
             return;
@@ -292,7 +455,6 @@ impl State {
         self.after.buffer().set_text("");
         self.report.buffer().set_text("");
         self.changes.borrow_mut().take();
-        let index = self.commits.selected() as usize;
         let lang = self.lang();
         let weak = Rc::downgrade(self);
         support::background(
@@ -391,10 +553,10 @@ impl State {
                         },
                         &diff_cancel,
                     )
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|error| comparison_failure(error, lang))?;
                     comparison
                         .report("parent blob", "commit blob", &diff_cancel)
-                        .map_err(|e| e.to_string())?
+                        .map_err(|error| comparison_failure(error, lang))?
                 } else {
                     lang.text("Nichttextuelles Objekt: Binärdaten, ungültiges UTF-8, Symlink oder Submodul. Keine Textdifferenz vorgetäuscht.","Non-text object: binary data, invalid UTF-8, symlink or submodule. No text difference claimed.").into()
                 };
@@ -470,7 +632,7 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, root_path: PathBuf) {
     );
     window.set_default_size(960, 780);
     let root = support::column();
-    root.append(&support::label(lang.text("Nur lokale Historie. Keine Dateien, Index oder Referenzen werden geändert. Bis 200 Commits/2000 Pfade; je Blob 1 MiB. Merge-Eltern ausdrücklich wählen. Kein Transfer in den Editor.","Local history only. No files, index or references are changed. Up to 200 commits/2000 paths; 1 MiB per blob. Choose merge parents explicitly. No transfer to editor.")));
+    root.append(&support::label(lang.text("Nur lokale Historie. Keine Dateien, Index oder Referenzen werden geändert. Bis 200 Commits im Graphen, 2.000 Suchtreffer und 2.000 Pfade pro Vergleich. Je Blob 1 MiB. Merge-Eltern ausdrücklich wählen. Kein Transfer in den Editor.","Local history only. No files, index or references are changed. Up to 200 commits in the graph, 2,000 search matches and 2,000 paths per comparison. 1 MiB per blob. Choose merge parents explicitly. No transfer to editor.")));
     let path = support::label(&project_view::display(&root_path));
     path.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
     path.set_max_width_chars(80);
@@ -481,6 +643,35 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, root_path: PathBuf) {
     actions.append(&reload);
     actions.append(&cancel_button);
     root.append(&actions);
+    let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let search_text = gtk::Entry::builder()
+        .hexpand(true)
+        .placeholder_text(lang.text("Wörtlicher Suchtext", "Literal search text"))
+        .build();
+    search_text.update_property(&[gtk::accessible::Property::Label(lang.text(
+        "Text für die Git-Verlaufssuche",
+        "Git history search text",
+    ))]);
+    let search_button = gtk::Button::with_label(lang.text("Verlauf durchsuchen", "Search history"));
+    let search_rule = lang.text(
+        "Git prüft die Commits ab HEAD auf Änderungen der Anzahl dieses Textes pro Datei.",
+        "Git checks commits reachable from HEAD for changes in the number of occurrences per file.",
+    );
+    search_text.set_tooltip_text(Some(search_rule));
+    search_button.set_tooltip_text(Some(search_rule));
+    search_row.append(&search_text);
+    search_row.append(&search_button);
+    root.append(&search_row);
+    let search_result = support::label("");
+    search_result.set_visible(false);
+    root.append(&search_result);
+    let match_navigation = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let newer_matches = gtk::Button::with_label(lang.text("Neuere Treffer", "Newer matches"));
+    let older_matches = gtk::Button::with_label(lang.text("Ältere Treffer", "Older matches"));
+    match_navigation.append(&newer_matches);
+    match_navigation.append(&older_matches);
+    match_navigation.set_visible(false);
+    root.append(&match_navigation);
     let commits = support::file_dropdown();
     let parents = support::file_dropdown();
     let files = support::file_dropdown();
@@ -513,9 +704,22 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, root_path: PathBuf) {
     let pages = gtk::Notebook::new();
     pages.set_vexpand(true);
     let graph = support::output();
+    let graph_tab = gtk::Label::new(Some(lang.text("Git-Graph", "Git graph")));
+    let history_surface = gtk::Stack::new();
+    history_surface.add_named(&support::scroll(&graph), Some("graph"));
+    let matching = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let matches = gtk::ListBox::new();
+    matches.set_selection_mode(gtk::SelectionMode::None);
+    matches.set_activate_on_single_click(true);
+    let history_warning = support::label("");
+    history_warning.set_visible(false);
+    matching.append(&history_warning);
+    matching.append(&matches);
+    let match_scroll = support::scroll(&matching);
+    history_surface.add_named(&match_scroll, Some("matches"));
     pages.append_page(
-        &support::scroll(&graph),
-        Some(&gtk::Label::new(Some(lang.text("Git-Graph", "Git graph")))),
+        &history_surface,
+        Some(&graph_tab),
     );
     let before = support::output();
     let after = support::output();
@@ -555,9 +759,22 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, root_path: PathBuf) {
         parents,
         files,
         reload: reload.clone(),
+        search_text: search_text.clone(),
+        search_button: search_button.clone(),
+        search_result,
+        query: RefCell::new(None),
+        match_page: Cell::new(0),
+        match_navigation,
+        newer_matches: newer_matches.clone(),
+        older_matches: older_matches.clone(),
+        match_scroll,
         cancel_button: cancel_button.clone(),
         status,
         graph,
+        graph_tab,
+        history_surface,
+        matches,
+        history_warning,
         before,
         after,
         report,
@@ -585,6 +802,20 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, root_path: PathBuf) {
             }
         });
     }
+    for (button, next) in [(&newer_matches, false), (&older_matches, true)] {
+        let weak = Rc::downgrade(&s);
+        button.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.move_match_page(next);
+            }
+        });
+    }
+    let weak = Rc::downgrade(&s);
+    s.matches.connect_row_activated(move |_, row| {
+        if let Some(s) = weak.upgrade() {
+            s.commits.set_selected(row.index() as u32);
+        }
+    });
     let weak = Rc::downgrade(&s);
     s.files.connect_selected_notify(move |_| {
         if let Some(s) = weak.upgrade() {
@@ -610,7 +841,27 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, root_path: PathBuf) {
     let weak = Rc::downgrade(&s);
     reload.connect_clicked(move |_| {
         if let Some(s) = weak.upgrade() {
-            s.load();
+            s.search_text.set_text("");
+            s.load(None);
+        }
+    });
+    let weak = Rc::downgrade(&s);
+    search_button.connect_clicked(move |_| {
+        let Some(s) = weak.upgrade() else { return };
+        let query = s.search_text.text();
+        if query.is_empty() || query.len() > 4096 {
+            s.status.set_text(s.lang().text(
+                "Gib einen Suchtext mit 1 bis 4.096 UTF-8-Bytes ein.",
+                "Enter a search term of 1 to 4,096 UTF-8 bytes.",
+            ));
+        } else {
+            s.load(Some(query.to_string()));
+        }
+    });
+    let button = search_button.downgrade();
+    search_text.connect_activate(move |_| {
+        if let Some(button) = button.upgrade() {
+            button.emit_clicked();
         }
     });
     let weak = Rc::downgrade(&s);
@@ -638,13 +889,14 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, root_path: PathBuf) {
             if s.repository_identity.get() == Some(identity) || s.root.starts_with(root) {
                 s.stop();
                 s.busy(false);
-                s.load();
+                let query = s.query.borrow().clone();
+                s.load(query);
             }
         }
     });
     support::hold(&window, s.clone(), State::stop);
     window.present();
-    s.load();
+    s.load(None);
     #[cfg(debug_assertions)]
     if std::env::var_os("FASTRA_GIT_HISTORY_SELFTEST").is_some() {
         gui_test::run(s);

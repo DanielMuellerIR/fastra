@@ -191,6 +191,7 @@ struct Ui {
     close_committed: Cell<bool>,
     startup_restore_epoch: Cell<u64>,
     project: RefCell<Option<Rc<project_view::State>>>,
+    external_changes: RefCell<Option<Rc<external_changes::Review>>>,
 }
 impl Ui {
     fn refresh_clean_documents(&self, snapshots: Vec<fastra_io::Snapshot>) {
@@ -1620,6 +1621,9 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     saved_diff_tool.set_sensitive(false);
     let folder_compare_tool =
         gtk::Button::with_label(lang.text("Ordner vergleichen …", "Compare folders …"));
+    let external_changes_tool = gtk::Button::with_label(
+        lang.text("Externe Änderungen prüfen…", "Review external changes…"),
+    );
     let import_tool =
         gtk::Button::with_label(lang.text("Dokument importieren …", "Import document …"));
     let project_tool = gtk::Button::with_label(lang.text("Projektdateien …", "Project files …"));
@@ -1628,7 +1632,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         gtk::Button::with_label(lang.text("Gespeicherte Textabläufe …", "Saved text workflows …"));
     let snippets_tool = gtk::Button::with_label(lang.text("Textbausteine …", "Text snippets …"));
     let four_d_runtime_tool =
-        gtk::Button::with_label(lang.text("4D-Diagnosen (tool4d) …", "4D diagnostics (tool4d) …"));
+        gtk::Button::with_label(lang.text("4D-Werkzeuge (tool4d) …", "4D tools (tool4d) …"));
     let four_d_tool = gtk::Button::with_label(
         lang.text("4D-Methoden und Parameter …", "4D methods and parameters …"),
     );
@@ -1639,6 +1643,9 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     let completion_tool =
         gtk::Button::with_label(lang.text("4D-Vervollständigung …", "4D completion …"));
     let four_d_macros_tool = gtk::Button::with_label(lang.text("4D-Makros …", "4D macros …"));
+    let markdown_export_tool = gtk::Button::with_label(lang.text(
+        "Markdown als HTML exportieren …", "Export Markdown as HTML …",
+    ));
     let references_tool=gtk::Button::with_label(lang.text("Lokale Markdown-Verweise prüfen …","Check local Markdown references …"));
     references_tool.set_widget_name("fastra-reference-check");
     let goto_tool =
@@ -1652,6 +1659,9 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         "Gespeicherte Codefrage öffnen …",
         "Open saved code question …",
     ));
+    let commit_review_tool = gtk::Button::with_label(lang.text(
+        "Commit-Review öffnen …", "Open Commit Review …",
+    ));
     let example_tool = gtk::Button::with_label(lang.text(
         "Transformation per Beispiel …",
         "Transformation by example …",
@@ -1659,6 +1669,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     let xpath_tool = gtk::Button::with_label(lang.text("XPath-Navigation …", "XPath navigation …"));
     for button in [
         &explanation_tool,
+        &commit_review_tool,
         &example_tool,
         &completion_tool,
         &completion_index_tool,
@@ -1666,6 +1677,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         &four_d_runtime_tool,
         &goto_tool,
         &references_tool,
+        &markdown_export_tool,
         &disk_hex_tool,
         &four_d_tool,
         &xpath_tool,
@@ -1674,6 +1686,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         &diff_tool,
         &saved_diff_tool,
         &folder_compare_tool,
+        &external_changes_tool,
         &import_tool,
         &recovery_tool,
         &workflows_tool,
@@ -1905,6 +1918,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         close_committed: Cell::new(false),
         startup_restore_epoch: Cell::new(0),
         project: RefCell::new(None),
+        external_changes: RefCell::new(None),
     });
     search_navigation::file(&ui);
     single_replace::install(&ui);
@@ -1938,10 +1952,28 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     if std::env::var_os("FASTRA_PATTERN_SELFTEST").is_some() {
         pattern_view::run_selftest(ui.clone());
     }
+    let markdown_owner = Rc::downgrade(&ui);
+    let markdown_tools = tools_popover.clone();
+    markdown_export_tool.connect_clicked(move |_| {
+        markdown_tools.popdown();
+        if let Some(ui) = markdown_owner.upgrade() {
+            markdown::export::present(&ui);
+        }
+    });
     let weak=Rc::downgrade(&ui);let popover=tools_popover.clone();
     references_tool.connect_clicked(move |_| {popover.popdown();if let Some(ui)=weak.upgrade(){markdown::references::show(&ui);}});
-    let weak=Rc::downgrade(&ui);let button=references_tool.downgrade();
-    glib::timeout_add_local(Duration::from_millis(200),move||{let (Some(ui),Some(button))=(weak.upgrade(),button.upgrade())else{return glib::ControlFlow::Break;};button.set_sensitive(ui.active().is_some_and(|doc|markdown::references::view::supported(&doc)));glib::ControlFlow::Continue});
+    let weak = Rc::downgrade(&ui);
+    let links = references_tool.downgrade();
+    let export = markdown_export_tool.downgrade();
+    glib::timeout_add_local(Duration::from_millis(200), move || {
+        let (Some(ui), Some(links), Some(export)) = (weak.upgrade(), links.upgrade(), export.upgrade()) else {
+            return glib::ControlFlow::Break;
+        };
+        let available = ui.active().is_some_and(|doc| markdown::references::view::supported(&doc));
+        links.set_sensitive(available);
+        export.set_sensitive(available);
+        glib::ControlFlow::Continue
+    });
     toolbar.insert(&operations::menu(&ui), -1);
     toolbar.insert(&print_view::menu(&ui), -1);
     let folder_button =
@@ -1993,6 +2025,14 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         popover.popdown();
         if let Some(ui) = weak.upgrade() {
             code_explanation::choose(&ui);
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    let popover = tools_popover.clone();
+    commit_review_tool.connect_clicked(move |_| {
+        popover.popdown();
+        if let Some(ui) = weak.upgrade() {
+            code_explanation::choose_review(&ui);
         }
     });
     let weak = Rc::downgrade(&ui);
@@ -2067,6 +2107,14 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         popover.popdown();
         if let Some(ui) = weak.upgrade() {
             folder_compare::open(&ui);
+        }
+    });
+    let weak = Rc::downgrade(&ui);
+    let popover = tools_popover.clone();
+    external_changes_tool.connect_clicked(move |_| {
+        popover.popdown();
+        if let Some(ui) = weak.upgrade() {
+            external_changes::open(&ui);
         }
     });
     let weak = Rc::downgrade(&ui);
@@ -2342,6 +2390,12 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         };
         if matches!(key,gtk::gdk::Key::m|gtk::gdk::Key::M) && modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK|gtk::gdk::ModifierType::SHIFT_MASK|gtk::gdk::ModifierType::ALT_MASK) && !modifiers.intersects(gtk::gdk::ModifierType::SUPER_MASK|gtk::gdk::ModifierType::META_MASK|gtk::gdk::ModifierType::HYPER_MASK) {
             return if editor_options::markdown_mode::toggle_document(&ui){glib::Propagation::Stop}else{glib::Propagation::Proceed};
+        }
+        if key.to_lower() == gtk::gdk::Key::h
+            && modifiers & gtk::accelerator_get_default_mod_mask() == gtk::gdk::ModifierType::CONTROL_MASK
+            && project_view::toggle_hidden(&ui)
+        {
+            return glib::Propagation::Stop;
         }
         if application_lifecycle::quit_shortcut(key, modifiers) {
             application_lifecycle::request_quit();
@@ -2688,6 +2742,7 @@ mod folder;
 
 mod diff_view;
 mod external_diff;
+mod external_changes;
 mod git_branches;
 mod git_commit;
 mod git_fetch;
@@ -2722,6 +2777,7 @@ mod go_to_target;
 
 mod workflow_view;
 
+mod text_change;
 mod text_limits;
 
 mod print_view;
@@ -2766,6 +2822,7 @@ mod tab_close_others;
 mod save_as;
 
 mod code_explanation;
+mod commit_review;
 
 mod editor_shortcuts;
 mod four_d_completion_view;

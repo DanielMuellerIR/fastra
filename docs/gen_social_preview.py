@@ -53,10 +53,10 @@ d.text((90, 150), "Fastra", font=f_title, fill=FG)
 w_title = d.textlength("Fastra", font=f_title)
 d.text((90 + w_title + 18, 150), "*", font=f_title, fill=ACCENT)
 
-# Untertitel — Positionierung: Editor zuerst, Suchen&Ersetzen als Superkraft
+# Untertitel — Texteditor und seine Arbeitsbereiche
 f_sub2 = font(SUP + "Arial.ttf", 37)
-d.text((95, 330), "The native macOS text editor", font=f_sub, fill=FG)
-d.text((95, 394), "unmatched find & replace:  *-wildcards  ·  regex  ·  diff preview", font=f_sub2, fill=MUTED)
+d.text((95, 330), "Native text editor for macOS and Linux", font=f_sub, fill=FG)
+d.text((95, 394), "Visual Markdown  ·  Git projects  ·  Side-by-side diffs", font=f_sub2, fill=MUTED)
 
 # Mono-Beispielzeile in dezenter "Terminal-Box"
 box_y = 490
@@ -70,7 +70,7 @@ d.text((120 + w1 + 34 + w2 + 34, box_y + 20), "The *", font=f_mono, fill=FG)
 d.text((730, box_y + 30), 'turns "Beatles, The" into "The Beatles"', font=f_small, fill=(110, 116, 128))
 
 # Badge unten rechts
-badge = "macOS  ·  Swift  ·  notarized"
+badge = "macOS and Linux  ·  MIT license"
 wb = d.textlength(badge, font=f_small)
 d.text((W - wb - 70, H - 70), badge, font=f_small, fill=MUTED)
 

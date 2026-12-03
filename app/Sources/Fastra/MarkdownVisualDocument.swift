@@ -13,6 +13,7 @@ struct MarkdownVisualDocument {
         let source: String
         let html: String
         let hidden: Bool
+        let bulletMarkers: [String?]?
     }
     let blocks: [Block]
     let opaqueSources: [String: String]
@@ -112,13 +113,14 @@ struct MarkdownVisualDocument {
         var images: [String: URL] = [:]
         var imageSources: [String: String] = [:]
         var cursor = 0
-        func append(_ source: String, html: String, hidden: Bool) {
+        func append(_ source: String, html: String, hidden: Bool, bulletMarkers: [String?] = []) {
             let resolved = MarkdownImages.resolve(in: html, relativeTo: documentURL,
                                                   preservingSource: true)
             images.merge(resolved.imageURLs) { _, new in new }
             imageSources.merge(resolved.imageSources) { _, new in new }
             blocks.append(Block(id: blocks.count, source: source,
-                                html: resolved.html, hidden: hidden))
+                                html: resolved.html, hidden: hidden,
+                                bulletMarkers: bulletMarkers.isEmpty ? nil : bulletMarkers))
         }
         func source(_ start: Int, _ end: Int) -> String {
             guard start < end else { return "" }
@@ -164,11 +166,22 @@ struct MarkdownVisualDocument {
                 trailing = cmark_node_next(blank)
             }
             var tableCount = 0
+            var bulletMarkers: [String?] = []
             if let iterator = cmark_iter_new(current) {
                 while cmark_iter_next(iterator) != CMARK_EVENT_DONE {
-                    if cmark_iter_get_event_type(iterator) == CMARK_EVENT_ENTER,
-                       let node = cmark_iter_get_node(iterator), let type = cmark_node_get_type_string(node),
-                       String(cString: type) == "table" { tableCount += 1 }
+                    guard cmark_iter_get_event_type(iterator) == CMARK_EVENT_ENTER,
+                          let node = cmark_iter_get_node(iterator) else { continue }
+                    if cmark_node_get_type(node) == CMARK_NODE_LIST,
+                       cmark_node_get_list_type(node) == CMARK_BULLET_LIST {
+                        let line = math.originalLine(for: Int(cmark_node_get_start_line(node))) - 1
+                        let column = Int(cmark_node_get_start_column(node)) - 1
+                        bulletMarkers.append(lines.indices.contains(line)
+                            ? bulletMarker(in: lines[line], at: column)
+                            : nil)
+                    }
+                    if let type = cmark_node_get_type_string(node), String(cString: type) == "table" {
+                        tableCount += 1
+                    }
                 }
                 cmark_iter_free(iterator)
             }
@@ -199,7 +212,9 @@ struct MarkdownVisualDocument {
                 opaqueSources[key] = source(start, end)
                 renderedHTML = "<section data-md-opaque=\"\(key)\" contenteditable=\"false\">\(html.isEmpty ? "⋯" : html)</section>"
             } else { renderedHTML = enhancedHTML }
-            append(source(start, end), html: renderedHTML, hidden: renderedHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            append(source(start, end), html: renderedHTML,
+                   hidden: renderedHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   bulletMarkers: bulletMarkers)
             cursor = end
         }
         if cursor < lines.count { appendGap(source(cursor, lines.count)) }
@@ -209,6 +224,15 @@ struct MarkdownVisualDocument {
 
     static func normalizedLines(_ source: String) -> String {
         source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    private static func bulletMarker(in line: String, at column: Int) -> String? {
+        let bytes = line.utf8
+        guard column >= 0,
+              let index = bytes.index(bytes.startIndex, offsetBy: column, limitedBy: bytes.endIndex),
+              index != bytes.endIndex else { return nil }
+        let marker = String(UnicodeScalar(bytes[index]))
+        return ["+", "-", "*"].contains(marker) ? marker : nil
     }
 
     static func sourceLines(_ source: String) -> [String] {
@@ -232,7 +256,7 @@ struct MarkdownVisualDocument {
 
     private static func fallback(_ markdown: String, documentURL: URL?) -> Self {
         let html = "<p>" + escaped(markdown).replacingOccurrences(of: "\n", with: "<br>") + "</p>"
-        return Self(blocks: [Block(id: 0, source: markdown, html: html, hidden: false)],
+        return Self(blocks: [Block(id: 0, source: markdown, html: html, hidden: false, bulletMarkers: nil)],
                     opaqueSources: [:], fragment: MarkdownRenderedFragment(html: "<div data-md-block=\"0\">\(html)</div>", imageURLs: [:]))
     }
 

@@ -9,12 +9,15 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
     time::Duration,
 };
+mod project;
 mod source;
 mod worker;
+pub use project::{ProjectDiagnostics, ProjectFileDiagnostics};
 pub use source::SourceIndex;
 pub const MAX_SOURCE: usize = 1024 * 1024;
 const MAX_JSON: usize = 8 * 1024 * 1024;
-const MAX_OUTPUT: usize = 1024 * 1024;
+// JSON-Escaping kann jedes Quellbyte mit bis zu sechs Bytes darstellen.
+const MAX_OUTPUT: usize = 12 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
@@ -26,6 +29,7 @@ pub enum ErrorKind {
     Limit,
     Protocol,
     NoDiagnostics,
+    NoFormatting,
     Isolation,
     Process,
     Io,
@@ -83,7 +87,9 @@ pub struct Signature {
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
     Diagnostics,
+    ProjectDiagnostics,
     Signature,
+    Formatting,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -108,6 +114,12 @@ pub struct Response {
     pub cleanup_forced: bool,
     pub diagnostics: Vec<Diagnostic>,
     pub signatures: Vec<Signature>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub formatting: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    workspace_reports: Vec<project::Report>,
+    #[serde(skip)]
+    pub project_diagnostics: Option<ProjectDiagnostics>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -427,22 +439,7 @@ pub fn execute(query: Query<'_>) -> Result<Response> {
         .ok_or_else(|| error(ErrorKind::Source, "Method path must be UTF-8"))?
         .to_owned();
     validate_relative(&relative)?;
-    if ![root.join("Project"), root.to_path_buf()]
-        .iter()
-        .any(|dir| {
-            fs::read_dir(dir).ok().is_some_and(|entries| {
-                entries
-                    .take(256)
-                    .filter_map(std::result::Result::ok)
-                    .any(|e| e.path().extension().is_some_and(|e| e == "4DProject"))
-            })
-        })
-    {
-        return Err(error(
-            ErrorKind::Source,
-            "No project file in the selected workspace",
-        ));
-    }
+    project::project_file(root)?;
     let verify = || -> Result<()> {
         check(cancel)?;
         let current = fastra_io::Snapshot::read_bounded(&path, snapshot.bytes().len(), cancel)
@@ -455,6 +452,10 @@ pub fn execute(query: Query<'_>) -> Result<Response> {
         Ok(())
     };
     verify()?;
+    let project_basis = match operation {
+        Operation::ProjectDiagnostics => Some(project::Basis::read(root, cancel)?),
+        _ => None,
+    };
     let runtime = runtime(runtime_path)?;
     let (app, app_lib) = crate::worker_layout().map_err(io_error)?;
     for name in [
@@ -590,7 +591,13 @@ pub fn execute(query: Query<'_>) -> Result<Response> {
             .map_err(io_error)?
             .to_string_lossy()
             .into_owned(),
-        source: source.into(),
+        source: if project_basis.is_some() {
+            std::str::from_utf8(snapshot.bytes())
+                .map_err(|_| error(ErrorKind::Source, "Saved 4D method must use UTF-8"))?
+                .into()
+        } else {
+            source.into()
+        },
         relative,
         operation,
         cursor: Some(index.position(cursor)?),
@@ -631,11 +638,18 @@ pub fn execute(query: Query<'_>) -> Result<Response> {
     if envelope.version != 1 {
         return Err(error(ErrorKind::Protocol, "Worker protocol version"));
     }
-    let response = envelope.result?;
+    let mut response = envelope.result?;
     if response.token != token {
         return Err(error(ErrorKind::Protocol, "Foreign worker response"));
     }
     verify()?;
+    if let Some(basis) = project_basis {
+        if project::Basis::read(root, cancel)? != basis {
+            return Err(error(ErrorKind::Stale, "Saved 4D project changed during diagnostics"));
+        }
+        let reports = std::mem::take(&mut response.workspace_reports);
+        response.project_diagnostics = Some(basis.bind(root, reports)?);
+    }
     Ok(response)
 }
 fn validate_relative(relative: &str) -> Result<()> {

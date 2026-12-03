@@ -258,6 +258,7 @@ pub(super) fn mount(player: &Rc<Player>, end: &gtk::Button) -> gtk::ScrolledWind
         &player.next,
         &player.pause_button,
         &player.return_button,
+        &player.current_file,
     ] {
         second.append(button);
     }

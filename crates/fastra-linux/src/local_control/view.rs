@@ -222,6 +222,10 @@ impl View {
             s.set_text(Language::from_environment().text("Schreibgeschützter Snapshot", "Read-only snapshot"));
         }
     }
+    pub fn message(&self, message: &str) {
+        if let Some(status) = &self.status { status.set_text(message); }
+    }
+
     pub fn failure(&self, error: Option<&Failure>) {
         if let Some(status) = &self.status {
             status.set_text(failure_text(error, Language::from_environment()));

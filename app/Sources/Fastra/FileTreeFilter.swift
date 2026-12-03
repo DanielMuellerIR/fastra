@@ -19,6 +19,7 @@ extension Workspace {
                                     fileMutationRevision expectedRevision: UInt64) -> Bool {
         guard projectGeneration == expectedGeneration,
               fileTreeFilterQuery == result.query,
+              showsHiddenProjectFiles == result.includesHidden,
               fileMutationRevision == expectedRevision else { return false }
         fileTreeFilterResult = result
         return true
@@ -30,6 +31,7 @@ extension Workspace {
 /// danach zeigt der Baum wieder seinen alten Zustand.
 struct FileTreeFilterResult: Equatable {
     let query: String
+    var includesHidden = false
     /// Pfade der passenden Dateien (nur die bleiben sichtbar).
     let matchingFiles: Set<String>
     /// Ordner auf dem Weg zu Treffern — im gefilterten Baum sichtbar und
@@ -74,13 +76,14 @@ enum FileTreeFilter {
 
     /// Rekursiver Scan unter `rootURL`. Läuft absichtlich über dieselbe
     /// `FileTree.children`-Basis wie der sichtbare Baum: gleiche Regeln
-    /// (versteckte Einträge übersprungen) und vor allem dieselbe Pfadform.
+    /// für die Sichtbarkeit und vor allem dieselbe Pfadform.
     /// Ein `FileManager.enumerator` löst Symlinks im Pfad auf (`/var` →
     /// `/private/var`) — seine Pfade passten dann nie zu den Baumknoten,
     /// und der Filter bliebe still leer (real über Tests in einem
     /// Temp-Ordner gefunden). Bricht kooperativ ab, wenn der umgebende
     /// Task gecancelt wurde (Tipp-Debounce) — dann `nil`.
     static func scan(rootURL: URL, query: String,
+                     includesHidden: Bool = false,
                      limit: Int = maximumScannedFiles,
                      fileManager: FileManager = .default) -> FileTreeFilterResult? {
         var matching: Set<String> = []
@@ -102,7 +105,7 @@ enum FileTreeFilter {
 
         while let directory = pending.popLast() {
             if Task.isCancelled { return nil }
-            for node in FileTree.children(of: directory, fileManager: fileManager) {
+            for node in FileTree.children(of: directory, includesHidden: includesHidden, fileManager: fileManager) {
                 if node.isDirectory {
                     let resolved = node.url.canonicalFileURL.path
                     if visitedResolved.insert(resolved).inserted {
@@ -130,6 +133,7 @@ enum FileTreeFilter {
         }
         return FileTreeFilterResult(
             query: query,
+            includesHidden: includesHidden,
             matchingFiles: matching,
             expandedDirectories: expanded,
             matchCount: matching.count,

@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Fastra
-Comment=Preview searches and replacements before changing files
-Comment[de]=Suchen und Ersetzungen vor Dateiänderungen prüfen
+Comment=Text editor for Markdown, source code, and Git projects
+Comment[de]=Texteditor für Markdown, Quellcode und Git-Projekte
 Exec=/opt/fastra/bin/fastra %F
 Icon=fastra
 Terminal=false

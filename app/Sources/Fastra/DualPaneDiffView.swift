@@ -81,6 +81,13 @@ private struct DiffEntryOffsetsKey: PreferenceKey {
     }
 }
 
+struct DiffReviewFocus: Equatable, Sendable {
+    let id: UUID
+    let before: Bool
+    let firstRow: String
+    let ranges: [String: NSRange]
+}
+
 // MARK: - Gemeinsamer Renderer
 
 struct DualPaneDiffView<Leading: View>: View {
@@ -95,6 +102,9 @@ struct DualPaneDiffView<Leading: View>: View {
     /// abgeschnitten — die linke Seite darf nie in die rechte ragen.
     var softWrapEnabled: Bool = true
     var exportSnapshot: DiffExportSnapshot? = nil
+    var reviewMode = false
+    var reviewFocus: DiffReviewFocus? = nil
+    var onReviewVisible: ((UUID, Bool) -> Void)? = nil
     /// Kopfzeilen-Inhalt links (Dateinamen bzw. Commit-Beschreibung).
     @ViewBuilder let leading: () -> Leading
 
@@ -103,7 +113,15 @@ struct DualPaneDiffView<Leading: View>: View {
     /// Einstellungen des Nutzers (siehe AppStorageIsolationTests).
     @AppStorage(DiffColumnLayout.splitRatioDefaultsKey,
                 store: AppDefaults.store)
-    private var splitRatio: Double = Double(DiffColumnLayout.defaultRatio)
+    private var savedSplitRatio: Double = Double(DiffColumnLayout.defaultRatio)
+    @State private var reviewSplitRatio = Double(DiffColumnLayout.defaultRatio)
+    private var splitRatio: Double { reviewMode ? reviewSplitRatio : savedSplitRatio }
+
+    private func setSplitRatio(_ ratio: Double) {
+        if reviewMode { reviewSplitRatio = ratio }
+        else { savedSplitRatio = ratio }
+    }
+
 
     /// Nach einer bewussten Auswahl (Klick/Taste) darf die Scroll-Verfolgung
     /// sie nicht sofort wieder überschreiben: Das Zentrieren des Ziels lässt
@@ -157,6 +175,12 @@ struct DualPaneDiffView<Leading: View>: View {
                                 }
                             }
                             .coordinateSpace(name: "dualPaneDiffScroll")
+                            .task(id: reviewFocus?.id) {
+                                guard let focus = reviewFocus else { return }
+                                await Task.yield()
+                                guard !Task.isCancelled else { return }
+                                proxy.scrollTo(focus.firstRow, anchor: .center)
+                            }
                             .onPreferenceChange(DiffEntryOffsetsKey.self) { offsets in
                                 if let until = suppressFollowUntil, Date() < until {
                                     return
@@ -463,7 +487,7 @@ struct DualPaneDiffView<Leading: View>: View {
     private func splitter(contentWidth: CGFloat) -> some View {
         DiffSplitterHandle(contentWidth: contentWidth,
                            ratio: splitRatio) { newRatio in
-            splitRatio = newRatio
+            setSplitRatio(newRatio)
         }
         .frame(width: DiffColumnLayout.splitterHitWidth)
         .frame(maxHeight: .infinity)
@@ -493,8 +517,8 @@ struct DualPaneDiffView<Leading: View>: View {
                                                       by: delta))
             }
             switch direction {
-            case .increment: splitRatio = adjusted(step)
-            case .decrement: splitRatio = adjusted(-step)
+            case .increment: setSplitRatio(adjusted(step))
+            case .decrement: setSplitRatio(adjusted(-step))
             @unknown default: break
             }
         }
@@ -576,14 +600,19 @@ struct DualPaneDiffView<Leading: View>: View {
                       before: Bool, kind: FileDiff.RowKind,
                       missingFinalNewline: Bool, width: CGFloat,
                       rowID: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
+        let mark = reviewFocus.flatMap { $0.before == before ? $0.ranges[rowID] : nil }
+        let reveal: DiffSelectableText.ReviewReveal? = {
+            guard let focus = reviewFocus, focus.firstRow == rowID, let mark, let onReviewVisible else { return nil }
+            return .init(id: focus.id, range: mark, completion: onReviewVisible)
+        }()
+        return VStack(alignment: .leading, spacing: 1) {
             HStack(alignment: .top, spacing: DiffColumnLayout.numberSpacing) {
                 Text(number.map(String.init) ?? "")
                     .fastraFont(size: 9, design: .monospaced)
                     .foregroundColor(Theme.textSecondary)
                     .frame(width: DiffColumnLayout.numberWidth, alignment: .trailing)
                     .accessibilityHidden(true)
-                DiffSelectableText(text: text ?? "", highlight: highlight,
+                DiffSelectableText(text: text ?? "", highlight: highlight, reviewHighlight: mark, reviewReveal: reveal,
                                    color: textColor(before: before, kind: kind,
                                                     sideEmpty: text == nil),
                                    highlightColor: before ? Theme.diffRemovedFG : Theme.diffAddedFG,
@@ -610,6 +639,12 @@ struct DualPaneDiffView<Leading: View>: View {
         // stehen, weil er dann nur die Zellgrenze nachzieht.
         .clipped()
         .background(cellBackground(before: before, kind: kind))
+        .overlay(alignment: .leading) {
+            if mark != nil {
+                Rectangle().fill(Theme.accentReadable).frame(width: 3)
+                    .accessibilityHidden(true)
+            }
+        }
         .background {
             // Anker für den `diffwide`-Selbsttest: Er messt an diesen Frames,
             // ob die Spalten gleich breit bleiben und langer Text in seiner

@@ -257,6 +257,73 @@ struct DiffSelectableText: NSViewRepresentable {
     @Environment(\.uiScale) private var uiScale
     let text: String
     let highlight: Range<Int>?
+    struct ReviewReveal {
+        let id: UUID
+        let range: NSRange
+        let completion: (UUID, Bool) -> Void
+    }
+
+    @MainActor
+    final class Coordinator {
+        private var id: UUID?
+        private var pending: Task<Void, Never>?
+
+        func reveal(_ target: ReviewReveal?, in view: DiffSelectionTextView) {
+            guard target?.id != id else { return }
+            pending?.cancel()
+            id = target?.id
+            guard let target else { return }
+            pending = Task { [weak view] in
+                var positioned = false, confirmations = 0
+                for _ in 0..<120 {
+                    do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
+                    guard !Task.isCancelled, let view else { return }
+                    guard let bounds = Self.glyphBounds(target.range, in: view) else { continue }
+                    // Die SwiftUI-Zeile muss bereits existieren. Erst danach
+                    // kann AppKit in einer umbrochenen Zeile zur Glyphe scrollen.
+                    if !positioned {
+                        view.scrollToVisible(bounds.insetBy(dx: -4, dy: -10))
+                        positioned = true
+                    }
+                    confirmations = view.visibleRect.intersects(bounds) ? confirmations + 1 : 0
+                    if confirmations >= 2 {
+                        target.completion(target.id, true)
+                        return
+                    }
+                }
+                if !Task.isCancelled { target.completion(target.id, false) }
+            }
+        }
+
+        private static func glyphBounds(_ range: NSRange, in view: NSTextView) -> CGRect? {
+            guard let window = view.window, window.isVisible, !view.isHiddenOrHasHiddenAncestor,
+                  let storage = view.textStorage, let layout = view.layoutManager,
+                  let container = view.textContainer, NSMaxRange(range) <= storage.length else { return nil }
+            var rect: CGRect
+            if range.length > 0 {
+                guard storage.attribute(.backgroundColor, at: range.location, effectiveRange: nil) != nil else { return nil }
+                let first = (storage.string as NSString).rangeOfComposedCharacterSequence(at: range.location)
+                layout.ensureLayout(forCharacterRange: first)
+                let glyphs = layout.glyphRange(forCharacterRange: first, actualCharacterRange: nil)
+                rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+                rect.origin.x += view.textContainerOrigin.x
+                rect.origin.y += view.textContainerOrigin.y
+            } else {
+                let screen = view.firstRect(forCharacterRange: range, actualRange: nil)
+                rect = view.convert(window.convertFromScreen(screen), from: nil)
+            }
+            guard rect.height > 0 else { return nil }
+            rect.size.width = max(rect.width, 1)
+            return rect
+        }
+
+        deinit { pending?.cancel() }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    var reviewHighlight: NSRange? = nil
+    var reviewReveal: ReviewReveal? = nil
     let color: Color
     let highlightColor: Color
     let before: Bool
@@ -296,12 +363,16 @@ struct DiffSelectableText: NSViewRepresentable {
                                  .font: NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)],
                                 range: range)
         }
+        if let range = reviewHighlight, range.length > 0, NSMaxRange(range) <= value.length {
+            value.addAttribute(.backgroundColor, value: NSColor(Theme.accentReadable.opacity(0.35)), range: range)
+        }
         if view.textStorage != value { view.textStorage?.setAttributedString(value) }
         view.selection = selection
         view.rowID = rowID
         view.before = before
         selection.register(view)
         view.delegate = selection
+        context.coordinator.reveal(reviewReveal, in: view)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: DiffSelectionTextView,
@@ -315,7 +386,7 @@ struct DiffSelectableText: NSViewRepresentable {
                       height: max(ceil(used.height), ceil(manager.defaultLineHeight(for: view.font ?? .systemFont(ofSize: 11)))))
     }
 
-    static func dismantleNSView(_ view: DiffSelectionTextView, coordinator: ()) {
+    static func dismantleNSView(_ view: DiffSelectionTextView, coordinator: Coordinator) {
         view.selection?.unregister(view)
     }
 }

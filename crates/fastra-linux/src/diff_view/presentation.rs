@@ -173,6 +173,7 @@ pub(super) struct Presentation {
     pub line_counts: (usize, usize),
     pub options: fastra_diff::Options,
     pub annotated: bool,
+    pub review: bool,
     pub folds: Vec<Fold>,
 }
 impl Presentation {
@@ -193,20 +194,36 @@ impl Presentation {
             .collect()
     }
     pub fn build(comparison: &Comparison, cancel: &Cancellation) -> Result<Self, String> {
-        Self::build_inner(comparison, cancel, None)
+        Self::build_inner(comparison, cancel, None, false)
     }
     pub fn build_exact(
         comparison: &Comparison,
-        inputs: [&str; 2],
         cancel: &Cancellation,
     ) -> Result<Self, String> {
-        let annotations = super::annotations::Annotations::build(comparison, inputs, cancel)?;
-        Self::build_inner(comparison, cancel, Some(&annotations))
+        let annotations = super::annotations::Annotations::build(comparison, cancel)
+            .map_err(|error| error.to_string())?;
+        Self::build_inner(comparison, cancel, Some(&annotations), false)
+    }
+    pub fn build_review(
+        comparison: &Comparison,
+        cancel: &Cancellation,
+    ) -> Result<Self, String> {
+        let annotations = super::annotations::Annotations::build(comparison, cancel)
+            .map_err(|error| error.to_string())?;
+        Self::build_inner(comparison, cancel, Some(&annotations), true)
+    }
+    pub fn build_annotated(
+        comparison: &Comparison,
+        annotations: &super::annotations::Annotations,
+        cancel: &Cancellation,
+    ) -> Result<Self, String> {
+        Self::build_inner(comparison, cancel, Some(annotations), false)
     }
     fn build_inner(
         comparison: &Comparison,
         cancel: &Cancellation,
         annotations: Option<&super::annotations::Annotations>,
+        review: bool,
     ) -> Result<Self, String> {
         let mut columns = [Column::new(), Column::new()];
         let mut offsets = [0usize; 2];
@@ -284,7 +301,7 @@ impl Presentation {
         }
         let mut fold_rows = Vec::new();
         let mut index = 0;
-        while index < comparison.rows().len() {
+        while !review && index < comparison.rows().len() {
             let unchanged = |index: usize| {
                 annotations.map_or(
                     comparison.rows()[index].kind == RowKind::Unchanged,
@@ -328,6 +345,7 @@ impl Presentation {
             line_counts: comparison.line_counts(),
             options: comparison.options(),
             annotated: annotations.is_some_and(|data| data.marked),
+            review,
             blocks: blocks
                 .into_iter()
                 .map(|range| {

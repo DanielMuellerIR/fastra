@@ -600,6 +600,7 @@ impl Surface {
         }
         self.position.set_text("0 / 0");
         self.window.set_visible(false);
+        self.diff.clear();
         self.refresh();
     }
     pub(super) fn rebuild(self: &Rc<Self>) {

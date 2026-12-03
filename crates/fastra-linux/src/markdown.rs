@@ -7,6 +7,7 @@ pub(super) mod visible_blank_lines;
 pub(super) mod code_copy;
 pub(super) mod positions;
 pub(super) mod external_links;
+pub(super) mod export;
 mod html_whitelist;
 pub(crate) mod references;
 #[cfg(debug_assertions)] mod html_gui_test;
@@ -31,6 +32,8 @@ const MAX_IMAGES: usize = 64 * 1024 * 1024;
 struct Image {
     bytes: glib::Bytes,
     mime: &'static str,
+    path: PathBuf,
+    identity: fastra_io::FileIdentity,
 }
 #[derive(Debug)]
 pub enum RenderError {
@@ -180,6 +183,8 @@ fn image(
         Image {
             bytes: glib::Bytes::from_owned(bytes),
             mime,
+            path,
+            identity: fastra_io::FileIdentity { device: meta.dev(), inode: meta.ino() },
         },
     ))
 }
@@ -190,13 +195,20 @@ pub(super) fn parser_options() -> Options {
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_MATH
 }
-pub fn render(
+struct Fragment {
+    html: String,
+    images: HashMap<String, Image>,
+    warnings: usize,
+    code: code_copy::Registry,
+}
+
+fn render_fragment(
     source: &str,
     path: Option<&Path>,
-    dark: bool,
     de: bool,
+    include_relative_links: bool,
     cancel: &Cancellation,
-) -> Result<Rendered, RenderError> {
+) -> Result<Fragment, RenderError> {
     if source.len() > 4 * 1024 * 1024 {
         return Err(RenderError::Limit);
     }
@@ -350,7 +362,8 @@ pub fn render(
                 }
             }
             Event::Start(Tag::Link { dest_url, .. }) => {
-                let anchor = dest_url.starts_with('#') || external_links::allowed_uri(&dest_url);
+                let anchor = dest_url.starts_with('#') || external_links::allowed_uri(&dest_url)
+                    || (include_relative_links && export::relative_link(&dest_url));
                 links.push(anchor);
                 events.push(Event::Html(
                     if anchor {
@@ -383,6 +396,17 @@ pub fn render(
     if fragment.len() > 16 * 1024 * 1024 {
         return Err(RenderError::Limit);
     }
+    Ok(Fragment { html: fragment, images, warnings, code })
+}
+
+pub fn render(
+    source: &str,
+    path: Option<&Path>,
+    dark: bool,
+    de: bool,
+    cancel: &Cancellation,
+) -> Result<Rendered, RenderError> {
+    let Fragment { html: fragment, images, warnings, code } = render_fragment(source, path, de, false, cancel)?;
     let nonce = glib::uuid_string_random().replace('-', "");
     let colors = if dark {
         "--fg:#f2f2f2;--bg:#171717;--control:#333;--secondary:#aaa;--border:#484848;--link:#8bb7f2;--mark:#665200"

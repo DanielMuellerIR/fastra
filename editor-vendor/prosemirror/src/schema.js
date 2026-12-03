@@ -142,19 +142,24 @@ const nodes = {
     group: 'block',
     attrs: {
       ...blockOriginAttrs(),
-      tight: { default: true }
+      tight: { default: true },
+      mdBulletMarker: { default: null }
     },
     parseDOM: [{
       tag: 'ul',
       getAttrs(dom) {
+        const marker = dom.getAttribute('data-md-bullet-marker');
         return {
           ...readBlockOrigin(dom),
-          tight: !dom.querySelector(':scope > li > p')
+          tight: !dom.querySelector(':scope > li > p'),
+          mdBulletMarker: ['+', '-', '*'].includes(marker) ? marker : null
         };
       }
     }],
-    toDOM() {
-      return ['ul', 0];
+    toDOM(node) {
+      return node.attrs.mdBulletMarker
+        ? ['ul', { 'data-md-bullet-marker': node.attrs.mdBulletMarker }, 0]
+        : ['ul', 0];
     }
   },
   ordered_list: {

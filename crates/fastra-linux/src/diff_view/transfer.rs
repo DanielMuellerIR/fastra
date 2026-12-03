@@ -319,7 +319,7 @@ pub(super) fn prepare(state: &Rc<State>, side: usize) {
                 &cancel.diff,
             )
             .map_err(|e| diff_error(lang, e))?;
-            let display = presentation::Presentation::build_exact(&comparison, [&model.inputs[side].snapshot.text, plan.output()], &cancel.diff).map_err(|error| {
+            let display = presentation::Presentation::build_exact(&comparison, &cancel.diff).map_err(|error| {
                 if error.contains("limit") || error.contains("32 MiB") { lang.text("Die vollständige exakte Vorschau überschreitet 32 MiB je Spalte. Nichts übernommen.", "The complete exact preview exceeds 32 MiB per column. Nothing applied.").to_owned() } else { error }
             })?;
             let labels = display.labels(lang);

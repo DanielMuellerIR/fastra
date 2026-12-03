@@ -7,7 +7,9 @@ und die gesondert offene historische Timeout-Diagnose stehen in
 [LOCAL-CONTROL.md](LOCAL-CONTROL.md). Ab 1.129.0 ist der kleine gespeicherte
 Codefrage-Player mit UTF-8-Snapshots implementiert. Seine installierte
 zweisprachige Controller-, Neustart-, Bedien- und Sichtabnahme besteht ab
-1.129.1; Git-Quellen und Parent→Commit-Reviews bleiben geplant. Das unterstützte Paketformat steht ebenfalls dort.
+1.129.1. Ab 1.243.29 zeigt der [Commit-Review-Player](COMMIT-REVIEW.md)
+Befunde im festen Parent→Commit-Vergleich. Weitere Quellenarten bleiben
+Gegenstand der nächsten Etappe.
 
 ## Ziel
 

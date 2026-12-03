@@ -745,3 +745,49 @@ func folderSearchBasisValidationBounds() throws {
         try basis.validate(shouldCancel: { true })
     }
 }
+
+@Test("Gespeicherte Ordnersuche sperrt einen gleichnamigen Austausch auch nach der Vorschau")
+func savedFolderSelectionRejectsReplacedMember() throws {
+    let corpus = try FolderCorpus()
+    let hit = try corpus.write("a.txt", "cat\n", in: "first")
+    let neutral = try corpus.write("b.txt", "neutral\n", in: "second")
+    let first = hit.deletingLastPathComponent()
+    let second = neutral.deletingLastPathComponent()
+    let members = try SavedSearchFolder.capture([first, second])
+    let plan = try SearchPlan(options: SearchOptions(find: "cat", replace: "dog", isRegex: false))
+    func search() -> FolderSearch.Result {
+        FolderSearch.find(in: members.map(\.url), filter: .knownText, plan: plan, savedFolders: members)
+    }
+    let initial = search()
+    #expect(initial.totalMatches == 1)
+    let basis = try #require(initial.sourceBasis)
+    try basis.validate(shouldCancel: { false })
+
+    try FileManager.default.moveItem(at: second, to: corpus.root.appendingPathComponent("moved"))
+    #expect(search().invalidPatternMessage != nil)
+    try corpus.write("b.txt", "neutral\n", in: "second")
+    let replaced = search()
+    #expect(replaced.invalidPatternMessage != nil)
+    #expect(replaced.perFile.isEmpty)
+    #expect(throws: FolderSearch.SourceBasis.Failure.changed) {
+        try basis.validate(shouldCancel: { false })
+    }
+    #expect(try String(contentsOf: hit, encoding: .utf8) == "cat\n")
+}
+
+@Test("Gespeicherte Trefferdateien weiten eine Folgesuche nie auf den Ordner aus")
+func savedMatchingFilesKeepTheirExactPaths() throws {
+    let corpus = try FolderCorpus()
+    let selected = try corpus.write("a.txt", "cat\n")
+    try corpus.write("later.txt", "cat\n")
+    let plan = try SearchPlan(options: SearchOptions(find: "cat", replace: "dog", isRegex: false))
+    let canonical = selected.canonicalFileURL
+    func search() -> FolderSearch.Result {
+        FolderSearch.find(in: [canonical], filter: .knownText, plan: plan, requiresSavedFiles: true)
+    }
+    #expect(search().filesWithMatches.map(\.url) == [canonical])
+    try FileManager.default.moveItem(at: selected, to: corpus.root.appendingPathComponent("moved.txt"))
+    try corpus.write("new.txt", "cat\n", in: "a.txt")
+    #expect(search().invalidPatternMessage != nil)
+    #expect(search().perFile.isEmpty)
+}

@@ -1062,7 +1062,13 @@ private func recoveryUndoPersistsPartialAndResumes() throws {
         _ = try ApplyEngine.undoRecovery(session, holding: claim,
             expectedManifest: expected.manifest, expectedBackups: expected.backups,
             beforeAtomicReplace: { url in
-                if url == second { throw ManifestRollbackFailure.beforeSecondSwap }
+                if url == second {
+                    #expect(try Data(contentsOf: fixture.target) == originals[0])
+                    let stillApplied = try ApplyEngine.loadSession(at: session.sessionDirectory)
+                    #expect(stillApplied.entries.map(\.state) == [.applied, .applied])
+                    #expect(stillApplied.entries.first?.pendingFile?.isValid == true)
+                    throw ManifestRollbackFailure.beforeSecondSwap
+                }
             })
         Issue.record("Der zweite Tausch hätte abbrechen müssen")
     } catch ApplyError.undoFailed(let returned, _) { partial = returned }
@@ -1089,6 +1095,41 @@ private func recoveryUndoPersistsPartialAndResumes() throws {
     let secondBackup = session.entries[1].backupRelativePath
     #expect(try FileSnapshot.readSnapshotOnly(from: session.sessionDirectory.appendingPathComponent(secondBackup))
         == expected.backups[secondBackup])
+}
+
+@Test("Fehlschlag nach einem Undo-Tausch und beim Journalwrite erhält beide Ursachen und den Anker")
+private func undoBatchSwapAndManifestFailureRemainsRecoverable() throws {
+    let fixture = try makePendingIdentityFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let second = fixture.directory.appendingPathComponent("second.txt")
+    let original = Data("foo second\r\n".utf8)
+    try original.write(to: second)
+    let plan = ApplyEngine.plan(files: [fixture.target, second], options: fixture.plan.options)
+    let session = try ApplyEngine.apply(plan: plan, backupRoot: fixture.backups, cleanupOlderThan: nil)
+    let anchor = try #require(session.entries.first?.pendingFile)
+    let swapError = NSError(domain: "UndoBatchTest", code: 1,
+                            userInfo: [NSLocalizedDescriptionKey: "swap rejected"])
+    let journalError = NSError(domain: "UndoBatchTest", code: 2,
+                               userInfo: [NSLocalizedDescriptionKey: "journal rejected"])
+    do {
+        _ = try ApplyEngine.undo(session, beforeAtomicReplace: { url in
+            if url == second { throw swapError }
+        }, manifestWriter: { _ in throw journalError })
+        Issue.record("Rücknahme hätte beim zweiten Tausch und beim Journalwrite scheitern müssen")
+    } catch ApplyError.undoFailed(let partial, let detail) {
+        #expect(partial == session)
+        #expect(detail.contains("swap rejected"))
+        #expect(detail.contains("journal rejected"))
+    }
+    #expect(anchor.isValid)
+    let persisted = try ApplyEngine.loadSession(at: session.sessionDirectory)
+    #expect(persisted == session)
+    let restoredFirst = try FileSnapshot.readSnapshotOnly(from: fixture.target)
+    let complete = try ApplyEngine.undo(persisted)
+    #expect(complete.entries.map(\.state) == [.restored, .restored])
+    #expect(try FileSnapshot.readSnapshotOnly(from: fixture.target) == restoredFirst)
+    #expect(try Data(contentsOf: second) == original)
+    #expect(!anchor.isValid)
 }
 
 @Test("Bestätigtes Cleanup-only prüft nach Claim erneut und bleibt wiederholbar",

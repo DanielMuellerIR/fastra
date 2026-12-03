@@ -1,7 +1,9 @@
 use super::*;
+use std::ops::Range;
 
 pub(super) struct View {
     pub root: gtk::Box,
+    panes: gtk::Paned,
     left: gtk::TextView,
     right: gtk::TextView,
     count: gtk::Label,
@@ -9,14 +11,29 @@ pub(super) struct View {
     blocks: RefCell<Vec<i32>>,
     tags: [gtk::TextTag; 2],
     fallback: Cell<bool>,
+    fallback_texts: RefCell<Option<Texts>>,
 }
+pub(super) type Texts = Arc<[String; 2]>;
+
 pub(super) struct Prepared {
     annotated: bool,
     fallback: bool,
-    text: [String; 2],
+    text: Texts,
     offsets: [usize; 2],
     marks: std::vec::IntoIter<[(i32, i32); 2]>,
     blocks: Vec<i32>,
+    reuse: Option<Reuse>,
+}
+
+struct Reuse {
+    previous: Texts,
+    changes: [TextChange; 2],
+    character_counts: [i32; 2],
+}
+
+struct TextChange {
+    old: Range<i32>,
+    new: Range<usize>,
 }
 impl View {
     pub fn new(lang: Language) -> Rc<Self> {
@@ -47,6 +64,7 @@ impl View {
             (&right, lang.text("Nachher", "After")),
         ] {
             view.set_wrap_mode(gtk::WrapMode::None);
+            view.buffer().set_enable_undo(false);
             view.update_property(&[gtk::accessible::Property::Label(title)]);
         }
         let left_scroll = git_view::scroll(&left);
@@ -107,6 +125,7 @@ impl View {
         ];
         let view = Rc::new(Self {
             root,
+            panes,
             left,
             right,
             count,
@@ -114,6 +133,7 @@ impl View {
             blocks: RefCell::new(vec![]),
             tags,
             fallback: Cell::new(false),
+            fallback_texts: RefCell::new(None),
         });
         for (button, direction) in [(previous, -1), (next, 1)] {
             let weak = Rc::downgrade(&view);
@@ -158,12 +178,67 @@ impl View {
             .collect::<Vec<_>>()
             .join("\n")
     }
+    pub fn begin(&self) -> Option<Texts> {
+        let previous = self.fallback_texts.borrow().clone();
+        if previous.is_some() {
+            self.panes.set_visible(false);
+        } else {
+            self.clear_texts();
+        }
+        self.clear_navigation();
+        previous
+    }
     pub fn clear(&self) {
-        self.left.buffer().set_text("");
-        self.right.buffer().set_text("");
+        self.clear_texts();
+        self.clear_navigation();
+    }
+    fn clear_navigation(&self) {
         self.blocks.borrow_mut().clear();
         self.count.set_text("");
         self.position.set(0);
+    }
+    fn clear_texts(&self) {
+        self.fallback_texts.borrow_mut().take();
+        for view in [&self.left, &self.right] {
+            let buffer = view.buffer();
+            if buffer.char_count() != 0 {
+                buffer.set_text("");
+            }
+        }
+        self.panes.set_visible(true);
+    }
+    fn reuse_texts(&self, reuse: &Reuse, text: &Texts) -> bool {
+        let current = self
+            .fallback_texts
+            .borrow()
+            .as_ref()
+            .is_some_and(|shown| Arc::ptr_eq(shown, &reuse.previous));
+        let views = [&self.left, &self.right];
+        let buffers = views.map(gtk::TextView::buffer);
+        if !current
+            || buffers.each_ref().map(gtk::TextBuffer::char_count) != reuse.character_counts
+        {
+            return false;
+        }
+        for (index, (view, buffer)) in views.into_iter().zip(buffers).enumerate() {
+            let change = &reuse.changes[index];
+            let mut start = buffer.iter_at_offset(change.old.start);
+            if !change.old.is_empty() {
+                buffer.delete(&mut start, &mut buffer.iter_at_offset(change.old.end));
+            }
+            if !change.new.is_empty() {
+                buffer.insert_with_tags(
+                    &mut start,
+                    &text[index][change.new.clone()],
+                    &[&self.tags[index]],
+                );
+            }
+            buffer.place_cursor(&buffer.start_iter());
+            for adjustment in view.hadjustment().into_iter().chain(view.vadjustment()) {
+                adjustment.set_value(adjustment.lower());
+            }
+        }
+        true
     }
     fn navigate(&self, direction: i32) {
         let blocks = self.blocks.borrow();
@@ -188,14 +263,16 @@ pub(super) fn prepare(
     before: &str,
     after: &str,
     cancel: &fastra_diff::Cancellation,
+    previous: Option<Texts>,
 ) -> Result<Prepared, String> {
-    prepare_display(before, after, cancel, false)
+    prepare_display(before, after, cancel, false, previous)
 }
 fn prepare_display(
     before: &str,
     after: &str,
     cancel: &fastra_diff::Cancellation,
     annotated: bool,
+    previous: Option<Texts>,
 ) -> Result<Prepared, String> {
     let snapshot = |name: &str, text: &str| fastra_diff::TextSnapshot {
         document_id: name.into(),
@@ -218,10 +295,23 @@ fn prepare_display(
             if before.len().saturating_add(after.len()) > 32 * 1024 * 1024 {
                 return Err("Complete text display exceeds 32 MiB".into());
             }
+            let reuse = previous.and_then(|previous| {
+                let changes = [
+                    TextChange::between(&previous[0], before)?,
+                    TextChange::between(&previous[1], after)?,
+                ];
+                let character_counts = previous.each_ref().map(|text| text.chars().count() as i32);
+                Some(Reuse {
+                    previous,
+                    changes,
+                    character_counts,
+                })
+            });
+            cancel.check().map_err(|e| e.to_string())?;
             return Ok(Prepared {
                 annotated,
                 fallback: true,
-                text: [before.into(), after.into()],
+                text: Arc::new([before.into(), after.into()]),
                 offsets: [0, 0],
                 marks: vec![[
                     (0, before.chars().count() as i32),
@@ -229,6 +319,7 @@ fn prepare_display(
                 ]]
                 .into_iter(),
                 blocks: if before == after { vec![] } else { vec![0] },
+                reuse,
             });
         }
         Err(error) => return Err(error.to_string()),
@@ -248,7 +339,7 @@ fn prepare_display(
             fastra_core::display::escaped_text(input, &Cancellation::default(), 16 * 1024 * 1024)
                 .map_err(|error| error.to_string())
         };
-        let mut result = prepare_display(&escaped(before)?, &escaped(after)?, cancel, true)?;
+        let mut result = prepare_display(&escaped(before)?, &escaped(after)?, cancel, true, previous)?;
         result.annotated = true;
         return Ok(result);
     }
@@ -286,14 +377,46 @@ fn prepare_display(
     Ok(Prepared {
         annotated,
         fallback: false,
-        text,
+        text: Arc::new(text),
         offsets: [0, 0],
         marks: marks.into_iter(),
         blocks,
+        reuse: None,
     })
+}
+impl TextChange {
+    fn between(old: &str, new: &str) -> Option<Self> {
+        // Größere Unterschiede bleiben im getakteten vollständigen Aufbau.
+        const MAX_EDIT_BYTES: usize = 64 * 1024;
+        if old.len().abs_diff(new.len()) > MAX_EDIT_BYTES {
+            return None;
+        }
+        let (prefix, suffix) = crate::text_change::unchanged_edges(old, new);
+        let old_end = old.len() - suffix;
+        let new_end = new.len() - suffix;
+        if (old_end - prefix).max(new_end - prefix) > MAX_EDIT_BYTES {
+            return None;
+        }
+        let start = old[..prefix].chars().count() as i32;
+        Some(Self {
+            old: start..start + old[prefix..old_end].chars().count() as i32,
+            new: prefix..new_end,
+        })
+    }
 }
 impl Prepared {
     pub fn step(&mut self, view: &View, lang: Language) -> bool {
+        let reuse = self.reuse.take();
+        // Der lokale sichtbare Zustand gehört zur Vorschauseite, auch solange
+        // das ganze Freigabefenster noch verborgen ist.
+        if !view.panes.get_visible() {
+            if reuse.is_some_and(|reuse| view.reuse_texts(&reuse, &self.text)) {
+                self.offsets = self.text.each_ref().map(String::len);
+                self.marks = Vec::new().into_iter();
+            } else {
+                view.clear_texts();
+            }
+        }
         view.fallback.set(self.fallback);
         for (index, buffer) in [view.left.buffer(), view.right.buffer()].iter().enumerate() {
             if self.offsets[index] < self.text[index].len() {
@@ -303,6 +426,9 @@ impl Prepared {
         }
         for _ in 0..96 {
             let Some(ranges) = self.marks.next() else {
+                if self.fallback {
+                    *view.fallback_texts.borrow_mut() = Some(self.text.clone());
+                }
                 *view.blocks.borrow_mut() = std::mem::take(&mut self.blocks);
                 view.count.set_text(&format!(
                     "{} {}",
@@ -336,6 +462,7 @@ impl Prepared {
                         view.count.text()
                     ));
                 }
+                view.panes.set_visible(true);
                 return true;
             };
             for (index, buffer) in [view.left.buffer(), view.right.buffer()].iter().enumerate() {
@@ -358,15 +485,28 @@ mod tests {
     fn comparison_limit_retains_complete_review_pages() {
         let before = "cat\n".repeat(30_001);
         let after = "dog\n".repeat(30_001);
-        let result = prepare(&before, &after, &fastra_diff::Cancellation::default()).unwrap();
+        let result = prepare(&before, &after, &fastra_diff::Cancellation::default(), None).unwrap();
         assert!(result.fallback);
-        assert_eq!(result.text, [before, after]);
+        assert_eq!(*result.text, [before, after]);
         assert_eq!(result.blocks, vec![0]);
+    }
+    #[test]
+    fn fallback_edit_uses_character_offsets_and_keeps_the_unchanged_text() {
+        let before = "ä😀\r\n雪a\nEnd";
+        let after = "ä😀\r\n霜\nEnd";
+        let change = TextChange::between(before, after).unwrap();
+        let mut reconstructed: Vec<_> = before.chars().collect();
+        reconstructed.splice(
+            change.old.start as usize..change.old.end as usize,
+            after[change.new].chars(),
+        );
+        assert_eq!(reconstructed.into_iter().collect::<String>(), after);
+        assert!(TextChange::between(&"x".repeat(65_537), &"y".repeat(65_537)).is_none());
     }
     #[test]
     fn aligned_insertions_unicode_and_no_source_mutation() {
         let cancel = fastra_diff::Cancellation::default();
-        let result = prepare("雪\nold\nend", "雪\nnew\nextra\nend", &cancel).unwrap();
+        let result = prepare("雪\nold\nend", "雪\nnew\nextra\nend", &cancel, None).unwrap();
         assert_eq!(result.text[0], "    1  雪\n    2  old\n\n    3  end\n");
         assert_eq!(
             result.text[1],
@@ -378,12 +518,12 @@ mod tests {
             ("x\r\ny", "x\ny"),
             ("foo\n", "foo"),
         ] {
-            let exact = prepare(before, after, &cancel).unwrap();
+            let exact = prepare(before, after, &cancel, None).unwrap();
             assert!(exact.annotated);
             assert!(!exact.blocks.is_empty());
             assert!(exact.text[0].contains('\\'));
         }
         cancel.cancel();
-        assert!(prepare("a", "b", &cancel).is_err());
+        assert!(prepare("a", "b", &cancel, None).is_err());
     }
 }

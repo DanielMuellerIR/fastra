@@ -49,8 +49,13 @@ pub(super) fn mask(
                     i = (i + 2).min(bytes.len());
                     continue;
                 }
+                // Ein nicht maskierter Zeilenumbruch trennt auch zwei direkt
+                // aufeinanderfolgende Stringbereiche in der Formatierung.
+                if c == b'\n' && matches!(strings, StringPolicy::UntilLf) {
+                    break;
+                }
                 i += 1;
-                if c == b'"' || (c == b'\n' && matches!(strings, StringPolicy::UntilLf)) {
+                if c == b'"' {
                     break;
                 }
             }

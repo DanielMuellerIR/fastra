@@ -118,8 +118,8 @@ impl State {
         let binding = if project {
             let Some(binding) = project_view::current_binding(&ui) else {
                 self.status.set_text(self.lang().text(
-                    "Zuerst einen vollständigen Projektbaum wählen.",
-                    "Choose a complete project tree first.",
+                    "Zuerst einen Projektordner wählen.",
+                    "Choose a project folder first.",
                 ));
                 self.render();
                 return;

@@ -35,7 +35,7 @@ fn tools(ui: &Rc<Ui>) {
     click(
         menu.popover().unwrap().upcast_ref(),
         ui.lang
-            .text("4D-Diagnosen (tool4d) …", "4D diagnostics (tool4d) …"),
+            .text("4D-Werkzeuge (tool4d) …", "4D tools (tool4d) …"),
     );
 }
 fn live_runtime_processes() -> usize {

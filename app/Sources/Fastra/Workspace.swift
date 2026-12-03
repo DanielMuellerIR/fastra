@@ -775,6 +775,7 @@ final class Workspace: ObservableObject {
     /// Suchtext blieb danach stehen, das Ergebnis war weg und der Baum zeigte
     /// sich ungefiltert.
     @Published var fileTreeFilterResult: FileTreeFilterResult?
+    @Published var showsHiddenProjectFiles = false
     /// Aktiver Tab der Seitenleiste. Ebenfalls am Workspace, weil Befehle ihn
     /// setzen müssen — „Git-Historie anzeigen" im Kontextmenü des Dateibaums
     /// springt damit auf den Graph-Tab.
@@ -811,6 +812,8 @@ final class Workspace: ObservableObject {
     /// sichtbaren Vorschau möglich — Produktinvariante „keine Schreibänderung
     /// ohne Vorschau".
     @Published var fourDMacroPreview: FourDMacroPreviewState?
+    @Published var fourDProjectDiagnosticsSession: FourDProjectDiagnosticsSession?
+    @Published var fourDIndentationSession: FourDIndentationSession?
     @Published var textWorkflowSession: TextWorkflowSession?
     @Published var textSnippetSession: TextSnippetSession?
     /// `true`, während ein tool4d-Makrolauf dieses Fensters läuft. Sperrt
@@ -1000,6 +1003,8 @@ final class Workspace: ObservableObject {
     /// Öffnet den Dialog „Dateien vergleichen…" als Sheet auf dem Hauptfenster.
     @Published var showCompareFilesDialog: Bool = false
     @Published var showFolderComparisonDialog = false
+    @Published var showExternalChangesReview = false
+    @MainActor lazy var externalChangesReview = ExternalChangesReview(workspace: self)
     var folderComparisonPrefill: (left: URL?, right: URL?) = (nil, nil)
     @Published var fileDiffTransferPreview: FileDiffTransferPreview?
     /// Geordnete Vorbelegung für den nächsten Vergleichsdialog. Die Reihenfolge
@@ -1323,7 +1328,9 @@ final class Workspace: ObservableObject {
             sources: scope.isFolderLike ? activeMultiFileSearchURLs : [],
             filter: scope.isFolderLike ? activeMultiFileFilter : nil,
             exclusions: scope == .project ? projectSearchConfiguration.excludePatterns : [],
-            projectRoot: scope == .project ? projectURL : nil)
+            projectRoot: scope == .project ? projectURL : nil,
+            savedSearchFolders: scope == .folder ? selectedSavedSearchFolders : [],
+            requiresSavedFiles: scope == .folder && savedSearchFolders.selected?.matches != nil)
     }
 
     @MainActor func invalidateSearchResults(_ reason: SearchResultSession.InvalidationReason,
@@ -1656,6 +1663,7 @@ final class Workspace: ObservableObject {
         // bewusst überschrieben — Property-Initializer laufen vor dem
         // init-Body und kennen `defaults` noch nicht.
         self.recentSearchFolders = RecentSearchFoldersStore.load(from: defaults)
+        self.savedSearchFolders = (try? SavedSearchFolderConfiguration.load(from: defaults)) ?? .init()
 
         // Jede Änderung an der Recent-Folders-Liste in UserDefaults
         // schreiben. `dropFirst()` überspringt den Initial-Wert (das Setzen
@@ -2174,6 +2182,7 @@ final class Workspace: ObservableObject {
         livePreview = false
         showCompareFilesDialog = false
         showFolderComparisonDialog = false
+        showExternalChangesReview = false
         compareDialogPrefillTabIDs = []
         comparisonTabID = nil
 
@@ -4853,7 +4862,9 @@ final class Workspace: ObservableObject {
     func openProject(at url: URL, keepingUnrelatedTabs: Bool = false,
                      invalidatingSessionRestore: Bool = true) {
         if invalidatingSessionRestore { sessionRestoreGeneration &+= 1 }
-        let url = url.canonicalFileURL
+        // Foundation kann als kanonischen Pfad den Link selbst liefern.
+        // Git und die Dateiprüfungen arbeiten mit der Zielwurzel.
+        let url = url.resolvingSymlinksInPath().canonicalFileURL
         NotificationCenter.default.post(name: .fastraProjectContextWillChange, object: self)
         fourDProjectIndexController.stop()
         cancelGitPreviewsForProjectChange()
@@ -5997,6 +6008,41 @@ final class Workspace: ObservableObject {
         }
     }
 
+    func loadGitHistorySearch(_ term: String) {
+        guard let context = currentGitActionContext, GitRunner.isAvailable else { return }
+        let title = L10n.format("Suche: %@", term)
+        guard term.utf8.count <= 4096, !term.utf8.contains(0) else {
+            setGitTab(kind: .log, title: title,
+                      content: L10n.string("Die Verlaufssuche unterstützt Suchtext bis 4.096 UTF-8-Bytes ohne Nullzeichen."))
+            return
+        }
+        let request = GitOperationRequest(repository: context.root, kind: .refresh,
+                                          arguments: GitLog.historySearchArguments(term),
+                                          outputLimit: GitLog.historySearchOutput,
+                                          policy: GitLog.historySearchPolicy)
+        gitOperationsCoordinator.perform(request) { [weak self] outcome in
+            guard let self, context.isCurrent(in: self) else { return }
+            let text: String
+            switch outcome {
+            case .timedOut:
+                text = L10n.string("Die Verlaufssuche hat nach 15 Sekunden abgebrochen. Schränke den Suchtext ein.")
+            case .completed(let result) where result.stdoutWasTruncated || result.stderrWasTruncated:
+                text = result.stdoutWasTruncated
+                    ? L10n.string("Die Verlaufssuche überschreitet 2 MiB Git-Ausgabe. Schränke den Suchtext ein.")
+                    : L10n.string("Die Verlaufssuche überschreitet 64 KiB Git-Diagnosen. Prüfe das Repository.")
+            case .completed(let result) where result.ok:
+                text = GitLog.historySearchText(result.stdout)
+            case .completed(let result):
+                text = result.stderr.isEmpty ? L10n.string("git-Aufruf fehlgeschlagen.") : result.stderr
+            case .cancelled:
+                return
+            default:
+                text = Self.gitExecutionFailureText(outcome) ?? L10n.string("git-Aufruf fehlgeschlagen.")
+            }
+            self.setGitTab(kind: .log, title: title, content: text)
+        }
+    }
+
     /// Legt einen Git-Tab an oder aktualisiert den vorhandenen gleicher Art +
     /// gleichen Titels, und aktiviert ihn.
     private func setGitTab(kind: GitTabKind, title: String, content: String) {
@@ -6079,6 +6125,12 @@ final class Workspace: ObservableObject {
     }
 
     // MARK: - Datei-Vergleich
+
+    @MainActor func presentExternalChangesReview() {
+        guard let projectURL else { return }
+        externalChangesReview.prepare(root: projectURL, generation: projectGeneration)
+        showExternalChangesReview = true
+    }
 
     /// Öffnet einen Datei-Vergleichs-Tab und startet die Berechnung im
     /// Hintergrund. Ein inhaltlich gleicher Vergleich (Seiten + Optionen)
@@ -6210,6 +6262,19 @@ final class Workspace: ObservableObject {
         case (_, .failure(let limitation)):
             return .failure(limitation)
         case (.success(let left), .success(let right)):
+            if request.reviewedFile != nil, request.options.isDefault {
+                // In der Prüfung stehen bereits zwei nach Datei-Hash verschiedene Fassungen fest.
+                guard !left.text.utf8.elementsEqual(right.text.utf8) else {
+                    return .failure(.changedFileRepresentation)
+                }
+                do {
+                    return try TextWorkflowDiff.build(before: left.text, after: right.text,
+                        maximumDisplayBytes: ReviewedProjectFile.maximumDisplayBytes,
+                        isCancelled: isCancelled).document
+                } catch TextWorkflowError.sizeLimit {
+                    return .failure(.annotatedTextTooLarge)
+                }
+            }
             switch try FileDiff.compare(left: left.text, right: right.text,
                                         options: request.options,
                                         isCancelled: isCancelled) {
@@ -6508,6 +6573,23 @@ final class Workspace: ObservableObject {
     // Vorher stand hier ein Load aus `.standard` — Selbsttests lasen damit
     // die echte Nutzer-Ordnerliste statt ihrer isolierten Suite.
     @Published var recentSearchFolders: [SearchFolderEntry] = []
+    @Published private(set) var savedSearchFolders = SavedSearchFolderConfiguration()
+
+    @MainActor func refreshSavedSearchFolders() throws {
+        let config = try SavedSearchFolderConfiguration.load(from: defaultsStore)
+        if config != savedSearchFolders { savedSearchFolders = config }
+    }
+
+    @MainActor func changeSavedSearchFolders(_ change: (inout SavedSearchFolderConfiguration) throws -> Void) throws {
+        var config = try SavedSearchFolderConfiguration.load(from: defaultsStore)
+        try change(&config)
+        try config.save(to: defaultsStore)
+        savedSearchFolders = config
+    }
+
+    var selectedSavedSearchFolders: [SavedSearchFolder] {
+        savedSearchFolders.selected?.members ?? []
+    }
 
     /// Zuletzt geöffnete Dateien (BBEdit „Open Recent", K2). Pfade,
     /// most-recently-first. Im init aus der injizierten Defaults-Suite
@@ -6545,7 +6627,8 @@ final class Workspace: ObservableObject {
     }
 
     var activeMultiFileSearchURLs: [URL] {
-        scope == .project ? projectSearchURLs : enabledSearchFolderURLs
+        if scope == .project { return projectSearchURLs }
+        return savedSearchFolders.selected?.urls ?? enabledSearchFolderURLs
     }
 
     var activeMultiFileFilter: FileTypeFilter {
@@ -6771,29 +6854,35 @@ final class Workspace: ObservableObject {
         /// Aliase, die beim Start noch kein Fenster kannte.
         func preflight(in workspace: Workspace, shouldCancel: () -> Bool = { false }) throws {
             func check() throws { if shouldCancel() { throw ApplyError.cancelled } }
-            var targetPaths = Set<String>(), identities = Set<FileIdentity>()
-            for url in urls {
-                try check()
-                let resolved = url.canonicalFileURL
-                targetPaths.insert(resolved.path)
-                if let identity = FileIdentity(url: resolved) { identities.insert(identity) }
-            }
-            var blocked: [TabState] = []
-            for tab in tabs where tab.blocked {
-                try check()
-                let resolved = tab.url.canonicalFileURL
-                if targetPaths.contains(resolved.path)
-                    || FileIdentity(url: resolved).map(identities.contains) == true { blocked.append(tab) }
-            }
-            guard blocked.isEmpty else {
-                throw ApplyError.conflict(L10n.format(
-                    "Diese Eingaben sind in einem Fenster ungespeichert oder werden geladen:\n• %@\nSpeichere oder schließe sie und berechne die Vorschau erneut.",
-                    blocked.map(\.title).sorted().joined(separator: "\n• ")))
-            }
             try check()
+            let blockedTabs = tabs.filter(\.blocked)
+            // Dateialiasse sind nur für blockierte Tabs relevant. Ohne sie würde
+            // die Rücknahme vor jedem Tausch dieselben Zielmetadaten neu laden.
+            if !blockedTabs.isEmpty {
+                var targetPaths = Set<String>(), identities = Set<FileIdentity>()
+                for url in urls {
+                    try check()
+                    let resolved = url.canonicalFileURL
+                    targetPaths.insert(resolved.path)
+                    if let identity = FileIdentity(url: resolved) { identities.insert(identity) }
+                }
+                var blocked: [TabState] = []
+                for tab in blockedTabs {
+                    try check()
+                    let resolved = tab.url.canonicalFileURL
+                    if targetPaths.contains(resolved.path)
+                        || FileIdentity(url: resolved).map(identities.contains) == true { blocked.append(tab) }
+                }
+                guard blocked.isEmpty else {
+                    throw ApplyError.conflict(L10n.format(
+                        "Diese Eingaben sind in einem Fenster ungespeichert oder werden geladen:\n• %@\nSpeichere oder schließe sie und berechne die Vorschau erneut.",
+                        blocked.map(\.title).sorted().joined(separator: "\n• ")))
+                }
+            }
             let current = DispatchQueue.main.sync {
                 workspace.textWorkflowMutationTabs(in: workspace.fileTreeMutationWorkspaces(including: workspaces)) == tabs
             }
+            try check()
             guard current else { throw ApplyError.conflict(TextWorkflowFailure.workspaceChanged) }
         }
     }

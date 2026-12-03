@@ -116,3 +116,16 @@ func diff_context() {
     #expect(GitDiff.classify(" unverändert") == .context)
     #expect(GitDiff.classify("") == .context)
 }
+
+@Test("Verlaufssuche zeigt höchstens zweitausend auswählbare Commits mit vollständiger ID")
+func historySearchKeepsOnlyBoundCommits() {
+    let count = GitLog.historySearchLimit
+    let oid = String(repeating: "a", count: 64)
+    let rows = (1...(count + 1)).map { "\(oid) commit \($0)" }
+    let display = GitLog.historySearchText(rows.joined(separator: "\n"))
+    let links = display.split(separator: "\n").compactMap { GitLog.commitHash(inLine: String($0)) }
+    #expect(links == Array(repeating: oid, count: count))
+    #expect(display.contains("commit \(count)"))
+    #expect(!display.contains("commit \(count + 1)"))
+    #expect(GitLog.historySearchArguments("needle").contains("--max-count=\(count + 1)"))
+}

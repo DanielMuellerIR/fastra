@@ -895,3 +895,96 @@ test('edited Markdown preserves literal break markers, HTML attributes and table
   assert.match(header, /\[link\]\(https:\/\/example\.test\/a\\\|b "a\\\|b"\)/);
   assert.match(header, /!\[a\\\|b\]\(<a\\\|b\.png> "&amp;copy;"\)/);
 });
+
+test(' a final paragraph converted to a heading retains its file ending', async t => {
+  for (const ending of ['', '\n', '\r\n', '\r']) {
+    const newline = ending || '\n';
+    const prefix = '[ref]: <https://example.test/> "Label"' + newline + newline + '# Title' + newline + newline;
+    const source = prefix + 'Heading target' + ending;
+    const { api, root, ...env } = await mountBridge(t,
+      '<div data-md-block="1"><h1>Title</h1></div><div data-md-block="2"><p>Heading target</p></div>',
+      source, [
+        { id: 0, hidden: true, source: '[ref]: <https://example.test/> "Label"' + newline + newline },
+        { id: 1, source: '# Title' + newline + newline },
+        { id: 2, source: 'Heading target' + ending }
+      ]);
+    selectContents({ ...env, root }, root.querySelector('p'));
+    assert.equal(api.command('heading2'), true);
+    assert.equal(api.markdown(), prefix + '## Heading target' + ending);
+    assert.equal(api.undo(), true);
+    assert.equal(api.markdown(), source);
+  }
+});
+
+test('list conversion preserves the source separator before a link definition', async t => {
+  for (const ending of ['\n', '\r\n', '\r']) {
+    const preamble = 'Preamble' + ending.repeat(2);
+    const list = '+ First' + ending.repeat(3);
+    const definitions = '[ref]: <https://example.test/> "Label"' + ending.repeat(2);
+    const after = '[Read][ref]' + ending;
+    const source = preamble + list + definitions + after;
+    const { api, root, ...env } = await mountBridge(t,
+      '<div data-md-block="1"><p>Preamble</p></div>'
+      + '<div data-md-block="2"><ul><li>First</li></ul></div>'
+      + '<div data-md-block="4"><p><a href="https://example.test/" title="Label">Read</a></p></div>',
+      source, [
+        { id: 1, source: preamble },
+        { id: 2, source: list },
+        { id: 3, hidden: true, source: definitions },
+        { id: 4, source: after }
+      ]);
+    selectContents({ ...env, root }, root.querySelector('li'));
+    assert.equal(api.command('orderedList'), true);
+    assert.equal(api.markdown(), preamble + '1. First' + ending.repeat(3) + definitions + after);
+    assert.equal(api.undo(), true);
+    assert.equal(api.markdown(), source);
+  }
+});
+
+test('numbering one nested item preserves existing bullet markers and table source', async t => {
+  const list = '+ Outer\r\n  + First\r\n  + Target\r\n+ Last\r\n\r\n\r\n';
+  const table = '|  Name | Value |\r\n| :--- | ---: |\r\n| A &amp; B | [link][ref] |\r\n\r\n';
+  const definition = '[ref]: <https://example.test/> "Label"\r\n';
+  const source = list + table + definition;
+  const { api, root, ...env } = await mountBridge(t,
+    '<div data-md-block="1"><ul><li>Outer<ul><li>First</li><li>Target</li></ul></li><li>Last</li></ul></div>'
+    + '<div data-md-block="2"><table data-md-table="gfm"><tr><th>Name</th><th>Value</th></tr>'
+    + '<tr><td>A &amp; B</td><td><a href="https://example.test/">link</a></td></tr></table></div>',
+    source, [
+      { id: 1, source: list, bulletMarkers: ['+', '+'] },
+      { id: 2, source: table },
+      { id: 3, source: definition, hidden: true }
+    ]);
+  selectContents({ ...env, root }, root.querySelector('ul ul li:nth-child(2)'));
+  assert.equal(api.command('orderedList'), true);
+  assert.equal(api.markdown(), source.replace('  + Target', '  1. Target'));
+  assert.equal(api.undo(), true);
+  assert.equal(api.markdown(), source);
+});
+
+test('Shift-Tab moves the last ordered subitem without rewriting its CRLF neighbors', async t => {
+  const heading = '# List regression\r\n\r\n';
+  const list = '+ Parent marker\r\n\r\n    7) Nested seven\r\n    8) Target lift this line\r\n+ Tail marker\r\n\r\n';
+  const table = '| A | B |\r\n| - | - |\r\n| C | D |\r\n\r\n';
+  const definition = '[tail]: https://example.org/tail\r\n\r\n';
+  const tail = 'Final sentinel\r\n\r\n';
+  const source = heading + list + table + definition + tail;
+  const { api, root, ...env } = await mountBridge(t,
+    '<div data-md-block="1"><h1>List regression</h1></div>'
+    + '<div data-md-block="2"><ul><li><p>Parent marker</p><ol start="7"><li>Nested seven</li><li>Target lift this line</li></ol></li><li><p>Tail marker</p></li></ul></div>'
+    + '<div data-md-block="3"><table data-md-table="gfm"><tr><th>A</th><th>B</th></tr><tr><td>C</td><td>D</td></tr></table></div>'
+    + '<div data-md-block="5"><p>Final sentinel</p></div>', source, [
+      { id: 1, source: heading },
+      { id: 2, source: list, bulletMarkers: ['+'] },
+      { id: 3, source: table },
+      { id: 4, source: definition, hidden: true },
+      { id: 5, source: tail }
+    ]);
+  const target = root.querySelector('ol li:nth-child(2)');
+  selectContents({ ...env, root }, target);
+  target.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true }));
+  assert.equal(root.querySelector('ol').children.length, 1);
+  assert.equal(api.markdown(), source.replace('    8) Target', '+ Target'));
+  assert.equal(api.undo(), true);
+  assert.equal(api.markdown(), source);
+});

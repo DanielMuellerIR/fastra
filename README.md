@@ -2,53 +2,25 @@
   <img src="screenshots/app-icon.png" width="128" alt="Fastra app icon">
 </p>
 
-# Fastra: Native macOS text editor
+# Fastra · Native text editor for macOS and Linux
 
 **🌐 Sprache / Language:** [English](README.md) · [Deutsch](README.de.md)
 
-Fastra is a native macOS text editor for safe, visually verifiable search and
-replace: easy with `*`, powerful with regex.
+Fastra is an open-source text editor for macOS and Linux for editing
+Markdown and source code and reviewing changes in Git projects.
 
-The `*` syntax bridges the gap between everyday search-and-replace tasks and
-complex regular expressions: it captures text without regex syntax, while the
-live preview shows every change before Fastra writes anything.
+Edit Markdown in its formatted view or in source with a preview. Open folders
+as projects, compare file versions side by side, and use your installed Git
+to see what changed. For replacements across multiple files, review the
+complete preview before Fastra writes.
 
-*That bridge gives Fastra its name: **f**acillime ad **astra**, "with greatest
-ease to the stars". The asterisk (`*`) is the star.*
+[Markdown](#markdown-that-stays-local) · [Projects and Git](#projects-and-git-in-the-editor) ·
+[4D](#4d-projects) · [Saved code explanations](docs/LOCAL-CONTROL.md#gespeicherte-codefrage-ab-11290) ·
+[Technical data and benchmarks (German)](docs/TECHNICAL-DATA.md)
 
 ![Fastra in light mode with the visible Home button](screenshots/editor-light.en.png)
 
-## Linux development build
-
-A native Rust/GTK Linux application is being developed in this repository.
-The current build supports document editing, previewed search across tabs,
-folders and projects, safe saving and transaction recovery, optional local
-session backups, Markdown editing, document previews, text workflows and printing. It does not yet provide all macOS features. See the
-[Linux implementation status](docs/linux-port/F07-LINUX.md) and
-[build and packaging instructions](docs/linux-port/F16-PACKAGING.md).
-
-Linux builds also have convenience scripts. `./build.sh` builds the native GTK
-application and the GTK-free `fastra-control` helper; use `--release` for an
-optimized build and `./linux/run.sh` to start it. Required distribution development
-headers must already be installed. The script downloads the official ICU 78.3
-source, verifies its pinned SHA256 and builds it in a private user cache.
-`--icu-prefix DIRECTORY` reuses a prefix created by `tools/linux-package/build-icu.sh`.
-
-`./release.sh --unsigned` builds local DEB, portable tar.gz and ZIP packages in the
-pinned Ubuntu 24.04 x86_64 Docker builder. For an OpenPGP-signed local release use
-`./release.sh --key FULL_SIGNING_FINGERPRINT`. It signs and verifies relative
-`SHA256SUMS`; it does not publish artifacts. `./linux/sign.sh --key FINGERPRINT
-PACKAGE_DIRECTORY` signs an existing package set.
-
-`./install.sh --package PATH_TO_PORTABLE_ARCHIVE` checks the package and its
-manifest and installs it under `~/.local`, retaining previous versions. Keep
-`SHA256SUMS` beside the archive; add `--key FINGERPRINT` to require its OpenPGP
-signature. All entry scripts provide `--help`. See the
-[Linux build and packaging instructions](docs/linux-port/F16-PACKAGING.md).
-
-Linux user installations include **Updates …**: automatic daily GitHub checks can be disabled there. New stable Linux packages are downloaded only after approval and verified against GitHub’s SHA256 and the runtime manifest before an atomic version switch. Quit and reopen Fastra to use the new version; the running session is preserved. Source builds, system packages and the optional toolkit channel retain their original update method.
-
-## Download / Releases
+## Download and installation
 
 Ready-made builds are available as DMGs on the
 [releases page](https://github.com/DanielMuellerIR/fastra/releases):
@@ -58,33 +30,7 @@ opens it without warnings. Fastra must first be installed from a DMG; signed
 in-app updates are available from version 1.19.1 onward under **Fastra → Check
 for Updates…**. Requires macOS 14+ (Apple Silicon).
 
-## The `*` wildcard: Power without the syntax
-
-Everyday restructuring tasks are impossible in a plain text editor and
-overkill in regex. Fastra's answer is the asterisk: **one `*` captures any
-text**, and in the replace field you simply reuse it.
-
-> Turn `ring, The` into `The ring` across a whole list:
-> Search `*, The`, replace `The *`. Done. No regex, no manual, no risk:
-> The live preview shows every change before you apply it.
-
-<p align="center">
-  <img src="screenshots/search-wildcards.en.png" width="84.2%" alt="Search dialog with wildcards">
-</p>
-
-- Each `*` becomes a numbered, draggable capture pill. Reorder text by
-  dragging pills into the replace field.
-- `**` captures across line breaks (grab whole blocks between two markers).
-- This is something an ordinary text editor **cannot do at all**, and doing
-  it with regular expressions requires syntax most people have to look up
-  every time. With Fastra it is a single keystroke.
-
-And when a task really needs the full power, switch on RegEx mode and get
-token highlighting, curated patterns, and guided capture groups.
-
-<p align="center">
-  <img src="screenshots/search-regex.en.png" width="84.2%" alt="Search dialog in RegEx mode">
-</p>
+For Linux x86-64, get the DEB or a portable archive from the same releases page. The [Linux packaging guide](docs/linux-port/F16-PACKAGING.md) lists the requirements.
 
 ## Features
 
@@ -115,13 +61,13 @@ token highlighting, curated patterns, and guided capture groups.
 - **Fast project filters**: `.json` is shorthand for `*.json`, directory globs
   prune complete trees early, and `DerivedData` is transparently always
   excluded.
-- **Projects and Git**: A live file tree, separate staged and unstaged changes,
-  a native multi-lane commit graph, and rich diffs without leaving the editor.
+- **Projects and Git**: A live file tree, Git changes, and file diffs in the
+  editor. macOS also has a multi-lane commit graph.
 - **4D project support**: Familiar `.4dm` coloring, completion with signatures,
   checks, a method outline, and Option-double-click navigation to methods and classes.
   A shared jump history covers outlines, local targets and Markdown findings.
-- **Markdown**: Local live preview, formatting tools, images, formulas and
-  Mermaid diagrams alongside the source.
+- **Markdown**: Visual editing or source with local previews of images,
+  formulas, and Mermaid diagrams.
   Check local file, image and anchor references in the document or a bounded
   project scan, with a native findings list and source jumps.
 - **Compare files side by side**: Choose any two saved files or open tabs, or
@@ -143,12 +89,18 @@ token highlighting, curated patterns, and guided capture groups.
 - **Printing (⌘P)**: source text with line numbers, header/footer and page
   numbers — or, for Markdown, the rendered preview with tables, formulas and
   diagrams. Hex dumps, images and PDFs print as well.
-- **Light & dark mode**, native SwiftUI/AppKit, no Electron.
+- **Light & dark mode** in both native apps. The Mac app uses SwiftUI/AppKit,
+  and the Linux app uses GTK 4.
 - **Local & private**: No accounts, telemetry, document uploads, or subscription.
-  The update check contacts only Fastra's signed GitHub Pages feed and sends no
-  hardware or system profile.
+  macOS and Linux check their own signed Fastra update feeds. The Mac update
+  check sends no hardware or system profile.
 
 ## Projects and Git, in the editor
+
+With Git installed, both apps can show, stage, and commit changes. The Linux
+history view lets you explore commits, parents, and file diffs. The text
+search in Git history (`git log -S`) and the graph and remote details below
+describe the Mac app.
 
 Open a folder and Fastra gives it a live, hierarchical file sidebar with an
 always-visible file-name filter. Git repositories are recognised automatically,
@@ -201,7 +153,32 @@ error, Fastra shows its actual message rather than hiding it. Repository
 operations are coordinated across Fastra windows so conflicting commands do
 not run over one another.
 
-## 4D projects as first-class source code
+## Search and replace with a preview
+
+Use `*` to capture text within a line and `**` to capture across line breaks.
+You can reuse the captured text in the replacement. Select the matches and
+review the complete preview before Fastra changes files.
+
+> Turn `ring, The` into `The ring` by searching for `*, The` and replacing it with `The *`.
+
+The asterisk is part of the name Fastra, from *facillime ad astra*,
+“with the greatest ease to the stars”.
+
+<p align="center">
+  <img src="screenshots/search-wildcards.en.png" width="84.2%" alt="Search dialog with wildcards">
+</p>
+
+- Drag the numbered capture pills into the replacement field to rearrange
+  the captured text.
+
+The regex mode includes token highlighting, templates, and draggable capture
+groups.
+
+<p align="center">
+  <img src="screenshots/search-regex.en.png" width="84.2%" alt="Search dialog in RegEx mode">
+</p>
+
+## 4D projects
 
 Fastra treats 4D source as more than plain text. `.4dm` methods use a dedicated,
 familiar color scheme for commands, keywords, variables, tables and comments.
@@ -226,6 +203,13 @@ failing silently.
 - `.4DProject` and `.4DForm` open as JSON; `.4DCatalog` and `.4DSettings` as
   XML. Text-menu transformations can strip token suffixes from canonical 4D
   exports or add command tokens again.
+
+On both platforms, Fastra can run supported text macros from existing 4D
+Macros v2 files in user and component locations. Simple text macros insert
+directly on macOS and show a diff before adoption on Linux. Supported
+method-completion macros require `tool4d` and a compatible MacroRun project,
+and show a diff before adoption on both platforms.
+[Linux macro sources](docs/FOUR-D-MACROS.md) · [Runtime macros](docs/LINUX-4D-MACRO-RUNTIME.md)
 
 ## Saved text workflows
 
@@ -350,7 +334,7 @@ all. You can check any tool yourself: open a document containing a remote image
 while watching outbound connections, or look at whether the generated HTML
 carries `<script src="https://…">`.
 
-## More than search & replace
+## Editor details
 
 The Text menu bundles transformations that otherwise require heavyweight
 editors. The more advanced ones:
@@ -429,6 +413,31 @@ Tree-sitter-based highlighting for 26 languages and file formats: Bash, C, C++,
 C#, CSS, Dart, Dockerfile, Go (incl. go.mod), HTML, Java, JavaScript/JSX, JSON,
 Kotlin, Lua, Markdown, Objective-C, Perl, PHP, Python, Ruby, Rust, SQL, Swift,
 TOML, TypeScript/TSX and YAML. Everything else opens as plain text.
+
+## Linux
+
+DEB packages and portable archives are available for Linux x86-64. The native Rust/GTK app supports visual Markdown, projects, Git, diffs, and replacement previews. See the [Linux implementation notes](docs/linux-port/F07-LINUX.md) and [acceptance matrix](docs/linux-port/F00-MATRIX.md) for platform-specific details.
+
+Linux builds also have convenience scripts. `./build.sh` builds the native GTK
+application and the GTK-free `fastra-control` helper; use `--release` for an
+optimized build and `./linux/run.sh` to start it. Required distribution development
+headers must already be installed. The script downloads the official ICU 78.3
+source, verifies its pinned SHA256 and builds it in a private user cache.
+`--icu-prefix DIRECTORY` reuses a prefix created by `tools/linux-package/build-icu.sh`.
+
+`./release.sh --unsigned` builds local DEB, portable tar.gz and ZIP packages in the
+pinned Ubuntu 24.04 x86_64 Docker builder. For an OpenPGP-signed local release use
+`./release.sh --key FULL_SIGNING_FINGERPRINT`. It signs and verifies relative
+`SHA256SUMS`; it does not publish artifacts. `./linux/sign.sh --key FINGERPRINT
+PACKAGE_DIRECTORY` signs an existing package set.
+
+`./install.sh --package PATH_TO_PORTABLE_ARCHIVE` checks the package and its
+manifest and installs it under `~/.local`, retaining previous versions. Keep
+`SHA256SUMS` beside the archive; add `--key FINGERPRINT` to require its OpenPGP
+signature. All entry scripts provide `--help`. See the
+[Linux build and packaging instructions](docs/linux-port/F16-PACKAGING.md).
+
+Linux user installations include **Updates …**: automatic daily GitHub checks can be disabled there. New stable Linux packages are downloaded only after approval and verified against the publisher-signed Linux manifest and the runtime manifest before an atomic version switch. Quit and reopen Fastra to use the new version; the running session is preserved. Source builds, system packages and the optional toolkit channel retain their original update method.
 
 ## Requirements & installation
 

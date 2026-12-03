@@ -57,11 +57,13 @@ Nur sein öffentlicher Gegenpart steht als `SUPublicEDKey` im App-Bundle.
 Der Workflow kann für ein bestehendes Tag manuell gestartet werden. Er erwartet
 genau ein `*.dmg`; der Feed enthält nur das aktuelle Vollupdate und keine Deltas.
 
-Wenn GitHub für einen noch wartenden Appcast-Job keinen macOS-15-Runner zuteilt,
-den wartenden Lauf abbrechen und mit einem anderen Runner starten:
+Der Appcast verwendet standardmäßig `macos-26-intel`. Für die Prüfung des
+signierten Linux-Manifests braucht der Runner OpenSSL 3. Falls GitHub dem
+wartenden Lauf keinen Runner zuteilt, den Lauf abbrechen und mit dem
+anderen macOS-26-Runner starten:
 
 ```bash
-gh workflow run publish-appcast.yml -f tag=v<version> -f runner=macos-26-intel
+gh workflow run publish-appcast.yml -f tag=v<version> -f runner=macos-26
 ```
 
 Der Job lädt `generate_appcast` aus demselben Artefakt wie SwiftPM, prüft dessen

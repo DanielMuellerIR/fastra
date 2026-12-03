@@ -18,6 +18,8 @@ struct SearchBasis: Equatable {
     let filter: FileTypeFilter?
     let exclusions: [String]
     let projectRoot: URL?
+    var savedSearchFolders: [SavedSearchFolder] = []
+    var requiresSavedFiles = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.scope == rhs.scope && lhs.options == rhs.options
@@ -26,6 +28,8 @@ struct SearchBasis: Equatable {
             && lhs.documents == rhs.documents && lhs.selection == rhs.selection
             && lhs.sources == rhs.sources && lhs.filter == rhs.filter
             && lhs.exclusions == rhs.exclusions && lhs.projectRoot == rhs.projectRoot
+            && lhs.savedSearchFolders == rhs.savedSearchFolders
+            && lhs.requiresSavedFiles == rhs.requiresSavedFiles
     }
 }
 

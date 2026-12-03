@@ -1,4 +1,4 @@
-import { canonicalNodeSnapshot, canonicalGroupStructure } from './parser.js';
+import { canonicalNodeSnapshot } from './parser.js';
 
 function escapeAttrValue(v) {
   return String(v || '')
@@ -531,7 +531,10 @@ function chooseListFormatting(state, node) {
     return { orderedDelimiter, bulletMarker: '-' };
   }
   if (node.type.name === 'bullet_list') {
-    const bulletMarker = state.kind === 'bullet' && state.bulletMarker === '-' ? '*' : '-';
+    const preferred = node.attrs.mdBulletMarker || '-';
+    const bulletMarker = state.kind === 'bullet' && state.bulletMarker === preferred
+      ? (preferred === '-' ? '*' : '-')
+      : preferred;
     state.kind = 'bullet';
     state.bulletMarker = bulletMarker;
     return { orderedDelimiter: '.', bulletMarker };
@@ -540,12 +543,73 @@ function chooseListFormatting(state, node) {
   return { orderedDelimiter: '.', bulletMarker: '-' };
 }
 
+function preserveNestedOutdent(original, list) {
+  const before = original?.list;
+  if (!before?.sameMarkup(list) || list.childCount !== before.childCount + 1) return null;
+
+  let parentIndex = 0;
+  while (parentIndex < before.childCount && before.child(parentIndex).eq(list.child(parentIndex))) parentIndex++;
+  if (parentIndex === before.childCount) return null;
+  const parent = before.child(parentIndex);
+  const updated = list.child(parentIndex);
+  const nested = parent.lastChild;
+  const remaining = updated.lastChild;
+  if (!parent.sameMarkup(updated) || parent.childCount !== 2 || updated.childCount !== 2 ||
+      !parent.firstChild.eq(updated.firstChild) || nested.type.name !== 'ordered_list' ||
+      !nested.sameMarkup(remaining) || nested.childCount !== remaining.childCount + 1 ||
+      !nested.lastChild.eq(list.child(parentIndex + 1))) return null;
+  for (let index = 0; index < remaining.childCount; index++) {
+    if (!nested.child(index).eq(remaining.child(index))) return null;
+  }
+  for (let index = parentIndex + 1; index < before.childCount; index++) {
+    if (!before.child(index).eq(list.child(index + 1))) return null;
+  }
+
+  // Nur vollständig zugeordnete Einzelzeilen übernehmen. Bei Fortsetzungszeilen,
+  // Aufgaben oder mehrdeutiger Quelle gilt weiter die Blockserialisierung.
+  const lines = original.source.split(/(\r\n|\n|\r)/);
+  let lineIndex = 0;
+  function readItem(item, marker) {
+    if (item.attrs.task !== null || item.firstChild.type.name !== 'paragraph') return null;
+    while (lineIndex < lines.length && /^[ \t]*$/.test(lines[lineIndex])) lineIndex += 2;
+    const index = lineIndex;
+    const match = lines[index]?.match(marker);
+    if (!match || match[2] !== serializeBlockNode(item.firstChild)) return null;
+    lineIndex += 2;
+    return { index, prefix: match[1], text: match[2] };
+  }
+  let liftedLine = null;
+  let parentPrefix = '';
+  for (let index = 0; index < before.childCount; index++) {
+    const item = before.child(index);
+    const row = readItem(item, /^( {0,3}[-+*] {1,4})(\S.*)$/);
+    if (!row) return null;
+    if (index !== parentIndex) {
+      if (item.childCount !== 1) return null;
+      continue;
+    }
+    parentPrefix = row.prefix;
+    for (let child = 0; child < nested.childCount; child++) {
+      const item = nested.child(child);
+      if (item.childCount !== 1) return null;
+      const previousLine = liftedLine;
+      liftedLine = readItem(item, /^( +\d{1,9}[.)] {1,4})(\S.*)$/);
+      if (!liftedLine) return null;
+      // Eine Trennzeile direkt vor dem gehobenen Eintrag würde danach die äußere Liste lockern.
+      if (child === nested.childCount - 1 && liftedLine.index - previousLine?.index !== 2) return null;
+    }
+  }
+  if (!liftedLine || lines.slice(lineIndex).some(line => /\S/.test(line))) return null;
+  lines[liftedLine.index] = parentPrefix + liftedLine.text;
+  return lines.join('');
+}
+
 /**
  * Serialisiert einen einzelnen ProseMirror-Block knotenrein zu Markdown.
  */
 export function serializeBlockNode(
   node,
-  { opaqueSources = {}, protect = null, insideContainer = false, orderedDelimiter = '.', bulletMarker = '-' } = {}
+  { opaqueSources = {}, protect = null, insideContainer = false, orderedDelimiter = '.', bulletMarker = node.attrs.mdBulletMarker || '-' } = {}
 ) {
   switch (node.type.name) {
     case 'blank_line':
@@ -840,6 +904,16 @@ export function serializeDocument(doc, {
           idx += total;
           continue;
         }
+        const outdentedSource = total === 1 ? preserveNestedOutdent(original, node) : null;
+        if (outdentedSource !== null) {
+          usedOrigins.add(fullId);
+          emitHiddenForBlock(fullId);
+          output += outdentedSource;
+          updateListState(listState, node, outdentedSource);
+          prevBlockWasVerbatim = true;
+          idx++;
+          continue;
+        }
       }
     }
 
@@ -882,9 +956,8 @@ export function serializeDocument(doc, {
         let text = ending !== '\n' ? rendered.replace(/\r\n?|\n/g, ending) : rendered;
         text = protector.restore(text);
         const rawTail = original.source.match(/[\r\n]*$/)?.[0] ?? '';
-        const needsSeparator = idx + total < topNodes.length && lineEndingCount(rawTail) < 2;
-        const suffix = !needsSeparator && canonicalGroupStructure(group) === original.structure
-          ? rawTail : ending + ending;
+        const hasNext = idx + total < topNodes.length;
+        const suffix = hasNext && lineEndingCount(rawTail) < 2 ? ending + ending : rawTail;
         output += text + suffix;
         prevBlockWasVerbatim = false;
         idx += total;
@@ -921,18 +994,12 @@ export function serializeDocument(doc, {
     const safeTail = (hasNext && rawLineCount < 2) ? (ending + ending) : rawTail;
 
     if (original && total === 1 && !isSplitSingleOrigin) {
-      const suffix = canonicalGroupStructure([node]) === original.structure
-        ? safeTail
-        : ending + ending;
-      output += text + suffix;
+      output += text + safeTail;
     } else if (isSplitSingleOrigin && !hasNext && original) {
       // Nur das letzte Stück eines geteilten Originals darf den ursprünglichen
       // Dateiendungs-Suffix (z. B. `""` oder `"\n"`) übernehmen; zwischen den
       // geteilten Absätzen erzwingen wir `ending + ending` (Astra #7).
-      const tailSuffix = canonicalGroupStructure([node]) === original.structure
-        ? rawTail
-        : ending + ending;
-      output += text + tailSuffix;
+      output += text + rawTail;
     } else {
       output += text ? `${text}${ending}${ending}` : ending;
     }

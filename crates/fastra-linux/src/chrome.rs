@@ -608,7 +608,9 @@ pub(super) fn sidebar(
     root: &gtk::Box,
     path: &gtk::Entry,
     filter: &gtk::Entry,
+    hidden: &gtk::CheckButton,
     filter_status: &gtk::Label,
+    directory_controls: &gtk::Box,
     list: &gtk::ScrolledWindow,
 ) {
     let controls = children(root);
@@ -679,6 +681,7 @@ pub(super) fn sidebar(
     settings.set_width_request(400);
     for child in controls {
         if child != *filter.upcast_ref::<gtk::Widget>()
+            && child != *hidden.upcast_ref::<gtk::Widget>()
             && child != *list.upcast_ref::<gtk::Widget>()
         {
             settings.append(&child);
@@ -707,7 +710,12 @@ pub(super) fn sidebar(
     });
     filter.add_css_class("sidebar-filter");
     root.append(filter);
+    hidden.set_margin_start(12);
+    hidden.set_margin_end(12);
+    hidden.set_margin_bottom(4);
+    root.append(hidden);
     root.append(filter_status);
+    root.append(directory_controls);
     root.append(list);
     let open = gtk::Button::new();
     open.set_child(Some(&button_content(

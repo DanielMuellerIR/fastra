@@ -3,8 +3,10 @@ use crate::{store_file::PrivateStore, Error};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    os::unix::ffi::{OsStrExt, OsStringExt},
+    fs::{self, Metadata},
+    os::unix::{ffi::{OsStrExt, OsStringExt}, fs::MetadataExt},
     path::{Component, Path, PathBuf},
+    time::{Duration, UNIX_EPOCH},
 };
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -16,6 +18,149 @@ pub struct Folder {
 impl Folder {
     pub fn path(&self) -> PathBuf {
         std::ffi::OsString::from_vec(self.path.clone()).into()
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(deny_unknown_fields)]
+struct FolderIdentity {
+    device: u64,
+    inode: u64,
+    created: Option<Duration>,
+}
+impl FolderIdentity {
+    fn read(metadata: &Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            created: metadata.created().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SavedFolder {
+    path: Vec<u8>,
+    identity: FolderIdentity,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderStatus {
+    Available,
+    Unavailable,
+    Replaced,
+}
+
+impl SavedFolder {
+    pub fn path(&self) -> PathBuf {
+        std::ffi::OsString::from_vec(self.path.clone()).into()
+    }
+
+    pub fn matches(&self, metadata: &Metadata) -> bool {
+        metadata.is_dir() && FolderIdentity::read(metadata) == self.identity
+    }
+
+    pub fn status(&self) -> FolderStatus {
+        let path = self.path();
+        match fs::canonicalize(&path) {
+            Ok(canonical) if canonical != path => return FolderStatus::Replaced,
+            Err(_) => return FolderStatus::Unavailable,
+            _ => {}
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if self.matches(&metadata) => match fs::read_dir(path) {
+                Ok(_) => FolderStatus::Available,
+                Err(_) => FolderStatus::Unavailable,
+            },
+            Ok(_) => FolderStatus::Replaced,
+            Err(_) => FolderStatus::Unavailable,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SavedMatchSet {
+    pub query: String,
+    paths: Vec<Vec<u8>>,
+}
+
+impl SavedMatchSet {
+    pub fn paths(&self) -> impl ExactSizeIterator<Item = PathBuf> + '_ {
+        self.paths.iter().map(|path| std::ffi::OsString::from_vec(path.clone()).into())
+    }
+
+    fn is_valid(&self) -> bool {
+        let mut paths = HashSet::new();
+        !self.query.is_empty() && !self.query.contains('\0')
+            && !self.paths.is_empty() && self.paths.len() <= 10_000
+            && self.paths.iter().all(|path| absolute(path) && paths.insert(path))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SavedFolderSet {
+    pub id: String,
+    pub name: String,
+    pub folders: Vec<SavedFolder>,
+    #[serde(default)]
+    pub matches: Option<SavedMatchSet>,
+}
+
+impl SavedFolderSet {
+    pub fn capture(id: String, name: String, paths: &[PathBuf]) -> Result<Self, PathBuf> {
+        let mut folders = Vec::new();
+        let mut seen = HashSet::new();
+        for path in paths {
+            let canonical = fs::canonicalize(path).map_err(|_| path.clone())?;
+            let metadata = fs::symlink_metadata(&canonical).map_err(|_| path.clone())?;
+            if !metadata.is_dir() || fs::read_dir(&canonical).is_err() {
+                return Err(path.clone());
+            }
+            let identity = FolderIdentity::read(&metadata);
+            if seen.insert(identity.clone()) {
+                folders.push(SavedFolder { path: canonical.as_os_str().as_bytes().into(), identity });
+            }
+        }
+        Ok(Self { id, name, folders, matches: None })
+    }
+
+    pub fn from_matches(id: String, name: String, query: String, paths: &[PathBuf]) -> Self {
+        Self {
+            id,
+            name,
+            folders: Vec::new(),
+            matches: Some(SavedMatchSet {
+                query,
+                paths: paths.iter().map(|path| path.as_os_str().as_bytes().into()).collect(),
+            }),
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        let valid_members = if let Some(matches) = self.matches.as_ref() {
+            self.folders.is_empty() && matches.is_valid()
+        } else {
+            let mut paths = HashSet::new();
+            !self.folders.is_empty() && self.folders.len() <= 64
+                && self.folders.iter().all(|member| absolute(&member.path) && paths.insert(&member.path))
+        };
+        !self.id.is_empty() && self.id.len() <= 128 && !self.id.contains('\0')
+            && !self.name.trim().is_empty() && self.name.len() <= 64 * 1024 && !self.name.contains('\0')
+            && valid_members
+    }
+
+    pub fn member_count(&self) -> usize {
+        self.matches.as_ref().map_or_else(|| self.folders.len(), |matches| matches.paths.len())
+    }
+
+    pub fn path_at(&self, index: usize) -> Option<PathBuf> {
+        if let Some(matches) = self.matches.as_ref() {
+            matches.paths.get(index).map(|p| std::ffi::OsString::from_vec(p.clone()).into())
+        } else {
+            self.folders.get(index).map(SavedFolder::path)
+        }
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -60,6 +205,10 @@ impl Project {
 pub struct Settings {
     version: u32,
     pub folders: Vec<Folder>,
+    #[serde(default)]
+    pub folder_sets: Vec<SavedFolderSet>,
+    #[serde(default)]
+    pub active_folder_set: Option<String>,
     pub known_text: bool,
     pub projects: Vec<Project>,
 }
@@ -68,6 +217,8 @@ impl Default for Settings {
         Self {
             version: 1,
             folders: vec![],
+            folder_sets: vec![],
+            active_folder_set: None,
             known_text: true,
             projects: vec![],
         }
@@ -95,6 +246,10 @@ fn valid_set(set: &FileSet) -> bool {
         && set.paths.iter().all(|p| relative(p))
 }
 impl Settings {
+    pub fn selected_folders(&self) -> Option<&SavedFolderSet> {
+        self.folder_sets.iter().find(|set| Some(&set.id) == self.active_folder_set.as_ref())
+    }
+
     pub fn project(&self, root: &Path) -> Project {
         self.projects
             .iter()
@@ -109,10 +264,15 @@ impl Settings {
         };
         let mut roots = HashSet::new();
         let mut folders = HashSet::new();
+        let mut set_ids = HashSet::new();
+        let mut set_names = HashSet::new();
         if s.version != 1
             || s.folders
                 .iter()
                 .any(|f| !absolute(&f.path) || !folders.insert(&f.path))
+            || s.folder_sets.iter().any(|set| !set.is_valid()
+                || !set_ids.insert(&set.id) || !set_names.insert(&set.name))
+            || s.active_folder_set.is_some() && s.selected_folders().is_none()
             || s.projects.iter().any(|p| {
                 let mut ids = HashSet::new();
                 !absolute(&p.root)
@@ -144,6 +304,9 @@ pub enum Change {
     AddFolders(Vec<PathBuf>),
     EnableFolder(PathBuf, bool),
     RemoveFolder(PathBuf),
+    AddFolderSet(SavedFolderSet),
+    SelectFolderSet(Option<String>),
+    RemoveFolderSet(String),
     KnownText(bool),
     Project(PathBuf, ProjectChange),
 }
@@ -193,6 +356,17 @@ impl Store {
                 }
                 Change::RemoveFolder(path) => {
                     s.folders.retain(|f| f.path != path.as_os_str().as_bytes())
+                }
+                Change::AddFolderSet(set) => {
+                    s.folder_sets.push(set.clone());
+                    s.active_folder_set = Some(set.id.clone());
+                }
+                Change::SelectFolderSet(id) => s.active_folder_set = id.clone(),
+                Change::RemoveFolderSet(id) => {
+                    s.folder_sets.retain(|set| set.id != *id);
+                    if s.active_folder_set.as_ref() == Some(id) {
+                        s.active_folder_set = None;
+                    }
                 }
                 Change::KnownText(value) => s.known_text = *value,
                 Change::Project(root, change) => {

@@ -200,6 +200,22 @@ struct SearchApprovalFilePreviewTests {
         }
     }
 
+    @Test("Das Dateibudget zählt auch ungeprüfte Trefferdateien")
+    func matchingFileBudget() throws {
+        try fixture { workspace, files, original in
+            let request = try SearchApprovalPreview.Request.capture(in: workspace)
+            var limits = SearchApprovalPreview.Limits.standard
+            limits.folderFiles = 1
+            do {
+                _ = try SearchApprovalPreview.build(request, limits: limits)
+                Issue.record("Die Vorschau darf die zweite Trefferdatei nicht aus ihrer Basis auslassen.")
+            } catch SearchApprovalPreview.Failure.fileCount(let limit) {
+                #expect(limit == 1)
+            }
+            #expect(try Data(contentsOf: files[0]) == original)
+        }
+    }
+
     @Test("Eine Ausgabegrenze stoppt die gemeinsame Ersetzungsplanung vor einer übergroßen Vorschau")
     func outputBound() throws {
         try fixture(replacement: String(repeating: "X", count: 8192)) { workspace, files, original in

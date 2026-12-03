@@ -54,6 +54,13 @@ func help_headingIDIgnoresInlineMarkup() {
     #expect(HelpContent.addingHeadingAnchors(to: html).contains("id=\"git-basics\""))
 }
 
+@Test("HTML-Export behält Anker für gleichnamige Überschriften")
+func help_exportHeadingAnchorsAreUnique() {
+    let html = "<h2>Probe &amp; Ergebnis</h2><h2>Probe &amp; Ergebnis</h2>"
+    let result = HelpContent.addingHeadingAnchors(to: html, unique: true)
+    #expect(result == "<h2 id=\"probe-ergebnis\">Probe &amp; Ergebnis</h2><h2 id=\"probe-ergebnis-1\">Probe &amp; Ergebnis</h2>")
+}
+
 // MARK: - Anti-Drift: HelpSection ↔ Markdown-Dateien
 
 @Test("Jede HelpSection-Überschrift existiert wörtlich in beiden Hilfe-Dateien")

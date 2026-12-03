@@ -61,6 +61,8 @@ def runtime(root):
     required = executables | {"share/licenses/fastra/LICENSE"}
     if version >= (1, 189, 0):
         required |= {"libexec/fastra-update/" + name for name in ("update.py", "install.py", "verify.py")}
+    if version >= (1, 243, 14):
+        required.add("libexec/fastra-update/feed.py")
     cmark_files = {"share/licenses/fastra/cmark/COPYING", "share/licenses/fastra/cmark/SOURCE.json"}
     if "cmark_revision" in manifest or cmark_files.intersection(hashes):
         if manifest.get("cmark_revision") != "924936d0427cb25a61169739a7660230bffa6ea6":

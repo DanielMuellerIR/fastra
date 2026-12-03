@@ -221,8 +221,11 @@ je Seite statt der früheren Hostgrenzen von 4 MiB und 5.000 Zeilen. Zusätzlich
 Rechen- und Speicherbudgets bleiben wirksam. Für ein Übernahmeziel gelten
 weiterhin dessen eigene Grenzen: native Quellzeilen bis 64 KiB, Rich bis 2 MiB
 und 10.000 Blöcke; die begrenzte Rich-Kontext- und Bildablage meldet einen Fehler
-statt alte Undo-Daten still zu verwerfen. Die Grenzen des
-[externen Vergleichshelfers](../EXTERNAL-DIFF.md#linux) bleiben separat beschrieben.
+statt alte Undo-Daten still zu verwerfen. Der
+[externe Vergleichshelfer](../EXTERNAL-DIFF.md#linux) nutzt ab 1.243.16
+dieselben Kernbudgets. [Paketmessungen](../TECHNICAL-DATA.md#externer-linux-dateivergleich-ab-124316)
+zeigen die vollständige Ausgabe bei verteilten Änderungen sowie eine
+Grenzmeldung für Dateien ohne gemeinsame Zeilen.
 
 Der [native Ordnervergleich](F10-FOLDER-COMPARE.md) verwendet beim Öffnen
 eines Textpaars dieselbe schreibgeschützte Ergebnisansicht.

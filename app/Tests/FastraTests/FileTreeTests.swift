@@ -58,6 +58,27 @@ func fileTree_missingDirEmpty() {
     #expect(FileTree.children(of: missing).isEmpty)
 }
 
+@Test("Dateibaum und Dateifilter berücksichtigen die Sichtbarkeit von Punktpfaden")
+func fileTree_showsHiddenWhenRequested() throws {
+    try withTempDir { dir in
+        let hidden = dir.appendingPathComponent(".settings")
+        let metadata = dir.appendingPathComponent(".git")
+        let fm = FileManager.default
+        try fm.createDirectory(at: hidden, withIntermediateDirectories: true)
+        try fm.createDirectory(at: metadata, withIntermediateDirectories: true)
+        try "index".write(to: metadata.appendingPathComponent("git-test-file"), atomically: true, encoding: .utf8)
+        try "rule".write(to: hidden.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+        try "gitdir: ../.git".write(to: hidden.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+
+        #expect(FileTree.children(of: dir).isEmpty)
+        #expect(FileTree.children(of: dir, includesHidden: true).map(\.name) == [".git", ".settings"])
+        #expect(Set(FileTree.children(of: hidden, includesHidden: true).map(\.name)) == [".git", ".gitignore"])
+        #expect(FileTreeFilter.scan(rootURL: dir, query: ".gitignore")?.matchCount == 0)
+        #expect(FileTreeFilter.scan(rootURL: dir, query: ".gitignore", includesHidden: true)?.matchCount == 1)
+        #expect(FileTreeFilter.scan(rootURL: dir, query: "git-test-file", includesHidden: true)?.matchCount == 1)
+    }
+}
+
 @Test("FileTreeNode: Identität über den Pfad (stabil über Reload)")
 func fileTree_nodeIdentityIsPath() {
     let a = FileTreeNode(url: URL(fileURLWithPath: "/p/x"), isDirectory: true)

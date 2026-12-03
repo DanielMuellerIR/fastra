@@ -128,7 +128,7 @@ private struct AboutView: View {
                 .padding(.horizontal, 24)
 
             // --- Tagline ---
-            Text("Suchen & Ersetzen — einfach mit *,\nmächtig mit RegEx. Nativ für den Mac.")
+            Text("Texteditor für Markdown, Quellcode\nund Git-Projekte.")
                 .fastraFont(.ui)
                 .foregroundColor(Theme.textPrimary)
                 .multilineTextAlignment(.center)

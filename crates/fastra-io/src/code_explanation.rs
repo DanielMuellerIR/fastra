@@ -103,7 +103,9 @@ fn bounded_read(mut file: File, limit: usize, cancel: &Cancellation) -> Result<V
     Ok(bytes)
 }
 fn relative_file(root: &File, path: &str, cancel: &Cancellation) -> Result<File, Error> {
-    crate::check_runtime_path(&std::path::PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd())).join(path))?;
+    crate::check_runtime_path(
+        &std::path::PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd())).join(path),
+    )?;
     if !model::valid_relative_path(path) {
         return Err(Error::Invalid("source path"));
     }
@@ -134,6 +136,33 @@ fn relative_file(root: &File, path: &str, cancel: &Cancellation) -> Result<File,
     }
     Err(Error::Invalid("empty source path"))
 }
+fn package_root(path: &Path, cancel: &Cancellation) -> Result<(File, String), Error> {
+    check(cancel)?;
+    crate::check_runtime_path(path)?;
+    if !path.is_absolute() || path.as_os_str().as_bytes().contains(&0) {
+        return Err(Error::Invalid("manifest path"));
+    }
+    let parent = path.parent().ok_or(Error::Invalid("manifest parent"))?;
+    let name = path
+        .file_name()
+        .and_then(|p| p.to_str())
+        .ok_or(Error::Invalid("manifest name"))?;
+    let root = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(parent)?;
+    crate::check_runtime_file(&root)?;
+    Ok((root, name.to_owned()))
+}
+
+pub fn read_package_manifest(
+    path: &Path,
+    limit: usize,
+    cancel: &Cancellation,
+) -> Result<Vec<u8>, Error> {
+    let (root, name) = package_root(path, cancel)?;
+    bounded_read(relative_file(&root, &name, cancel)?, limit, cancel)
+}
 impl Package {
     pub fn load(path: &Path, cancel: &Cancellation) -> Result<Self, Error> {
         Self::load_detailed(path, cancel).map_err(|error| match error {
@@ -144,23 +173,9 @@ impl Package {
     }
     /// Der Steuerungsvertrag unterscheidet Inhaltsbindung und Gesamtbudget; alte Aufrufer bleiben unverändert.
     pub fn load_detailed(path: &Path, cancel: &Cancellation) -> Result<Self, Error> {
-        check(cancel)?;
-        crate::check_runtime_path(path)?;
-        if !path.is_absolute() || path.as_os_str().as_bytes().contains(&0) {
-            return Err(Error::Invalid("manifest path"));
-        }
-        let parent = path.parent().ok_or(Error::Invalid("manifest parent"))?;
-        let name = path
-            .file_name()
-            .and_then(|p| p.to_str())
-            .ok_or(Error::Invalid("manifest name"))?;
-        let root = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(parent)?;
-        crate::check_runtime_file(&root)?;
+        let (root, name) = package_root(path, cancel)?;
         let raw = bounded_read(
-            relative_file(&root, name, cancel)?,
+            relative_file(&root, &name, cancel)?,
             model::MAX_MANIFEST_BYTES,
             cancel,
         )?;

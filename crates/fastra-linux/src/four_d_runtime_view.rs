@@ -2,6 +2,8 @@
 use super::four_d_runtime::{self as runtime, Diagnostic, Operation, Response, SourceIndex};
 use super::*;
 use std::{path::PathBuf, rc::Weak};
+mod indentation;
+mod project;
 struct State {
     ui: Weak<Ui>,
     doc: Weak<Document>,
@@ -14,13 +16,16 @@ struct State {
     list_scroll: gtk::ScrolledWindow,
     details: gtk::TextView,
     diagnose: gtk::Button,
+    diagnose_project: gtk::Button,
     signature: gtk::Button,
+    format_indentation: gtk::Button,
     cancel_button: gtk::Button,
     project: RefCell<Option<project_view::Binding>>,
     revision: Cell<u64>,
     generation: Cell<u64>,
     running: Cell<bool>,
     core_cancel: RefCell<Cancellation>,
+    diff_cancel: RefCell<fastra_diff::Cancellation>,
     process_cancel: RefCell<fastra_process::Cancellation>,
     diagnostics: RefCell<Vec<Diagnostic>>,
     index: RefCell<Option<SourceIndex>>,
@@ -61,6 +66,10 @@ fn message(lang: Language, e: &runtime::Error) -> String {
         NoDiagnostics => lang.text(
             "Keine verwertbaren vollständigen Diagnosen",
             "No usable complete diagnostics",
+        ),
+        NoFormatting => lang.text(
+            "Keine verwertbare vollständige Formatierung",
+            "No usable complete formatting proposal",
         ),
         Isolation => lang.text(
             "Sichere Isolation fehlgeschlagen; kein ungeschützter Start",
@@ -109,11 +118,14 @@ impl State {
     }
     fn actions(&self) {
         self.diagnose.set_sensitive(!self.running.get());
+        self.diagnose_project.set_sensitive(!self.running.get());
         self.signature.set_sensitive(!self.running.get());
+        self.format_indentation.set_sensitive(!self.running.get());
         self.cancel_button.set_sensitive(self.running.get());
     }
     fn stop(&self) {
         self.core_cancel.borrow().cancel();
+        self.diff_cancel.borrow().cancel();
         self.process_cancel.borrow().cancel();
         self.generation.set(self.generation.get() + 1);
         self.diagnostics.borrow_mut().clear();
@@ -139,6 +151,29 @@ impl State {
             "Runtime selected. Only an explicit query launches it in isolation.",
         ));
     }
+
+    fn choose_project(self: &Rc<Self>) {
+        if self.owner().is_none() {
+            self.stale();
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        gtk::FileDialog::builder()
+            .title(self.lang().text("4D-Projektordner wählen", "Choose 4D project folder"))
+            .build()
+            .select_folder(Some(&self.window), None::<&gio::Cancellable>, move |result| {
+                let (Some(state), Ok(folder)) = (weak.upgrade(), result) else { return };
+                let (Some((ui, _)), Some(path)) = (state.owner(), folder.path()) else { return };
+                state.stop();
+                state.project.borrow_mut().take();
+                project_view::open_path(&ui, path);
+                state.status.set_text(state.lang().text(
+                    "Projektordner gewählt. Starte die Abfrage, sobald der Projektbaum bereit ist.",
+                    "Project folder selected. Start the query once the project tree is ready.",
+                ));
+            });
+    }
+
     fn run(self: &Rc<Self>, operation: Operation) {
         if self.running.get() {
             return;
@@ -156,8 +191,8 @@ impl State {
         };
         let Some(binding) = project_view::current_binding(&ui) else {
             self.status.set_text(self.lang().text(
-                "Zuerst im Projektbaum ein vollständiges 4D-Projekt wählen.",
-                "Choose a complete 4D project in the project tree first.",
+                "Wähle zuerst den Ordner eines vollständigen 4D-Projekts.",
+                "Choose the folder of a complete 4D project first.",
             ));
             return;
         };
@@ -165,14 +200,15 @@ impl State {
             self.status.set_text(self.lang().text("Nur gespeicherte 4D-Methoden im gewählten Projekt; der aktuelle ungespeicherte Text bleibt im Editor.","Saved 4D methods in the selected project only; current unsaved text stays in the editor."));
             return;
         };
-        if doc.buffer.char_count() as usize > runtime::MAX_SOURCE {
+        let project_diagnostics = matches!(operation, Operation::ProjectDiagnostics);
+        if !project_diagnostics && doc.buffer.char_count() as usize > runtime::MAX_SOURCE {
             self.status.set_text(self.lang().text(
                 "LSP-Quellgrenze: 1 MiB UTF-8.",
                 "LSP source limit: 1 MiB UTF-8.",
             ));
             return;
         }
-        let source = buffer_text(&doc.buffer);
+        let source = if project_diagnostics { String::new() } else { buffer_text(&doc.buffer) };
         if source.len() > runtime::MAX_SOURCE {
             self.status.set_text(self.lang().text(
                 "LSP-Quellgrenze: 1 MiB UTF-8.",
@@ -184,7 +220,7 @@ impl State {
         self.revision.set(doc.revision.get());
         let generation = self.generation.get();
         let Some(target)=source_panes::capture(&doc) else{return};
-        let cursor=target.buffer.cursor_position() as usize;
+        let cursor = if project_diagnostics { 0 } else { target.buffer.cursor_position() as usize };
         let core = Cancellation::default();
         let process = fastra_process::Cancellation::default();
         *self.core_cancel.borrow_mut() = core.clone();
@@ -207,6 +243,9 @@ impl State {
             "Isolated local LSP query running … Cancel stops only its owned process group.",
         ));
         let weak = Rc::downgrade(self);
+        let diff_cancel = fastra_diff::Cancellation::default();
+        *self.diff_cancel.borrow_mut() = diff_cancel.clone();
+        let lang = self.lang();
         git_view::background(
             move || {
                 work.validate()?;
@@ -224,7 +263,10 @@ impl State {
                 });
                 work.validate()?;
                 let result = result.and_then(|response| {
-                    SourceIndex::new(&source, &core).map(|index| (response, index))
+                    let preview = if matches!(operation, Operation::Formatting) {
+                        indentation::prepare(&source, &snapshot, &response, lang, &core, &diff_cancel)?
+                    } else { None };
+                    SourceIndex::new(&source, &core).map(|index| (response, index, preview))
                 });
                 Ok(result)
             },
@@ -254,7 +296,15 @@ impl State {
                     return;
                 }
                 match result {
-                    Ok(Ok((response, index))) => s.render(response, index, operation),
+                    Ok(Ok((_, _, preview))) if matches!(operation, Operation::Formatting) => {
+                        if let Some(preview) = preview {
+                            s.status.set_text(s.lang().text("Formatierungsvorschau geöffnet.", "Formatting preview opened."));
+                            indentation::show(&s, target, preview);
+                        } else {
+                            s.status.set_text(s.lang().text("Keine Änderungen an der Formatierung.", "Formatting is unchanged."));
+                        }
+                    }
+                    Ok(Ok((response, index, _))) => s.render(response, index, operation),
                     Ok(Err(e)) => s.status.set_text(&message(s.lang(), &e)),
                     Err(e) => s.status.set_text(&format!(
                         "{}: {e}",
@@ -270,7 +320,7 @@ impl State {
     fn render(self: &Rc<Self>, response: Response, index: SourceIndex, operation: Operation) {
         let cleanup_forced = response.cleanup_forced;
         self.list_scroll
-            .set_visible(matches!(operation, Operation::Diagnostics));
+            .set_visible(matches!(operation, Operation::Diagnostics | Operation::ProjectDiagnostics));
         *self.index.borrow_mut() = Some(index);
         match operation {
             Operation::Diagnostics => {
@@ -341,6 +391,11 @@ impl State {
                     )
                 ));
             }
+            Operation::ProjectDiagnostics => {
+                if let Some(result) = response.project_diagnostics {
+                    project::render(self, result, &response.server);
+                }
+            }
             Operation::Signature => {
                 let mut output = String::new();
                 for signature in &response.signatures {
@@ -368,6 +423,7 @@ impl State {
                 self.details.buffer().set_text(&display);
                 self.status.set_text(if response.signatures.is_empty(){self.lang().text("Keine Parameterhilfe an dieser Position.","No signature help at this position.")}else{self.lang().text("Parameterhilfe für die gebundene Cursor-/Quellfassung. Nur Textanzeige; keine Änderung.","Signature help for the bound cursor/source version. Plain text only; no edits.")});
             }
+            Operation::Formatting => return,
         }
         if cleanup_forced {
             self.status.set_text(&format!(
@@ -435,14 +491,14 @@ fn open_for(ui: &Rc<Ui>, doc: &Rc<Document>) -> Rc<State> {
     let window = git_view::window(
         ui,
         ui.lang.text(
-            "4D · Isolierte Diagnosen (tool4d)",
-            "4D · Isolated diagnostics (tool4d)",
+            "4D · Lokale Werkzeuge (tool4d)",
+            "4D · Local tools (tool4d)",
         ),
         false,
     );
     window.set_default_size(900, 760);
     let root = git_view::column();
-    root.append(&git_view::label(&format!("{} · {}",doc.name,ui.lang.text("Separates tool4d erforderlich. Keine Installation, Downloads, Quelländerungen oder Methoden-/Makroausführung.","Separate tool4d required. No installation, downloads, source edits or method/macro execution."))));
+    root.append(&git_view::label(&format!("{} · {}",doc.name,ui.lang.text("Separates tool4d erforderlich. Die Formatierungsabfrage prüft Einrückung und Abstände. Übernehmen ändert den Puffer.","Separate tool4d required. The formatting query checks indentation and spacing. Apply changes the buffer."))));
     root.append(&git_view::label(ui.lang.text("Aktueller ungespeicherter Text nur über lokale Pipes an den isolierten Worker. Projekt/Runtime schreibgeschützt; kein externer Netzwerkzugriff. Quelle höchstens 1 MiB, 200 Diagnosen, Runtime-Prozessfrist 25 Sekunden.","Current unsaved text goes only through local pipes to the isolated worker. Project/runtime read-only; no external network access. At most 1 MiB source, 200 diagnostics, runtime process deadline 25 seconds.")));
     let mut intro = root.first_child();
     while let Some(child) = intro {
@@ -475,12 +531,18 @@ fn open_for(ui: &Rc<Ui>, doc: &Rc<Document>) -> Rc<State> {
         .column_spacing(6)
         .row_spacing(6)
         .build();
-    let project = gtk::Button::with_label(ui.lang.text("Projektbaum …", "Project tree …"));
+    let project = gtk::Button::with_label(ui.lang.text("Projekt wählen …", "Choose project …"));
     let diagnose = gtk::Button::with_label(ui.lang.text("Dokument prüfen", "Check document"));
+    let diagnose_project = gtk::Button::with_label(ui.lang.text("Gespeichertes Projekt prüfen", "Check Saved Project"));
+    diagnose_project.set_tooltip_text(Some(ui.lang.text(
+        "Bis 2.000 Quellen, 1 MiB je Datei, 64 MiB Prüfbasis und 200 Befunde.",
+        "Up to 2,000 sources, 1 MiB per file, 64 MiB of inputs, and 200 findings.",
+    )));
     let signature =
         gtk::Button::with_label(ui.lang.text("Parameter am Cursor", "Parameters at cursor"));
+    let format_indentation = gtk::Button::with_label(ui.lang.text("4D-Code formatieren …", "Format 4D code …"));
     let cancel_button = gtk::Button::with_label(ui.lang.text("Abbrechen", "Cancel"));
-    for button in [&project, &diagnose, &signature, &cancel_button] {
+    for button in [&project, &diagnose, &diagnose_project, &format_indentation, &signature, &cancel_button] {
         actions.insert(button, -1);
     }
     root.append(&actions);
@@ -514,20 +576,25 @@ fn open_for(ui: &Rc<Ui>, doc: &Rc<Document>) -> Rc<State> {
         list_scroll,
         details,
         diagnose: diagnose.clone(),
+        diagnose_project: diagnose_project.clone(),
         signature: signature.clone(),
+        format_indentation: format_indentation.clone(),
         cancel_button: cancel_button.clone(),
         project: RefCell::new(None),
         revision: Cell::new(doc.revision.get()),
         generation: Cell::new(0),
         running: Cell::new(false),
         core_cancel: RefCell::new(Cancellation::default()),
+        diff_cancel: RefCell::new(fastra_diff::Cancellation::default()),
         process_cancel: RefCell::new(fastra_process::Cancellation::default()),
         diagnostics: RefCell::new(Vec::new()),
         index: RefCell::new(None),
     });
     for (button, operation) in [
         (diagnose, Operation::Diagnostics),
+        (diagnose_project, Operation::ProjectDiagnostics),
         (signature, Operation::Signature),
+        (format_indentation, Operation::Formatting),
     ] {
         let weak = Rc::downgrade(&state);
         button.connect_clicked(move |_| {
@@ -546,10 +613,10 @@ fn open_for(ui: &Rc<Ui>, doc: &Rc<Document>) -> Rc<State> {
             ));
         }
     });
-    let weak = Rc::downgrade(ui);
+    let weak = Rc::downgrade(&state);
     project.connect_clicked(move |_| {
-        if let Some(ui) = weak.upgrade() {
-            project_view::open(&ui);
+        if let Some(state) = weak.upgrade() {
+            state.choose_project();
         }
     });
     let weak = Rc::downgrade(&state);

@@ -7,6 +7,316 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.63] — 2026-12-03
+
+### Behoben
+
+- macOS: Über symbolische Links geöffnete Projekte verwenden für Git und Dateiprüfungen den Zielordner.
+- macOS: Der Markdown-HTML-Export erklärt fehlende, nicht lesbare oder zu große lokale Bilder.
+- Linux: Die Commit-Review-Ansicht meldet zu große Git-Dateifassungen als Ladegrenze.
+- Linux: Ein nicht geschlossener 4D-String hindert die nächste unabhängige Zeile nicht mehr am Einrücken.
+
+## [v1.243.62] — 2026-12-03
+
+### Geändert
+
+- Linux: Große Ersetzungsvorschauen ohne Zeilenzuordnung wechseln schneller zwischen ähnlichen Dateien. Die vollständigen Textfassungen verwenden das vorhandene Layout weiter, wenn nur kleine Bereiche ausgetauscht werden müssen.
+
+## [v1.243.61] — 2026-12-03
+
+### Behoben
+
+- macOS: Die Prüfung eines gespeicherten 4D-Projekts ordnet Dateien auch unter macOS-Pfadaliasen wie `/tmp` dem geöffneten Projekt korrekt zu.
+
+## [v1.243.60] — 2026-12-03
+
+### Behoben
+
+- Visuelles Markdown: Beim Ausrücken des letzten einzeiligen Eintrags einer nummerierten Unterliste in eine Aufzählung bleiben die ursprünglichen Marker, Einrückungen und Leerzeilen der übrigen Einträge erhalten, wenn alle Zeilen eindeutig zugeordnet sind.
+
+### Geändert
+
+- Linux: Die vollständige Vorschau freigegebener Suchtreffer baut große Vergleichsseiten in weniger Main-Loop-Durchläufen auf.
+
+## [v1.243.59] — 2026-12-03
+
+### Geändert
+
+- macOS: Bei der Rücknahme vieler Dateiersetzungen schreibt Fastra den vollständigen Journalstand nach bis zu 64 erfolgreich wiederhergestellten Dateien und bei einem Teilfehler. Bereits wiederhergestellte Originale werden nach einem Neustart erkannt.
+
+## [v1.243.58] — 2026-12-03
+
+### Geändert
+
+- macOS: Dateiersetzungen schreiben dasselbe Wiederherstellungsjournal kompakter. Bei vielen kleinen Dateien sinkt die zwischen den Prüfpunkten geschriebene Datenmenge.
+
+## [v1.243.57] — 2026-12-03
+
+### Behoben
+
+- Linux: Die gemeinsame Git-Freigabe erzeugt ihre Vorschau mit einem privaten Objektbestand. Fastra übernimmt die geprüften Blobs beim bestätigten Bereitstellen.
+
+## [v1.243.56] — 2026-12-03
+
+### Behoben
+
+- macOS und Linux: Bei zu vielen logischen Zeilen benennt die gemeinsame Git-Freigabe die betroffene geprüfte, aktuelle oder vorgesehene Indexfassung und ihre Zeilenzahl.
+
+## [v1.243.55] — 2026-12-03
+
+### Behoben
+
+- macOS und Linux: Beim Nummerieren eines einzelnen Eintrags in einer verschachtelten Markdown-Liste bleiben die Aufzählungszeichen der übrigen Einträge erhalten.
+
+## [v1.243.54] — 2026-12-03
+
+### Behoben
+
+- macOS und Linux: Bei einer zu großen gemeinsamen Suchvorschau benennt Fastra das betroffene Vorschau-Budget. Unter Linux nennt die Meldung auch die Zahl der vorher vollständig geprüften Dateien.
+
+## [v1.243.53] — 2026-12-03
+
+### Behoben
+
+- Linux: Wenn eine Ordner- oder Projektersetzung einen vorgeschlagenen Text über 8 MiB erzeugen würde, benennt Fastra die Datei und erklärt die Grenze. Der Vorgang schreibt keine der freigegebenen Änderungen.
+
+## [v1.243.52] — 2026-12-03
+
+### Behoben
+
+- macOS und Linux: Bei der gemeinsamen Git-Freigabe benennt Fastra zu große geprüfte Fassungen und Indexfassungen mit Dateipfad, Größe und Grenze.
+
+## [v1.243.51] — 2026-12-03
+
+### Geändert
+
+- Linux: Ordner- und Projektsuche unterstützen Dateien bis 8 MiB. Bei einer zu großen Datei nennt die Suche die Grenze und den betroffenen Pfad.
+
+## [v1.243.50] — 2026-12-03
+
+### Behoben
+
+- Linux: Die 4D-Werkzeuge öffnen einen Ordnerdialog für das Projekt. Das geöffnete Dokument und der gewählte tool4d-Pfad bleiben für die folgende Abfrage verfügbar.
+
+## [v1.243.49] — 2026-12-03
+
+### Hinzugefügt
+
+- macOS und Linux: Drei extern geprüfte Blöcke können aus drei getrennten Git-Dateien stammen. Eine Bestätigung setzt voraus, dass alle drei Index-Diffs geöffnet wurden.
+
+## [v1.243.48] — 2026-12-03
+
+### Hinzugefügt
+
+- macOS und Linux: Drei extern geprüfte Git-Blöcke aus höchstens zwei Dateien lassen sich nach einer gemeinsamen Vorschau bereitstellen und gemeinsam zurücknehmen.
+
+## [v1.243.47] — 2026-12-03
+
+### Behoben
+
+- macOS: Die Rücknahme vieler Dateiersetzungen prüft Datei-Aliasse nur, wenn offene Tabs einen Konflikt verursachen können. Das verkürzt die Rücknahme in Projekten ohne ungespeicherte oder ladende Tabs.
+
+## [v1.243.46] — 2026-12-03
+
+### Behoben
+
+- macOS und Linux: Der Markdown-Schreibmodus erhält vorhandene Leerzeilen zwischen Blöcken, wenn sich die Formatierung eines Blocks ändert.
+
+## [v1.243.45] — 2026-12-03
+
+### Behoben
+
+- Linux: Der historische Git-Dateivergleich erklärt, ob eine Dateifassung zu groß ist oder die Textdifferenz das Rechenbudget überschreitet.
+
+## [v1.243.44] — 2026-12-03
+
+### Behoben
+
+- macOS und Linux: Git-Blöcke am Dateiende ohne abschließenden Zeilenumbruch werden nur übernommen, wenn die Zeilengrenzen eindeutig bleiben.
+- macOS und Linux: Umfangreiche 4D-Projektprüfungen haben dieselben Transportgrenzen. Unter macOS wird die Befundgrenze verständlich gemeldet und der Prüfprozess beim Abbrechen aufgeräumt.
+- Linux: Die Commit-Übersicht öffnet auch eine Datei ohne einzelnen Änderungsblock. Scheitert die Rücknahme einer Git-Freigabe, bleibt sie erneut aufrufbar.
+
+## [v1.243.43] — 2026-12-03
+
+### Behoben
+
+- macOS und Linux: Der Markdown-Schreibmodus erhält beim Formatieren des letzten vorhandenen Blocks die ursprünglichen Zeilenenden am Dateischluss.
+
+## [v1.243.42] — 2026-12-03
+
+### Geändert
+
+- macOS: Die Freigabevorschau für Ordner- und Projektsuchen unterstützt bis zu 1.000 Trefferdateien. Beim Überschreiten zeigt sie die Dateigrenze an.
+- macOS: Große Dateiersetzungen und ihre Rücknahme geben temporären Arbeitsspeicher nach jedem Dateischritt frei.
+
+## [v1.243.41] — 2026-12-03
+
+### Hinzugefügt
+
+- macOS und Linux: Je einen extern geprüften Block aus zwei Dateien zur gemeinsamen Git-Freigabe auswählen. Die Vorschau zeigt beide vollständigen Index-Diffs. Eine Freigabe und eine Rücknahme wirken jeweils auf beide Dateien.
+
+## [v1.243.40] — 2026-12-03
+
+### Hinzugefügt
+
+- macOS und Linux: Vollständige Ordnersuchen lassen sich unabhängig vom Projekt als benannte Trefferdatei-Auswahl speichern. Beim Wiederöffnen zeigt Fastra die ursprüngliche Suche und die Dateien. Eine neue Suche prüft diese Dateiauswahl erneut.
+
+## [v1.243.39] — 2026-12-03
+
+### Geändert
+
+- macOS und Linux: Die Textsuche im Git-Verlauf benennt ihre Treffer-, Ausgabe- und Zeitgrenzen. Zulässige Treffer verweisen auf vollständige Commit-IDs. Überschrittene Ausgabe- oder Zeitgrenzen sperren die unvollständige Trefferliste.
+
+## [v1.243.38] — 2026-12-03
+
+### Hinzugefügt
+
+- macOS und Linux: Ordnerauswahlen als benannte Suchbereiche speichern und beim Neustart mit sichtbaren Mitgliedern wieder öffnen. Fehlende oder ausgetauschte Ordner sperren den gemeinsamen Suchauftrag.
+
+## [v1.243.37] — 2026-12-03
+
+### Hinzugefügt
+
+- macOS und Linux: Zwei extern geprüfte Blöcke derselben Datei in einem vollständigen Index-Diff freigeben, gemeinsam bereitstellen und mit einer Aktion zurücknehmen.
+
+## [v1.243.36] — 2026-12-02
+
+### Geändert
+
+- Linux: Ein großer Unterordner lässt sich direkt aus dem Dateibaum in der abschnittsweisen Ordneransicht öffnen. Die Projektauswahl bleibt beim Blättern und beim Wechsel zum übergeordneten Ordner erhalten.
+
+## [v1.243.35] — 2026-12-02
+
+### Geändert
+
+- Linux: Große Projektwurzeln im Dateien-Tab abschnittsweise anzeigen. Der Dateifilter erfasst alle geprüften Einträge des gezeigten Ordners. Unterordner öffnen sich innerhalb desselben Projekts.
+
+## [v1.243.34] — 2026-12-02
+
+### Geändert
+
+- Linux: In der Git-Verlaufssuche zwischen Blöcken zu 200 Treffern wechseln. Bis zu 2.000 Treffer bleiben an die Commit-IDs der abgeschlossenen Suche gebunden.
+
+## [v1.243.33] — 2026-12-02
+
+### Behoben
+
+- macOS und Linux: Der Diff für externe Änderungen zeigt geänderte Zeilenenden und Unicode-Schreibweisen auch bei gleich aussehendem Text. Der Export enthält dieselben Blöcke. Reine Dateikodierungsänderungen werden als veränderte Dateibytes erklärt.
+
+## [v1.243.32] — 2026-12-02
+
+### Behoben
+
+- Linux: Die Projektsuche läuft in der gewählten Projektwurzel auch dann weiter, wenn der Dateibaum seine Grenze erreicht. In größeren Projekten lädt der Baum Ordner bedarfsgerecht und zeigt seine Anzeigegrenze an.
+
+## [v1.243.31] — 2026-12-02
+
+### Hinzugefügt
+
+- macOS und Linux: Einen ausgewählten Block aus externen Änderungen nach vollständiger Indexvorschau bereitstellen. Die Prüfung schützt bestehenden Index und Arbeitsdatei. Dieselbe Vorschau bietet eine gebundene Rücknahme an.
+
+## [v1.243.30] — 2026-12-02
+
+### Behoben
+
+- macOS: In der flachen Git-Änderungsliste erscheint ein Pfad in beiden Abschnitten, wenn er bereits bereitgestellt wurde und danach erneut bearbeitet oder gelöscht wurde.
+
+## [v1.243.29] — 2026-12-02
+
+### Hinzugefügt
+
+- macOS und Linux: Gespeicherte Commit-Reviews aus `fastra-control` oder dem Menü öffnen. Fastra bindet Befunde an den ausgewählten Parent, den Commit und die geprüften Git-Dateifassungen und zeigt sie im schreibgeschützten Diff.
+
+## [v1.243.28] — 2026-12-02
+
+### Geändert
+
+- macOS und Linux: Die 4D-Formatierung prüft im Diff jetzt auch Abstände innerhalb einer Zeile, etwa bei Zuweisungen und Aufrufen. Tokens, Literal- und Kommentartext, SQL-Blöcke und Zeilenenden bleiben erhalten.
+
+## [v1.243.27] — 2026-12-02
+
+### Behoben
+
+- Linux: Beim Einblenden unsichtbarer Dateien bleibt der Projektbaum auch dann benutzbar, wenn ein großer Ordner wie `.git` die Grenze des vollständigen Baums überschreitet. Fastra lädt weitere Ordner beim Öffnen.
+
+## [v1.243.26] — 2026-12-02
+
+### Hinzugefügt
+
+- macOS und Linux: Der Markdown-Editor exportiert den aktuellen Stand als eigenständige HTML-Datei mit Tabellen, Verweisen und eingebetteten lokalen Rasterbildern.
+
+## [v1.243.25] — 2026-12-02
+
+### Hinzugefügt
+
+- macOS und Linux: Gespeicherte Quellen eines 4D-Projekts mit lokalem tool4d prüfen. Die nach Datei gruppierten Befunde öffnen die geprüfte Quellstelle. Lokal im Projekt installierte Komponenten fließen in die Prüfung ein.
+
+## [v1.243.24] — 2026-12-02
+
+### Hinzugefügt
+
+- macOS und Linux: Der Dateien-Tab hat direkt unter dem Filter einen Schalter für versteckte Dateien und Ordner. Der Filter folgt der Einstellung. Das Kürzel lautet ⇧⌘. auf dem Mac und Strg+H unter Linux.
+
+## [v1.243.23] — 2026-12-02
+
+### Hinzugefügt
+
+- macOS und Linux: tool4d schlägt die Einrückung einer geöffneten 4D-Methode vor. Fastra zeigt einen vollständigen Diff mit den ursprünglichen Tokens und Zeilenenden. Übernehmen ändert den geprüften Puffer in einem Rücknahmeschritt.
+
+## [v1.243.22] — 2026-12-02
+
+### Hinzugefügt
+
+- Ein ausgewählter Block im Diff für externe Änderungen öffnet seine geprüfte Quellzeile im Editor. Fastra verwirft den Sprung, wenn die Datei oder der Editorpuffer inzwischen abweicht.
+
+## [v1.243.21] — 2026-12-02
+
+### Hinzugefügt
+
+- Ein Projekt kann den gespeicherten Stand ausgewählter Dateien erfassen und später genau die seitdem geänderten Dateien im schreibgeschützten Diff zeigen.
+
+## [v1.243.20] — 2026-12-02
+
+### Hinzugefügt
+
+- Gespeicherte Code-Erklärungen, die über das Dateimenü eines Projekts geöffnet wurden, können die ausdrücklich gewählte aktuelle Projektdatei prüfen. Bei identischen Originalbytes springt Fastra zur erklärten Stelle. Bei abweichenden Bytes öffnet es einen Vergleich mit der gespeicherten Fassung.
+
+## [v1.243.19] — 2026-12-02
+
+### Geändert
+
+- Linux: Die Ordner- und Projektsuche prüft bis zu 20.000 Dateien. Fastra hält für Dateien ohne Treffer Pfad, Identität, Metadaten und Inhaltshash fest und prüft sie vor der Übernahme erneut. Die Suchmaske zeigt die Zahl der geprüften Dateien.
+
+## [v1.243.18] — 2026-12-02
+
+### Hinzugefügt
+
+- macOS und Linux: Die Dateien einer vollständigen Projektsuche lassen sich als Datei-Set speichern. Der Dialog zeigt die übernommenen Projektpfade vor dem Sichern.
+
+## [v1.243.17] — 2026-12-02
+
+### Hinzugefügt
+
+- Linux: Die Git-Historie sucht ab HEAD nach Änderungen der Anzahl eines wörtlichen Textes je Datei. Treffer öffnen die vorhandene Ansicht für Commit, Elternstand und Dateidiff. Mehr als 200 Treffer werden sichtbar gemeldet.
+
+## [v1.243.16] — 2026-12-02
+
+### Behoben
+
+- Linux: Der externe schreibgeschützte Vergleich nutzt die Größen-, Rechen- und Speichergrenzen des normalen Dateivergleichs. Die vollständige Differenzenliste kann exportiert werden. Schließen bricht auch einen noch laufenden Berichtsaufbau ab.
+
+## [v1.243.15] — 2026-12-02
+
+### Behoben
+
+- Linux: Die Ordnersuche und Dateiübernahme halten keine Verzeichnisdeskriptoren je geprüfter Datei offen. Wird eine Suchgrenze erreicht, bleibt die Meldung sichtbar.
+
+## [v1.243.14] — 2026-12-02
+
+### Sicherheit
+
+- Linux-Benutzerinstallationen prüfen einen eigenen signierten Updatekanal und binden den Download an die freigegebene Paketgröße und Prüfsumme.
+
 ## [v1.243.13] — 2026-12-02
 
 ### Behoben

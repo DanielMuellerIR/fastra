@@ -2,55 +2,25 @@
   <img src="screenshots/app-icon.png" width="128" alt="Fastra App-Icon">
 </p>
 
-# Fastra: Nativer Texteditor für macOS
+# Fastra – Nativer Texteditor für macOS und Linux
 
 **🌐 Sprache / Language:** [English](README.md) · [Deutsch](README.de.md)
 
-Fastra ist ein nativer macOS-Texteditor für sicheres, visuell überprüfbares
-Suchen & Ersetzen: einfach mit `*`, mächtig mit RegEx.
+Fastra ist ein quelloffener Texteditor für macOS und Linux, in dem du Markdown
+und Quellcode bearbeitest und Änderungen an Git-Projekten prüfst.
 
-Die `*`-Syntax schlägt die Brücke zwischen gewöhnlichem Suchen & Ersetzen und
-komplexen regulären Ausdrücken: Sie fängt Text ohne RegEx-Syntax ein, während
-die Vorschau jede Änderung zeigt, bevor Fastra schreibt.
+Schreibe Markdown direkt in der formatierten Ansicht oder im Quelltext mit
+Vorschau. Öffne Ordner als Projekte, vergleiche Dateistände nebeneinander und
+sieh mit installiertem Git nach, was sich geändert hat. Bei Ersetzungen über
+mehrere Dateien hinweg prüfst du die vollständige Vorschau vor dem Schreiben.
 
-*Daher der Name: **f**acillime ad **astra**, „mit größter Leichtigkeit zu den
-Sternen“. Das Sternchen (`*`) ist der Star.*
+[Markdown](#markdown-bleibt-lokal) · [Projekte und Git](#projekte-und-git-direkt-im-editor) ·
+[4D](#4d-projekte-als-quellcode) · [Gespeicherte Code-Erklärungen](docs/LOCAL-CONTROL.md#gespeicherte-codefrage-ab-11290) ·
+[Technische Daten und Messungen](docs/TECHNICAL-DATA.md)
 
 ![Fastra im Light-Mode mit sichtbarem Home-Button](screenshots/editor-light.png)
 
-## Linux-Entwicklungsstand
-
-Im selben Repository entsteht eine native Linux-Anwendung mit Rust und GTK.
-Der aktuelle Stand unterstützt Dokumentbearbeitung, Suchvorschauen über Tabs,
-Ordner und Projekte, sicheres Speichern und Transaktionswiederaufnahme, optionale
-lokale Sitzungssicherungen, Markdown-Bearbeitung, Dokumentvorschauen, Textabläufe
-und Drucken. Die Mac-Funktionen sind noch nicht vollständig
-übertragen. Details stehen im [Linux-Umsetzungsstand](docs/linux-port/F07-LINUX.md)
-und in der [Build- und Paketierungsanleitung](docs/linux-port/F16-PACKAGING.md).
-
-Auch für Linux gibt es bequeme Einstiegsskripte. `./build.sh` baut die native
-GTK-Anwendung und den GTK-freien Helfer `fastra-control`; `--release` erzeugt
-einen optimierten Build, `./linux/run.sh` startet ihn. Die Entwicklungspakete der
-Distribution müssen bereits installiert sein. Das Skript lädt den offiziellen
-ICU-78.3-Quellcode, prüft den festgelegten SHA256 und baut ihn im privaten
-Benutzercache. `--icu-prefix VERZEICHNIS` verwendet einen bereits mit
-`tools/linux-package/build-icu.sh` erzeugten Präfix.
-
-`./release.sh --unsigned` baut lokale DEB-, portable tar.gz- und ZIP-Pakete im
-gepinnten Ubuntu-24.04-Dockerbuilder für x86_64. Eine lokal mit OpenPGP signierte
-Fassung entsteht mit `./release.sh --key VOLLSTÄNDIGER_SIGNIERFINGERPRINT`.
-Das Skript signiert und prüft die relativen `SHA256SUMS`; es veröffentlicht nichts.
-`./linux/sign.sh --key FINGERPRINT PAKETVERZEICHNIS` signiert vorhandene Pakete.
-
-`./install.sh --package PFAD_ZUM_PORTABLEN_ARCHIV` prüft Paket und Manifest und
-installiert unter `~/.local`; frühere Versionen bleiben erhalten. `SHA256SUMS`
-muss neben dem Archiv liegen. `--key FINGERPRINT` verlangt zusätzlich dessen
-OpenPGP-Signatur. Alle Einstiegsskripte besitzen `--help`. Details stehen in den
-[Linux-Build- und Paketierungshinweisen](docs/linux-port/F16-PACKAGING.md).
-
-Linux-Benutzerinstallationen bieten **Updates …**: Die automatische tägliche GitHub-Prüfung lässt sich dort abschalten. Neue stabile Linux-Pakete werden erst nach Freigabe geladen und vor dem atomaren Versionswechsel gegen GitHubs SHA256 und das Laufzeitmanifest geprüft. Die neue Fassung gilt nach Beenden und erneutem Start; die laufende Sitzung bleibt erhalten. Quellbuilds, Systempakete und der optionale Toolkitkanal behalten ihren bisherigen Updateweg.
-
-## Download / Releases
+## Download und Installation
 
 Fertige Builds gibt es als DMG auf der
 [Releases-Seite](https://github.com/DanielMuellerIR/fastra/releases):
@@ -60,35 +30,7 @@ Gatekeeper öffnet es deshalb ohne Warnung. Fastra muss zunächst einmal per DMG
 installiert werden; ab Version 1.19.1 findet **Fastra → Nach Updates suchen …**
 signierte Releases direkt in der App. Voraussetzung: macOS 14+ (Apple Silicon).
 
-## Das `*`-Sternchen: Mächtigkeit ohne Syntax
-
-Alltägliche Umbau-Aufgaben sind in einem normalen Texteditor schlicht
-unmöglich und mit RegEx überdimensioniert. Fastras Antwort ist das Sternchen:
-**ein `*` fängt beliebigen Text**, und im Ersetzen-Feld verwendet man ihn
-einfach wieder.
-
-> Aus `ring, The` wird `The ring`, über eine ganze Liste hinweg:
-> Suchen `*, The`, Ersetzen `The *`. Fertig. Kein RegEx, kein Nachschlagen,
-> kein Risiko: Die Live-Vorschau zeigt jede Änderung, bevor sie angewendet wird.
-
-<p align="center">
-  <img src="screenshots/search-wildcards.png" width="84.2%" alt="Suchdialog mit Sternchen">
-</p>
-
-- Jedes `*` wird zur nummerierten, ziehbaren Fang-Pille. Text umstellen
-  heißt: Pillen ins Ersetzen-Feld ziehen.
-- `**` fängt über Zeilenumbrüche hinweg (ganze Blöcke zwischen zwei Markern).
-- Das kann ein gewöhnlicher Texteditor **gar nicht**, und mit regulären
-  Ausdrücken bräuchte es Syntax, die die meisten jedes Mal nachschlagen
-  müssen. Mit Fastra ist es ein Tastendruck.
-
-Und wenn eine Aufgabe wirklich die volle Kraft braucht, schaltet man den
-RegEx-Modus ein: Token-Highlighting, kuratierte Vorlagen und geführte
-Capture Groups.
-
-<p align="center">
-  <img src="screenshots/search-regex.png" width="84.2%" alt="Suchdialog im RegEx-Modus">
-</p>
+Für Linux x86-64 stehen DEB und portable Archive auf derselben Release-Seite bereit. Die [Linux-Paketdokumentation](docs/linux-port/F16-PACKAGING.md) nennt die Voraussetzungen.
 
 ## Funktionen
 
@@ -121,14 +63,13 @@ Capture Groups.
 - **Schnelle Projektfilter**: `.json` gilt als Kurzform für `*.json`,
   Ordner-Globs schließen ganze Bäume früh aus und `DerivedData` bleibt
   transparent immer außen vor.
-- **Projekte und Git**: Lebender Dateibaum, getrennte bereitgestellte und offene
-  Änderungen, nativer mehrspuriger Commit-Graph und aussagekräftige Diffs direkt
-  im Editor.
+- **Projekte und Git**: Dateibaum, Git-Änderungen und Dateidiffs direkt im
+  Editor. Auf dem Mac gibt es zusätzlich einen mehrspurigen Commit-Graphen.
 - **4D-Projektunterstützung**: Vertraute `.4dm`-Farben, Vervollständigung mit
   Signaturen, Prüfungen, Methodengliederung und Alt-Doppelklick-Navigation zu Methoden und Klassen.
   Ein gemeinsamer Sprungverlauf führt durch Gliederung, lokale Ziele und Markdown-Befunde.
-- **Markdown**: Lokale Live-Vorschau, Formatierungswerkzeuge, Bilder, Formeln und
-  Mermaid-Diagramme direkt neben dem Quelltext.
+- **Markdown**: Visueller Schreibmodus oder Quelltext mit lokaler Vorschau für
+  Bilder, Formeln und Mermaid-Diagramme.
   Lokale Datei-, Bild- und Ankerverweise lassen sich im Dokument oder begrenzt
   im Projekt prüfen, mit nativer Befundliste und Quellsprüngen.
 - **Dateien side-by-side vergleichen**: Zwei gespeicherte Dateien oder offene
@@ -154,12 +95,19 @@ Capture Groups.
   Seitenzahlen — oder bei Markdown wahlweise die gerenderte Vorschau mit
   Tabellen, Formeln und Diagrammen. Hex-Abzug, Bilder und PDFs drucken
   ebenfalls.
-- **Light- & Dark-Mode**, natives SwiftUI/AppKit, kein Electron.
-- **Lokal & privat**: Keine Konten, Telemetrie, Dokument-Uploads oder Abos. Die
-  Updateprüfung kontaktiert nur Fastras signierten GitHub-Pages-Feed und sendet
-  kein Hardware- oder Systemprofil.
+- **Heller und dunkler Modus** in beiden nativen Apps. Die Mac-App verwendet
+  SwiftUI und AppKit, die Linux-App GTK 4.
+- **Lokal & privat**: Keine Konten, Telemetrie, Dokument-Uploads oder Abos.
+  macOS und Linux prüfen ihre eigenen signierten Fastra-Updatefeeds. Die
+  Updateprüfung auf dem Mac sendet kein Hardware- oder Systemprofil.
 
 ## Projekte und Git direkt im Editor
+
+Mit installiertem Git kannst du auf beiden Plattformen Änderungen ansehen,
+bereitstellen und committen. Unter Linux kannst du Commits, Elternstände
+und die zugehörigen Dateidiffs erkunden. Die Textsuche im Git-Verlauf
+(`git log -S`) und die folgenden Details zum Git-Graphen und zu Remotes
+beschreiben die Mac-App.
 
 Beim Öffnen eines Ordners zeigt Fastra einen lebenden, hierarchischen Dateibaum
 mit dauerhaft sichtbarem Dateinamensfilter. Git-Repositories erkennt die App
@@ -219,7 +167,33 @@ bei Fehlern zeigt Fastra die tatsächliche Git-Meldung statt einer unklaren
 Ersatzmeldung. Repository-Vorgänge werden über Fastra-Fenster hinweg koordiniert,
 damit kollidierende Befehle nicht übereinanderlaufen.
 
-## 4D-Projekte als echter Quellcode
+## Suchen und Ersetzen mit Vorschau
+
+Mit `*` erfasst du Text in einer Zeile, mit `**` auch über Zeilengrenzen
+hinweg. Die erfassten Textstellen kannst du in der Ersetzung wiederverwenden.
+Wähle die Treffer aus und prüfe die vollständige Vorschau, bevor Fastra
+Dateien ändert.
+
+> Aus `ring, The` wird `The ring`. Suche nach `*, The` und ersetze durch `The *`.
+
+Das Sternchen gehört zum Namen Fastra, von *facillime ad astra*,
+„mit größter Leichtigkeit zu den Sternen“.
+
+<p align="center">
+  <img src="screenshots/search-wildcards.png" width="84.2%" alt="Suchdialog mit Sternchen">
+</p>
+
+- Ziehe die nummerierten Fang-Pillen in das Ersetzen-Feld, um erfassten Text
+  umzustellen.
+
+Für reguläre Ausdrücke gibt es Token-Highlighting, Vorlagen und ziehbare
+Capture-Gruppen.
+
+<p align="center">
+  <img src="screenshots/search-regex.png" width="84.2%" alt="Suchdialog im RegEx-Modus">
+</p>
+
+## 4D-Projekte als Quellcode
 
 Fastra behandelt 4D-Quellcode nicht als gewöhnlichen Text. `.4dm`-Methoden
 erhalten ein eigenes, vertrautes Farbschema für Befehle, Keywords, Variablen,
@@ -245,6 +219,14 @@ dem Namen, statt still nichts zu tun.
 - `.4DProject` und `.4DForm` öffnen als JSON, `.4DCatalog` und `.4DSettings` als
   XML. Transformationen im Text-Menü entfernen Token-Suffixe aus kanonischen
   4D-Exporten oder ergänzen Befehls-Token erneut.
+
+Auf beiden Plattformen kann Fastra vorhandene 4D-Textmakros im
+Macros-v2-Format ausführen. Die App liest die vorhandenen Benutzer- und
+Komponentenquellen. Einfache Textmakros fügt der Mac direkt ein. Linux
+zeigt sie vor der Übernahme im Diff. Unterstützte Komplettieren-Makros
+benötigen `tool4d` und ein kompatibles MacroRun-Projekt. Ihr Ergebnis
+erscheint auf beiden Plattformen zuerst als Diff.
+[Linux-Makroquellen](docs/FOUR-D-MACROS.md) · [Ausführbare Makros](docs/LINUX-4D-MACRO-RUNTIME.md)
 
 ## Gespeicherte Textabläufe
 
@@ -378,7 +360,7 @@ Nachprüfen lässt sich das bei jedem Werkzeug selbst: ein Dokument mit einem
 entfernten Bild öffnen und dabei die ausgehenden Verbindungen beobachten, oder
 im erzeugten HTML nachsehen, ob dort `<script src="https://…">` steht.
 
-## Mehr als Suchen & Ersetzen
+## Weitere Editorfunktionen
 
 Das Text-Menü bündelt Transformationen, für die man sonst zu den ganz großen
 Editoren greifen muss. Die anspruchsvolleren darunter:
@@ -461,6 +443,32 @@ Tree-sitter-basiertes Highlighting für 26 Sprachen und Dateiformate: Bash, C,
 C++, C#, CSS, Dart, Dockerfile, Go (inkl. go.mod), HTML, Java, JavaScript/JSX,
 JSON, Kotlin, Lua, Markdown, Objective-C, Perl, PHP, Python, Ruby, Rust, SQL,
 Swift, TOML, TypeScript/TSX und YAML. Alles andere öffnet als reiner Text.
+
+## Linux
+
+Für Linux x86-64 stehen DEB-Pakete und portable Archive bereit. Die native Rust/GTK-App bietet visuelles Markdown, Projekte, Git, Diffs und Vorschauen für Ersetzungen. Bedienung und Grenzen stehen im [Linux-Umsetzungsstand](docs/linux-port/F07-LINUX.md) und in der [Abnahmematrix](docs/linux-port/F00-MATRIX.md).
+
+Auch für Linux gibt es bequeme Einstiegsskripte. `./build.sh` baut die native
+GTK-Anwendung und den GTK-freien Helfer `fastra-control`; `--release` erzeugt
+einen optimierten Build, `./linux/run.sh` startet ihn. Die Entwicklungspakete der
+Distribution müssen bereits installiert sein. Das Skript lädt den offiziellen
+ICU-78.3-Quellcode, prüft den festgelegten SHA256 und baut ihn im privaten
+Benutzercache. `--icu-prefix VERZEICHNIS` verwendet einen bereits mit
+`tools/linux-package/build-icu.sh` erzeugten Präfix.
+
+`./release.sh --unsigned` baut lokale DEB-, portable tar.gz- und ZIP-Pakete im
+gepinnten Ubuntu-24.04-Dockerbuilder für x86_64. Eine lokal mit OpenPGP signierte
+Fassung entsteht mit `./release.sh --key VOLLSTÄNDIGER_SIGNIERFINGERPRINT`.
+Das Skript signiert und prüft die relativen `SHA256SUMS`; es veröffentlicht nichts.
+`./linux/sign.sh --key FINGERPRINT PAKETVERZEICHNIS` signiert vorhandene Pakete.
+
+`./install.sh --package PFAD_ZUM_PORTABLEN_ARCHIV` prüft Paket und Manifest und
+installiert unter `~/.local`; frühere Versionen bleiben erhalten. `SHA256SUMS`
+muss neben dem Archiv liegen. `--key FINGERPRINT` verlangt zusätzlich dessen
+OpenPGP-Signatur. Alle Einstiegsskripte besitzen `--help`. Details stehen in den
+[Linux-Build- und Paketierungshinweisen](docs/linux-port/F16-PACKAGING.md).
+
+Linux-Benutzerinstallationen bieten **Updates …**: Die automatische tägliche GitHub-Prüfung lässt sich dort abschalten. Neue stabile Linux-Pakete werden erst nach Freigabe geladen und vor dem atomaren Versionswechsel gegen das herausgebersignierte Linux-Manifest und das Laufzeitmanifest geprüft. Die neue Fassung gilt nach Beenden und erneutem Start; die laufende Sitzung bleibt erhalten. Quellbuilds, Systempakete und der optionale Toolkitkanal behalten ihren bisherigen Updateweg.
 
 ## Voraussetzungen & Installation
 

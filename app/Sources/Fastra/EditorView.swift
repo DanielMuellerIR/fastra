@@ -606,7 +606,7 @@ struct EditorView: View {
                 // werden erst nach genauer Vorschau ins Quelldokument übernommen.
                 FileDiffView(request: request, document: tab.fileDiffDocument,
                              softWrapEnabled: workspace.softWrapEnabled,
-                             transferControls: FileDiffTransferControls(
+                             transferControls: request.reviewedFile == nil ? FileDiffTransferControls(
                                 leftAvailable: workspace.fileDiffTransferIsAvailable(tabID: tab.id, requestID: request.id, direction: .toLeft),
                                 rightAvailable: workspace.fileDiffTransferIsAvailable(tabID: tab.id, requestID: request.id, direction: .toRight),
                                 preparing: tab.fileDiff?.pendingTransferID != nil,
@@ -616,7 +616,11 @@ struct EditorView: View {
                                 },
                                 refresh: { workspace.refreshFileDiffComparison(tabID: tab.id, requestID: request.id) },
                                 cancel: { workspace.cancelFileDiffTransfer(tabID: tab.id, requestID: request.id) }
-                             ))
+                             ) : nil,
+                             openReviewedLine: request.reviewedFile.map { file in
+                                { line in await file.jump(to: line, from: request.id, in: workspace) }
+                             },
+                             gitReview: request.reviewedFile == nil ? nil : workspace.externalChangesReview)
                     .id(tab.id)
                     .onAppear { workspace.refreshFileDiffOnReturn(tabID: tab.id, requestID: request.id) }
             } else if let tab = workspace.activeTab,

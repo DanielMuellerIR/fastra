@@ -1,8 +1,10 @@
 //! Gemeinsame Fachlogik; keine GUI, Dateischreibvorgänge oder stillen Fallbacks.
 pub mod batch;
 pub mod code_explanation;
+pub mod commit_review;
 pub mod display;
 pub mod encoding;
+pub mod external_git_hunk;
 pub mod folding;
 pub mod example_transformation;
 pub mod hit_extraction;
@@ -46,6 +48,10 @@ impl std::error::Error for Error {}
 #[derive(Clone, Default)]
 pub struct Cancellation(Arc<AtomicBool>);
 impl Cancellation {
+    pub fn shared_flag(&self) -> Arc<AtomicBool> {
+        self.0.clone()
+    }
+
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
     }
@@ -168,6 +174,9 @@ impl Preview {
     }
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+    pub fn maximum_output_bytes(&self) -> usize {
+        self.max_output_bytes
     }
 
     pub fn apply(

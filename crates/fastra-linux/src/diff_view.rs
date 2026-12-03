@@ -7,7 +7,7 @@ use std::{
     rc::{Rc, Weak},
     sync::Arc,
 };
-fn document_error(lang: Language, error: fastra_document::Error) -> String {
+pub(super) fn document_error(lang: Language, error: fastra_document::Error) -> String {
     match error {
         fastra_document::Error::Stale => lang
             .text(
@@ -18,6 +18,12 @@ fn document_error(lang: Language, error: fastra_document::Error) -> String {
         fastra_document::Error::Cancelled => lang
             .text("Vergleich abgebrochen.", "Comparison cancelled.")
             .into(),
+        fastra_document::Error::Limit | fastra_document::Error::Snapshot(fastra_io::Error::Limit) => lang
+            .text(
+                "Die Vergleichsdatei überschreitet 32 MiB. Kleinere Abschnitte vergleichen.",
+                "The comparison file exceeds 32 MiB. Compare smaller sections.",
+            )
+            .into(),
         other => format!(
             "{}: {other}",
             lang.text(
@@ -27,7 +33,7 @@ fn document_error(lang: Language, error: fastra_document::Error) -> String {
         ),
     }
 }
-fn diff_error(lang: Language, error: fastra_diff::Error) -> String {
+pub(super) fn diff_error(lang: Language, error: fastra_diff::Error) -> String {
     match error {
         fastra_diff::Error::Stale => lang
             .text(
@@ -76,6 +82,7 @@ mod alignment;
 mod columns;
 mod annotations;
 mod export;
+pub(crate) use export::{prompt_document as prompt_document_export, DocumentExport};
 mod folding;
 mod picker;
 mod preferences;

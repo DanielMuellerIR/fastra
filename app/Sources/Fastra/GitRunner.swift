@@ -1032,8 +1032,8 @@ enum GitRunner {
 
     /// Startet `update-index --index-info` mit zunächst offenem stdin. Git legt
     /// seinen offiziellen `index.lock` bereits vor dem ersten stdin-Read an.
-    /// Erst danach darf der Aufrufer den Zustand erneut prüfen und genau einen
-    /// vorbereiteten Record freigeben. `false` schließt stdin leer; Git verwirft
+    /// Erst danach darf der Aufrufer den Zustand erneut prüfen und die
+    /// vorbereiteten Einträge gemeinsam freigeben. `false` schließt stdin leer; Git verwirft
     /// dann seine temporäre Indexkopie und gibt den Lock ohne Mutation frei.
     @discardableResult
     static func runHoldingIndexLock(indexPath: String, record: Data,
@@ -1306,7 +1306,10 @@ enum GitRunner {
                     postSubmitProcessGroups?([groupID] + refTransactions.map(\.groupID))
                     DispatchQueue.main.async(execute: commitBoundaryReached)
                 } catch {
-                    recordWasWritten = false
+                    // EOF könnte einen vollständig übertragenen Präfix der Einträge veröffentlichen.
+                    // Bei einem Schreibfehler Git beenden, während stdin noch offen ist.
+                    _ = Darwin.kill(-groupID, SIGTERM)
+                    process.waitUntilExit()
                 }
             }
             try? input.fileHandleForWriting.close()

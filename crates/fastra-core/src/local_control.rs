@@ -11,12 +11,13 @@ pub const MAX_JOBS: usize = 128;
 pub const MAX_SESSIONS: usize = 16;
 pub const RETENTION: f64 = 300.;
 pub const JOB_TIMEOUT: f64 = 30.;
-pub const OPERATIONS: [&str; 9] = [
+pub const OPERATIONS: [&str; 10] = [
     "capabilities",
     "objects",
     "snapshot",
     "sourceSnapshot",
     "explanation",
+    "commitReview",
     "status",
     "cancel",
     "navigate",
@@ -53,6 +54,11 @@ impl Failure {
                 "The expected source or document binding does not match.",
                 -2700,
             ),
+            "invalidReview" => ("The commit review manifest is invalid.", -1700),
+            "reviewRepository" => ("The local checkout or Git directory does not match the review package.", -2700),
+            "reviewParent" => ("The chosen parent is not a parent of the reviewed commit.", -2700),
+            "reviewSource" => ("A review source is missing, is not a regular UTF-8 Git blob or does not match the chosen comparison.", -2700),
+            "reviewLimit" => ("The commit review exceeds its package or comparison limits.", -2700),
             "invalidRange" => (
                 "The selection must be within the text and on complete character boundaries.",
                 -2700,
@@ -366,7 +372,7 @@ impl Request {
     pub fn mutates(&self) -> bool {
         matches!(
             self.operation.as_str(),
-            "snapshot" | "sourceSnapshot" | "explanation" | "navigate" | "cancel" | "close"
+            "snapshot" | "sourceSnapshot" | "explanation" | "commitReview" | "navigate" | "cancel" | "close"
         )
     }
     pub fn cleanup(&self) -> bool {
@@ -403,7 +409,7 @@ impl Request {
         let expected = match self.operation.as_str() {
             "snapshot" => [true, true, true, true, false, false, false, false],
             "sourceSnapshot" => [true, true, true, true, false, false, false, true],
-            "explanation" => [true, false, false, false, false, false, false, false],
+            "explanation" | "commitReview" => [true, false, false, false, false, false, false, false],
             "navigate" => [false, true, true, true, true, true, false, false],
             "status" | "cancel" => [false, false, false, false, false, false, true, false],
             "close" => [false, false, false, false, true, false, false, false],
@@ -478,6 +484,8 @@ pub struct Job {
     pub provenance: Option<Provenance>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub adopted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_position: Option<crate::commit_review::Position>,
 }
 impl Job {
     pub fn new(id: Id, request: &Request, session: Id, window: Id, document: Id) -> Self {
@@ -497,6 +505,7 @@ impl Job {
             error: None,
             provenance: request.provenance.clone(),
             adopted: request.provenance.as_ref().map(|_| false),
+            review_position: None,
         }
     }
     pub fn terminal(&self) -> bool {
@@ -524,6 +533,16 @@ pub struct Capabilities {
     pub maximum_explanation_steps: usize,
     pub maximum_explanation_total_source_bytes: usize,
     pub explanation_encodings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_review_schema_version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_commit_review_findings: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_commit_review_files: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_commit_review_changes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum_commit_review_total_source_bytes: Option<usize>,
     pub maximum_sessions: usize,
     #[serde(rename = "runtimeID", skip_serializing_if = "Option::is_none")]
     pub runtime_id: Option<Id>,
@@ -553,6 +572,11 @@ impl Default for Capabilities {
             maximum_explanation_steps: 5,
             maximum_explanation_total_source_bytes: 1_048_576,
             explanation_encodings: vec!["utf8".into()],
+            commit_review_schema_version: Some(1),
+            maximum_commit_review_findings: Some(crate::commit_review::MAX_FINDINGS),
+            maximum_commit_review_files: Some(crate::commit_review::MAX_REVIEW_FILES),
+            maximum_commit_review_changes: Some(crate::commit_review::MAX_CHANGED_FILES),
+            maximum_commit_review_total_source_bytes: Some(crate::commit_review::MAX_TOTAL_BYTES),
             maximum_sessions: MAX_SESSIONS,
             runtime_id: None,
             product_version: None,

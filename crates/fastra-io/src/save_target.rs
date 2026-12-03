@@ -18,7 +18,7 @@ impl Target {
             Ok(file) => {
                 let (bytes, fingerprint) = read_file(file, cancel, MAX_BYTES)?;
                 Some(Snapshot {
-                    parent: parent.clone(),
+                    parent: parent.binding(),
                     name: name.clone(),
                     bytes: Arc::new(bytes),
                     fingerprint,
@@ -35,9 +35,10 @@ impl Target {
         })
     }
     pub(super) fn from_snapshot(snapshot: Snapshot) -> Result<Self> {
-        snapshot.parent.supported()?;
+        let parent = snapshot.parent.open()?;
+        parent.supported()?;
         Ok(Self {
-            parent: snapshot.parent.clone(),
+            parent: Arc::new(parent),
             name: snapshot.name.clone(),
             existing: Some(snapshot),
         })
@@ -56,7 +57,7 @@ impl Target {
         crate::check_runtime_path(&self.path())?;
         self.parent.bound()?;
         if let Some(snapshot) = &self.existing {
-            return snapshot.verify(cancel);
+            return snapshot.verify_in(&self.parent, cancel);
         }
         let name = name(&self.name)?;
         let mut metadata: libc::stat = unsafe { std::mem::zeroed() };

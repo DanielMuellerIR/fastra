@@ -1,6 +1,9 @@
 use super::*;
 impl Controls {
-    pub(super) fn edit_set(self: &Rc<Self>) {
+    pub(crate) fn edit_set(
+        self: &Rc<Self>,
+        matched_paths: Option<(Vec<String>, project_view::Binding)>,
+    ) {
         let lang = self.lang();
         let parent = self.owner.upgrade().unwrap();
         let window = gtk::Window::builder()
@@ -29,15 +32,28 @@ impl Controls {
             .placeholder_text(lang.text("Name", "Name"))
             .build();
         root.append(&name);
-        root.append(&git_view::label(lang.text(
-            "Projekt-relative Dateien oder Ordner, durch Komma oder Zeilenumbruch getrennt:",
-            "Project-relative files or folders, separated by comma or line break:",
-        )));
+        let fixed = matched_paths.is_some();
+        root.append(&git_view::label(if fixed {
+            lang.text("Dateien aus der vollständigen Trefferliste", "Files from the complete match list")
+        } else {
+            lang.text(
+                "Projekt-relative Dateien oder Ordner, durch Komma oder Zeilenumbruch getrennt:",
+                "Project-relative files or folders, separated by comma or line break:",
+            )
+        }));
         let paths = gtk::TextView::builder()
             .monospace(true)
             .vexpand(true)
             .build();
-        paths.buffer().set_text("Sources, Tests");
+        paths.set_editable(!fixed);
+        if let Some((matches, _)) = &matched_paths {
+            let display = matches.iter()
+                .map(|path| project_view::display(std::path::Path::new(path)))
+                .collect::<Vec<_>>().join("\n");
+            paths.buffer().set_text(&display);
+        } else {
+            paths.buffer().set_text("Sources, Tests");
+        }
         let scroll = git_view::scroll(&paths);
         scroll.set_min_content_height(100);
         scroll.add_css_class("file-set-paths");
@@ -79,9 +95,9 @@ impl Controls {
                 save.set_sensitive(
                     !busy.get()
                         && !name.text().trim().is_empty()
-                        && buffer_text(&paths)
+                        && (fixed || buffer_text(&paths)
                             .split([',', '\n', '\r'])
-                            .any(|s| !s.trim().is_empty()),
+                            .any(|s| !s.trim().is_empty())),
                 );
             }
         });
@@ -120,12 +136,23 @@ impl Controls {
             let Some(s) = weak.upgrade() else {
                 return;
             };
-            let paths = buffer_text(&paths.buffer())
-                .split([',', '\n', '\r'])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
+            let paths = if let Some((matches, binding)) = &matched_paths {
+                if !binding.is_current() {
+                    feedback.set_text(lang.text(
+                        "Das Projekt wurde gewechselt. Öffne das Datei-Set im aktuellen Projekt erneut.",
+                        "The project changed. Open the file set in the current project again.",
+                    ));
+                    return;
+                }
+                matches.clone()
+            } else {
+                buffer_text(&paths.buffer())
+                    .split([',', '\n', '\r'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
             if name.text().trim().is_empty()
                 || paths.is_empty()
                 || paths.iter().any(|p| {

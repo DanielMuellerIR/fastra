@@ -10,6 +10,7 @@ impl Controls {
         };
         self.sets.set_sensitive(false);
         self.remove_set.set_sensitive(false);
+        self.folder_save.set_sensitive(false);
         self.filter.set_sensitive(false);
         let weak = Rc::downgrade(self);
         let lang = self.lang();
@@ -28,11 +29,14 @@ impl Controls {
                         }
                     }
                 }
-                match change {
+                let settings = match change {
                     Some(change) => store.apply(&change),
                     None => store.load(),
-                }
-                .map_err(|e| e.to_string())
+                }.map_err(|e| e.to_string())?;
+                let statuses = settings.selected_folders()
+                    .map(|set| set.folders.iter().map(SavedFolder::status).collect())
+                    .unwrap_or_default();
+                Ok((settings, statuses))
             },
             move |result| {
                 let Some(s) = weak.upgrade() else {
@@ -40,8 +44,9 @@ impl Controls {
                 };
                 s.busy.set(false);
                 match result {
-                    Ok(settings) => {
+                    Ok((settings, statuses)) => {
                         *s.settings.borrow_mut() = settings;
+                        *s.folder_statuses.borrow_mut() = statuses;
                         s.ready.set(true);
                         s.feedback.set_text("");
                         s.feedback.set_visible(false);
@@ -100,10 +105,33 @@ impl Controls {
                 self.excludes.set_text(&p.exclusions);
             }
         } else {
-            self.model
-                .splice(0, self.model.n_items(), &vec![""; settings.folders.len()]);
+            let recent_label = self.lang().text("Aktuelle Ordnerauswahl", "Current Folder Selection");
+            let labels: Vec<_> = std::iter::once(recent_label)
+                .chain(settings.folder_sets.iter().map(|set| set.name.as_str())).collect();
+            self.sets.set_model(Some(&gtk::StringList::new(&labels)));
+            let active = settings.folder_sets.iter()
+                .position(|set| Some(&set.id) == settings.active_folder_set.as_ref())
+                .map_or(0, |index| index as u32 + 1);
+            self.sets.set_selected(active);
+            let selected = settings.selected_folders();
+            self.folder_add.set_visible(selected.is_none());
+            self.folder_save.set_visible(selected.is_none());
+            self.folder_save.set_sensitive(settings.folders.iter().any(|folder| folder.enabled));
+            self.remove_set.set_visible(selected.is_some());
+            self.remove_set.set_sensitive(selected.is_some());
+            let provenance = selected.and_then(|set| set.matches.as_ref()).map(|matches| {
+                self.lang().text("Trefferdateien aus „{query}“", "Matching files from “{query}”")
+                    .replace("{query}", &matches.query)
+            });
+            self.folder_origin.set_visible(provenance.is_some());
+            if let Some(provenance) = provenance {
+                self.folder_origin.set_text(&provenance);
+                self.folder_origin.set_tooltip_text(Some(&provenance));
+            }
+            let count = selected.map_or(settings.folders.len(), SavedFolderSet::member_count);
+            self.model.splice(0, self.model.n_items(), &vec![""; count]);
             self.scroll
-                .set_min_content_height((settings.folders.len().clamp(1, 7) * 24) as i32);
+                .set_min_content_height((count.clamp(1, 7) * 24) as i32);
             self.scroll.set_max_content_height(168);
             self.filter.set_selected(u32::from(!settings.known_text));
             self.known.set_active(settings.known_text);

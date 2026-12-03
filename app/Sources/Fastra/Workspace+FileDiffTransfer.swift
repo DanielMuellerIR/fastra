@@ -100,7 +100,8 @@ extension Workspace {
             return
         }
         fileDiffTransferPreview = nil
-        openFileDiffTab(request: FileDiffRequest(left: left, right: right, options: request.options))
+        openFileDiffTab(request: FileDiffRequest(left: left, right: right, options: request.options,
+                                                reviewedFile: request.reviewedFile))
     }
 
     func applyFileDiffTransfer(_ validation: FileDiffTransferPreview.ValidatedApply) throws {

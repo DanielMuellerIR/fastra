@@ -7,29 +7,15 @@ pub(super) struct Annotations {
     pub marked: bool,
 }
 
-fn endings<'a>(text: &'a str, cancel: &fastra_diff::Cancellation) -> Result<Vec<&'a str>, String> {
-    let mut result = Vec::new();
-    let mut chars = text.char_indices().peekable();
-    while let Some((start, ch)) = chars.next() {
-        if matches!(ch, '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}') {
-            cancel.check().map_err(|e| e.to_string())?;
-            let mut end = start + ch.len_utf8();
-            if ch == '\r' && chars.peek().is_some_and(|(_, ch)| *ch == '\n') {
-                end = chars.next().unwrap().0 + 1;
-            }
-            result.push(&text[start..end]);
-        }
-    }
-    result.push("");
-    Ok(result)
-}
+const MAX_DISPLAY_BYTES: usize = 32 * 1024 * 1024;
+
 fn display(
     text: &str,
     ending: Option<&str>,
     unicode: bool,
     room: usize,
     cancel: &fastra_diff::Cancellation,
-) -> Result<String, String> {
+) -> Result<String, fastra_diff::Error> {
     let ending_label = ending.map(|ending| match ending {
         "\r\n" => "CRLF".into(),
         "\r" => "CR".into(),
@@ -52,7 +38,7 @@ fn display(
     if unicode {
         for (index, ch) in text.chars().enumerate() {
             if index % 2048 == 0 {
-                cancel.check().map_err(|e| e.to_string())?;
+                cancel.check()?;
             }
             required = required.saturating_add(match ch {
                 '\\' => 2,
@@ -60,12 +46,12 @@ fn display(
                 other => format!("\\u{{{:X}}}", other as u32).len(),
             });
             if required > room {
-                return Err("annotation limit".into());
+                return Err(fastra_diff::Error::Limit("annotation bytes"));
             }
         }
     }
     if required > room {
-        return Err("annotation limit".into());
+        return Err(fastra_diff::Error::Limit("annotation bytes"));
     }
     let mut value = text.to_owned();
     if unicode {
@@ -89,10 +75,8 @@ fn display(
 impl Annotations {
     pub fn build(
         comparison: &fastra_diff::Comparison,
-        inputs: [&str; 2],
         cancel: &fastra_diff::Cancellation,
-    ) -> Result<Self, String> {
-        let ends = [endings(inputs[0], cancel)?, endings(inputs[1], cancel)?];
+    ) -> Result<Self, fastra_diff::Error> {
         let mut result = Self {
             rows: Vec::new(),
             changed: Vec::new(),
@@ -101,7 +85,7 @@ impl Annotations {
         };
         let mut bytes = [0usize; 2];
         for (index, row) in comparison.rows().iter().enumerate() {
-            cancel.check().map_err(|e| e.to_string())?;
+            cancel.check()?;
             let numbers = [row.left_line, row.right_line];
             let values = [
                 row.left_line.and_then(|n| comparison.content(true, n)),
@@ -117,21 +101,19 @@ impl Annotations {
             let mut rendered: [Option<String>; 2] = [None, None];
             for side in 0..2 {
                 if let (Some(value), Some(number)) = (values[side], numbers[side]) {
-                    let ending =
-                        (single || row.terminators_differ).then_some(ends[side][number - 1]);
+                    let ending = if single || row.terminators_differ {
+                        comparison.line_ending(side == 0, number)
+                    } else {
+                        None
+                    };
                     let text = display(
                         value,
                         ending,
                         unicode,
-                        (32 * 1024 * 1024usize).saturating_sub(bytes[side]),
+                        MAX_DISPLAY_BYTES.saturating_sub(bytes[side]),
                         cancel,
                     )?;
                     bytes[side] = bytes[side].saturating_add(text.len());
-                    if bytes[side] > 32 * 1024 * 1024 {
-                        return Err(
-                            "Complete annotated comparison exceeds 32 MiB per column".into()
-                        );
-                    }
                     result.marked |= unicode || ending.is_some();
                     rendered[side] = Some(text);
                 }
@@ -176,7 +158,7 @@ mod tests {
             &cancel,
         )
         .unwrap();
-        let annotations = Annotations::build(&comparison, [left, right], &cancel).unwrap();
+        let annotations = Annotations::build(&comparison, &cancel).unwrap();
         assert!(annotations.marked);
         assert_eq!(
             annotations.rows[0][0].as_deref(),

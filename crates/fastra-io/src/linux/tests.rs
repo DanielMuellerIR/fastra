@@ -75,7 +75,7 @@ fn read_basis_conflict_is_checked_at_swap_boundaries_without_joining_undo() {
         let binary = root.path().join("data.bin");
         std::fs::write(&binary, b"data\0\n").unwrap();
         let cancel = Cancellation::default();
-        let basis = Snapshot::read(&binary, &cancel).unwrap();
+        let basis = Snapshot::read(&binary, &cancel).unwrap().into_file_basis();
         let result = Transaction::apply_inner(
             changes(root.path()),
             &[basis],

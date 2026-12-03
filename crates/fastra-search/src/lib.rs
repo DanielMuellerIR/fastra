@@ -3,7 +3,7 @@
 use fastra_core::{
     encoding, Cancellation, Limits, PreparedSearch, Preview, SearchFlags, SearchMode, SearchRequest,
 };
-use fastra_io::{Change, Snapshot, Transaction};
+use fastra_io::{Change, FileBasis, Snapshot, Transaction, MAX_READ_BASIS_FILES};
 use std::sync::Arc;
 use std::{
     collections::HashSet,
@@ -26,8 +26,21 @@ pub enum Error {
     Stale,
     Limit,
     InvalidRoots,
+    SavedFolder {
+        path: PathBuf,
+        status: fastra_workflow::search_locations::FolderStatus,
+    },
+    SavedFile(PathBuf),
     InvalidApproval,
     Incomplete,
+    OutputLimit {
+        path: PathBuf,
+        maximum_bytes: usize,
+    },
+    PreviewBudget {
+        checked_files: usize,
+        maximum_bytes: usize,
+    },
     Workflow {
         path: PathBuf,
         error: fastra_workflow::Error,
@@ -64,9 +77,10 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 mod selection;
 type Result<T> = std::result::Result<T, Error>;
-const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SEARCH_FILE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SEARCH_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_WORKFLOW_FILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PREVIEW_BYTES: usize = 128 * 1024 * 1024;
-const MAX_FILES: usize = 10_000;
 
 #[derive(Clone)]
 pub struct Request {
@@ -146,19 +160,30 @@ impl FilePreview {
         self.preview.clone()
     }
     pub fn after(&self, approved: &[usize], cancel: &Cancellation) -> Result<String> {
-        Ok(self.preview.apply(
-            self.preview.source(),
-            0,
-            self.preview.generation(),
-            approved,
-            cancel,
-        )?)
+        self.preview
+            .apply(
+                self.preview.source(),
+                0,
+                self.preview.generation(),
+                approved,
+                cancel,
+            )
+            .map_err(|error| match error {
+                fastra_core::Error::Limit => self.output_limit(),
+                error => error.into(),
+            })
+    }
+
+    fn output_limit(&self) -> Error {
+        Error::OutputLimit {
+            path: self.path(),
+            maximum_bytes: self.preview.maximum_output_bytes(),
+        }
     }
 }
 #[derive(Debug)]
 struct Directory {
     path: PathBuf,
-    handle: File,
     stamp: Stamp,
 }
 #[derive(Debug, PartialEq, Eq)]
@@ -224,9 +249,7 @@ fn open_dir(path: &Path) -> Result<File> {
 }
 impl Directory {
     fn validate(&self) -> Result<()> {
-        if stamp(&self.handle.metadata()?) != self.stamp
-            || stamp(&open_dir(&self.path)?.metadata()?) != self.stamp
-        {
+        if stamp(&open_dir(&self.path)?.metadata()?) != self.stamp {
             return Err(Error::Stale);
         }
         Ok(())
@@ -235,8 +258,9 @@ impl Directory {
 #[derive(Debug)]
 pub struct FolderPreview {
     files: Vec<FilePreview>,
-    binaries: Vec<Snapshot>,
+    read_basis: Vec<FileBasis>,
     directories: Vec<Directory>,
+    saved_folders: Vec<fastra_workflow::search_locations::SavedFolder>,
     skipped: Vec<Skipped>,
     generation: u64,
     matches: usize,
@@ -248,6 +272,9 @@ impl FolderPreview {
     }
     pub fn files(&self) -> &[FilePreview] {
         &self.files
+    }
+    pub fn checked_file_count(&self) -> usize {
+        self.files.len() + self.read_basis.len()
     }
     pub fn skipped(&self) -> &[Skipped] {
         &self.skipped
@@ -303,6 +330,7 @@ impl FolderPreview {
             return Err(Error::InvalidApproval);
         }
         for dir in &self.directories {
+            cancel.check()?;
             dir.validate()?;
         }
         if let Some(context) = &self.workflow {
@@ -328,16 +356,25 @@ impl FolderPreview {
         let mut changes = Vec::with_capacity(self.files.len());
         // Auch abgewählte und wirkungslose Treffer bleiben im abschließenden Platten-Preflight.
         for (file, indices) in self.files.iter().zip(approved) {
-            changes.push(Change::from_preview(
+            let change = Change::from_preview(
                 file.snapshot.clone(),
                 &file.preview,
                 0,
                 generation,
                 indices,
                 cancel,
-            )?);
+            )
+            .map_err(|error| match error {
+                fastra_io::Error::Core(fastra_core::Error::Limit) => file.output_limit(),
+                error => error.into(),
+            })?;
+            changes.push(change);
         }
-        Ok(Transaction::apply_with_read_basis(changes, &self.binaries, cancel)?)
+        for folder in &self.saved_folders {
+            cancel.check()?;
+            check_saved_folder(folder)?;
+        }
+        Ok(Transaction::apply_with_read_basis(changes, &self.read_basis, cancel)?)
     }
 }
 fn writable(path: &Path) -> bool {
@@ -480,13 +517,25 @@ impl Walker<'_> {
         }
         self.skip(path.to_owned(), SkipReason::Unreadable)
     }
-    fn retain_binary(&mut self, path: PathBuf, snapshot: Snapshot) -> Result<()> {
-        self.skip(path, SkipReason::Binary)?;
-        self.bytes = self.bytes.checked_add(snapshot.retained_bytes()).ok_or(Error::Limit)?;
-        if self.bytes > MAX_PREVIEW_BYTES || self.result.files.len() + self.result.binaries.len() >= MAX_FILES {
+    fn account_preview_bytes(&mut self, bytes: usize) -> Result<()> {
+        self.bytes = self
+            .bytes
+            .checked_add(bytes)
+            .filter(|retained| *retained <= MAX_PREVIEW_BYTES)
+            .ok_or_else(|| Error::PreviewBudget {
+                checked_files: self.result.checked_file_count(),
+                maximum_bytes: MAX_PREVIEW_BYTES,
+            })?;
+        Ok(())
+    }
+
+    fn retain_file_basis(&mut self, snapshot: Snapshot) -> Result<()> {
+        let basis = snapshot.into_file_basis();
+        self.account_preview_bytes(basis.retained_bytes())?;
+        if self.result.checked_file_count() >= MAX_READ_BASIS_FILES {
             return Err(Error::Limit);
         }
-        self.result.binaries.push(snapshot);
+        self.result.read_basis.push(basis);
         Ok(())
     }
     fn file(&mut self, child: PathBuf, size: u64) -> Result<()> {
@@ -501,10 +550,15 @@ impl Walker<'_> {
             }
             return Ok(());
         }
-        if size > MAX_FILE_BYTES as u64 {
+        let file_limit = if self.workflow.is_some() {
+            MAX_WORKFLOW_FILE_BYTES
+        } else {
+            MAX_SEARCH_FILE_BYTES
+        };
+        if size > file_limit as u64 {
             return self.skip(child, SkipReason::TooLarge);
         }
-        let snapshot = match Snapshot::read_bounded(&child, MAX_FILE_BYTES, self.cancel) {
+        let snapshot = match Snapshot::read_bounded(&child, file_limit, self.cancel) {
             Ok(s) => s,
             Err(fastra_io::Error::UnsupportedMetadata) => {
                 return self.skip(child, SkipReason::UnsupportedFile);
@@ -518,7 +572,8 @@ impl Walker<'_> {
             Ok(d) => d,
             Err(_) if self.workflow.is_some() => return self.skip(child, SkipReason::Binary),
             Err(encoding::EncodingError::Binary) if encoding::detect_bom(snapshot.bytes()).1.is_none() => {
-                return self.retain_binary(child, snapshot);
+                self.skip(child, SkipReason::Binary)?;
+                return self.retain_file_basis(snapshot);
             }
             Err(_) => return self.skip(child, SkipReason::Undecodable),
         };
@@ -528,7 +583,7 @@ impl Walker<'_> {
                 if self.workflow.is_some() { SkipReason::Binary } else { SkipReason::Undecodable },
             );
         }
-        if self.workflow.is_none() && decoded.text().len() > MAX_FILE_BYTES {
+        if self.workflow.is_none() && decoded.text().len() > file_limit {
             return self.skip(child, SkipReason::TooLarge);
         }
         if decoded
@@ -538,13 +593,6 @@ impl Walker<'_> {
         {
             self.skip(child, SkipReason::LongLine)?;
             return Ok(());
-        }
-        self.bytes = self
-            .bytes
-            .checked_add(snapshot.bytes().len() + decoded.text().len())
-            .ok_or(Error::Limit)?;
-        if self.bytes > MAX_PREVIEW_BYTES {
-            return Err(Error::Limit);
         }
         let (preview, workflow) = if let Some(context) = &self.workflow {
             if self.result.files.len() >= 32 {
@@ -637,9 +685,10 @@ impl Walker<'_> {
                 None,
             )
         };
-        if self.workflow.is_some() && self.bytes > 32 * 1024 * 1024 {
-            return Err(Error::Limit);
+        if self.workflow.is_none() && preview.matches().is_empty() {
+            return self.retain_file_basis(snapshot);
         }
+        self.account_preview_bytes(snapshot.retained_bytes() + decoded.text().len())?;
         self.result.matches += preview.matches().len();
         self.captures += preview
             .matches()
@@ -649,21 +698,16 @@ impl Walker<'_> {
         if self.result.matches > 10_000 || self.captures > 1_000_000 {
             return Err(Error::Limit);
         }
-        self.bytes = self
-            .bytes
-            .checked_add(
-                preview
-                    .matches()
-                    .iter()
-                    .map(|m| {
-                        m.replacement.len()
-                            + m.captures.len()
-                                * std::mem::size_of::<Option<fastra_core::Utf16Range>>()
-                    })
-                    .sum::<usize>(),
-            )
-            .ok_or(Error::Limit)?;
-        if self.bytes > MAX_PREVIEW_BYTES || self.result.files.len() + self.result.binaries.len() >= MAX_FILES {
+        let replacements = preview
+            .matches()
+            .iter()
+            .map(|m| {
+                m.replacement.len()
+                    + m.captures.len() * std::mem::size_of::<Option<fastra_core::Utf16Range>>()
+            })
+            .sum::<usize>();
+        self.account_preview_bytes(replacements)?;
+        if self.result.checked_file_count() >= MAX_READ_BASIS_FILES {
             return Err(Error::Limit);
         }
         if self.workflow.is_some() && self.bytes > 32 * 1024 * 1024 {
@@ -758,9 +802,16 @@ impl Walker<'_> {
                 self.skip(child, SkipReason::LinkOrSpecial)?
             }
         }
+        self.record_directory(path, &handle, before)?;
+        Ok(())
+    }
+
+    fn record_directory(&mut self, path: &Path, handle: &File, before: Stamp) -> Result<()> {
+        if stamp(&handle.metadata()?) != before {
+            return Err(Error::Stale);
+        }
         let directory = Directory {
             path: path.to_owned(),
-            handle,
             stamp: before,
         };
         directory.validate()?;
@@ -779,8 +830,52 @@ pub fn preview_selected(
     generation: u64,
     cancel: &Cancellation,
 ) -> Result<FolderPreview> {
+    preview_folder_request(request, paths, &[], &[], generation, cancel)
+}
+
+pub fn preview_saved_folders(
+    request: &Request,
+    folders: &[fastra_workflow::search_locations::SavedFolder],
+    generation: u64,
+    cancel: &Cancellation,
+) -> Result<FolderPreview> {
+    if folders.is_empty() || !folders.iter().map(|member| member.path()).eq(request.roots.iter().cloned()) {
+        return Err(Error::InvalidRoots);
+    }
+    preview_folder_request(request, None, folders, &[], generation, cancel)
+}
+
+pub fn preview_saved_files(
+    request: &Request,
+    files: &[PathBuf],
+    generation: u64,
+    cancel: &Cancellation,
+) -> Result<FolderPreview> {
+    if !request.roots.is_empty() || files.is_empty() || files.len() > 10_000 {
+        return Err(Error::InvalidRoots);
+    }
+    preview_folder_request(request, None, &[], files, generation, cancel)
+}
+
+fn check_saved_folder(folder: &fastra_workflow::search_locations::SavedFolder) -> Result<()> {
+    use fastra_workflow::search_locations::FolderStatus;
+    let status = folder.status();
+    if status != FolderStatus::Available {
+        return Err(Error::SavedFolder { path: folder.path(), status });
+    }
+    Ok(())
+}
+
+fn preview_folder_request(
+    request: &Request,
+    paths: Option<&[PathBuf]>,
+    folders: &[fastra_workflow::search_locations::SavedFolder],
+    files: &[PathBuf],
+    generation: u64,
+    cancel: &Cancellation,
+) -> Result<FolderPreview> {
     let selection = selection::Selection::new(paths, request.roots.len())?;
-    if request.roots.is_empty() || request.roots.len() > 64 || request.search.range.is_some() {
+    if (request.roots.is_empty() && files.is_empty()) || request.roots.len() > 64 || request.search.range.is_some() {
         return Err(Error::InvalidRoots);
     }
     let search = PreparedSearch::new(
@@ -788,8 +883,8 @@ pub fn preview_selected(
         request.flags,
         Limits {
             max_matches: 10_000,
-            max_text_bytes: MAX_FILE_BYTES,
-            max_output_bytes: 8 * 1024 * 1024,
+            max_text_bytes: MAX_SEARCH_FILE_BYTES,
+            max_output_bytes: MAX_SEARCH_OUTPUT_BYTES,
             ..Limits::default()
         },
         cancel,
@@ -799,8 +894,9 @@ pub fn preview_selected(
         generation,
         Some(search),
         None,
-        &[],
+        files,
         selection,
+        folders,
         cancel,
     )
 }
@@ -841,6 +937,7 @@ pub fn preview_workflow(
         }),
         &request.files,
         selection::Selection::new(None, source.roots.len())?,
+        &[],
         cancel,
     )
 }
@@ -851,6 +948,7 @@ fn preview_inner(
     workflow: Option<WorkflowContext>,
     files: &[PathBuf],
     selection: selection::Selection,
+    saved_folders: &[fastra_workflow::search_locations::SavedFolder],
     cancel: &Cancellation,
 ) -> Result<FolderPreview> {
     let mut walker = Walker {
@@ -866,8 +964,9 @@ fn preview_inner(
         start: Instant::now(),
         result: FolderPreview {
             files: vec![],
-            binaries: vec![],
+            read_basis: vec![],
             directories: vec![],
+            saved_folders: saved_folders.to_vec(),
             skipped: vec![],
             generation,
             matches: 0,
@@ -879,8 +978,16 @@ fn preview_inner(
         captures: 0,
     };
     let mut roots = Vec::new();
+    for folder in saved_folders {
+        walker.check()?;
+        check_saved_folder(folder)?;
+    }
     for root in &request.roots {
         fastra_io::check_runtime_path(root)?;
+        if !saved_folders.is_empty() {
+            roots.push(root.clone());
+            continue;
+        }
         let root = match fs::canonicalize(root) {
             Ok(root) => root,
             Err(error) => {
@@ -895,34 +1002,56 @@ fn preview_inner(
     roots.sort();
     for root in roots {
         match open_dir(&root) {
-            Ok(directory) => walker.walk(&root, &root, directory, 0)?,
+            Ok(directory) => {
+                if let Some(folder) = saved_folders.iter().find(|folder| folder.path() == root) {
+                    if !folder.matches(&directory.metadata()?) {
+                        return Err(Error::SavedFolder {
+                            path: root,
+                            status: fastra_workflow::search_locations::FolderStatus::Replaced,
+                        });
+                    }
+                }
+                walker.walk(&root, &root, directory, 0)?;
+            }
             Err(error) => walker.unreadable(&root, error)?,
         }
     }
     for path in files {
         walker.check()?;
         fastra_io::check_runtime_path(path)?;
-        let metadata = fs::symlink_metadata(path)?;
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(_) if walker.workflow.is_none() => return Err(Error::SavedFile(path.clone())),
+            Err(error) => return Err(error.into()),
+        };
         if !metadata.is_file() {
+            if walker.workflow.is_none() { return Err(Error::SavedFile(path.clone())); }
             return Err(Error::WorkflowInput {
                 path: path.clone(),
                 message: "not a regular file".into(),
             });
         }
         let parent = path.parent().ok_or(Error::InvalidRoots)?;
-        let handle = open_dir(parent)?;
+        let handle = open_dir(parent).map_err(|error| {
+            if walker.workflow.is_none() { Error::SavedFile(path.clone()) } else { error }
+        })?;
+        if walker.workflow.is_none()
+            && ((request.known_text_only && !is_known_text(path))
+                || walker.exclude.matches(path.strip_prefix("/").map_err(|_| Error::InvalidRoots)?)?)
+        {
+            continue;
+        }
         let before = stamp(&handle.metadata()?);
         walker.file(path.clone(), metadata.len())?;
-        let directory = Directory {
-            path: parent.into(),
-            handle,
-            stamp: before,
-        };
-        directory.validate()?;
-        walker.result.directories.push(directory);
+        walker.record_directory(parent, &handle, before)?;
     }
     for directory in &walker.result.directories {
+        walker.check()?;
         directory.validate()?;
+    }
+    for folder in saved_folders {
+        walker.check()?;
+        check_saved_folder(folder)?;
     }
     walker.check()?;
     Ok(walker.result)

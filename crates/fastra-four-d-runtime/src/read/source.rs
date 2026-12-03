@@ -84,6 +84,14 @@ impl SourceIndex {
         let end = self.point(range.end, true)?;
         (start <= end).then_some(start..end)
     }
+
+    pub(super) fn is_whole_document(&self, range: Range) -> bool {
+        if range.start.line != 0 || range.start.character != 0 { return false; }
+        let line = range.end.line as usize;
+        let (start, end) = self.lines.last().copied().unwrap_or_default();
+        (line == self.lines.len() && range.end.character == 0)
+            || (line + 1 == self.lines.len() && range.end.character == end - start)
+    }
 }
 #[cfg(test)]
 mod tests {

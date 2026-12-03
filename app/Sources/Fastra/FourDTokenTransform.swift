@@ -20,9 +20,18 @@ enum FourDTokenTransform {
     /// Entfernt Token-Suffixe von Befehlen und Konstanten: `ALERT:C41` →
     /// `ALERT`, `Into variable:K79:31` → `Into variable`.
     static func detokenize(_ text: String) -> String {
-        let tokens = FourDTokenizer.tokenize(text)
+        detokenize(text, tokens: FourDTokenizer.tokenize(text))
+    }
+
+    static func detokenize(_ text: String, tokens: [FourDTokenizer.Token]) -> String {
+        detokenizedTextAndSuffixes(text, tokens: tokens).text
+    }
+
+    static func detokenizedTextAndSuffixes(_ text: String, tokens: [FourDTokenizer.Token])
+        -> (text: String, suffixes: [NSRange]) {
         let original = text as NSString
         let result = NSMutableString(string: text)
+        var suffixes: [NSRange] = []
         // Rückwärts ersetzen — vordere Ranges bleiben gültig.
         for token in tokens.reversed()
         where token.kind == .command || token.kind == .constant {
@@ -30,10 +39,12 @@ enum FourDTokenTransform {
             guard let colon = value.firstIndex(of: ":") else { continue }
             let suffix = String(value[colon...])
             guard isTokenSuffix(suffix) else { continue }
-            let name = String(value[..<colon])
-            result.replaceCharacters(in: token.range, with: name)
+            let length = suffix.utf16.count
+            let range = NSRange(location: NSMaxRange(token.range) - length, length: length)
+            result.deleteCharacters(in: range)
+            suffixes.append(range)
         }
-        return result as String
+        return (result as String, Array(suffixes.reversed()))
     }
 
     /// Ergänzt Befehls-Token: `ALERT` → `ALERT:C41`. Nur für Befehle mit

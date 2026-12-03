@@ -100,8 +100,8 @@
         fill="#F4ECD2">*</text>
   <text x="640" y="452" text-anchor="middle"
         font-family="Helvetica Neue" font-weight="400" font-size="34"
-        fill="#8BB7F2">Search &amp; replace across files — with a real preview first</text>
+        fill="#8BB7F2">Text editor for Markdown, source code, and Git projects</text>
   <text x="640" y="500" text-anchor="middle"
         font-family="Helvetica Neue" font-weight="400" font-size="26"
-        fill="#5F7EA8">Native macOS editor · wildcards, regex &amp; drag-and-drop captures · fully local</text>
+        fill="#5F7EA8">macOS &amp; Linux · Side-by-side diffs · Previewed replacements</text>
 </svg>

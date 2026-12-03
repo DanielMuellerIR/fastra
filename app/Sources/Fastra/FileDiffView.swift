@@ -28,10 +28,19 @@ struct FileDiffView: View {
     var softWrapEnabled: Bool = true
     var allowsExport = true
     var transferControls: FileDiffTransferControls? = nil
+    var openReviewedLine: ((Int) async -> String?)? = nil
+    var gitReview: ExternalChangesReview? = nil
+
+    var reviewMode = false
+    var reviewFocus: DiffReviewFocus? = nil
+    var onReviewVisible: ((UUID, Bool) -> Void)? = nil
 
     @State private var expandedFolds: Set<String> = []
     /// Index des gewählten Unterschieds in `result.blocks`.
     @State private var currentBlock: Int? = nil
+    @State private var sourceJumpMessage: String?
+    @State private var sourceJump: Task<Void, Never>?
+    @State private var gitApproval: ExternalGitStageLaunch?
 
     private var result: FileDiff.Result? { document?.result }
     private var blocks: [FileDiff.Block] { result?.blocks ?? [] }
@@ -40,6 +49,30 @@ struct FileDiffView: View {
         VStack(spacing: 0) {
             if let transferControls {
                 transferBar(transferControls)
+                Divider()
+            }
+            if let openReviewedLine {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button("Geprüfte Zeile im Editor öffnen", systemImage: "arrow.up.right.square") {
+                            guard let line = selectedSourceLine else { return }
+                            sourceJumpMessage = nil
+                            sourceJump = Task {
+                                let message = await openReviewedLine(line)
+                                guard !Task.isCancelled else { return }
+                                sourceJumpMessage = message
+                                sourceJump = nil
+                            }
+                        }.disabled(selectedSourceLine == nil || sourceJump != nil)
+                        if let sourceJumpMessage {
+                            Text(verbatim: sourceJumpMessage).fastraFont(.small).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    if let gitReview, request.options.isDefault {
+                        ExternalGitBlockControls(review: gitReview, block: gitBlock, launch: $gitApproval)
+                    }
+                }.padding(8)
                 Divider()
             }
             Group {
@@ -53,7 +86,7 @@ struct FileDiffView: View {
                             .foregroundColor(Theme.textSecondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let result, result.isIdentical {
+                } else if let result, result.isIdentical, !reviewMode {
                     identicalView(result)
                 } else {
                     DualPaneDiffView(
@@ -62,7 +95,8 @@ struct FileDiffView: View {
                         expandedFolds: $expandedFolds,
                         currentEntry: $currentBlock,
                         softWrapEnabled: softWrapEnabled,
-                        exportSnapshot: allowsExport ? result.map { .file(request, $0) } : nil
+                        exportSnapshot: allowsExport ? result.map { .file(request, $0) } : nil,
+                        reviewMode: reviewMode, reviewFocus: reviewFocus, onReviewVisible: onReviewVisible
                     ) {
                         toolbarLeading
                     }
@@ -71,10 +105,34 @@ struct FileDiffView: View {
         }
         .background(Theme.surfaceRaised)
         .background(SelfTestMarker(id: "fileDiffRequest-" + request.id.uuidString).frame(width: 0, height: 0))
+        .sheet(item: $gitApproval) { ExternalGitStageView(launch: $0) }
         .onChange(of: request.id) {
             expandedFolds.removeAll()
             currentBlock = nil
+            sourceJump?.cancel()
+            sourceJump = nil
+            sourceJumpMessage = nil
         }
+    }
+
+    private var selectedBlock: FileDiff.Block? {
+        blocks.first(where: { $0.id == currentBlock }) ?? blocks.first
+    }
+
+    private var selectedSourceLine: Int? {
+        guard let result, let selected = selectedBlock else { return nil }
+        // Bei einer Löschung markiert die nächste erhaltene Zeile die Stelle.
+        return selected.afterLines?.lowerBound
+            ?? result.rows.dropFirst(selected.lastRowID + 1).lazy.compactMap(\.afterLine).first
+            ?? result.rows.prefix(selected.firstRowID).reversed().lazy.compactMap(\.afterLine).first
+            ?? 1
+    }
+
+    private var gitBlock: ExternalChangesReview.GitBlock? {
+        guard let file = request.reviewedFile, let before = request.left.text, let after = request.right.text,
+              let selectedBlock, let result, let number = blocks.firstIndex(where: { $0.id == selectedBlock.id }),
+              let hunk = try? ExternalGitHunk(block: selectedBlock, rows: result.rows) else { return nil }
+        return .init(requestID: request.id, file: file, before: before, after: after, hunk: hunk, number: number + 1)
     }
 
     @MainActor private func transferBar(_ controls: FileDiffTransferControls) -> some View {
@@ -134,8 +192,10 @@ struct FileDiffView: View {
     }
 
     private var displayItems: [DiffDisplayItem] {
-        FileDiff.visibleItems(rows: result?.rows ?? [],
-                              expandedFolds: expandedFolds).map { item in
+        let rows = result?.rows ?? []
+        if reviewMode { return rows.map { .row(Self.displayRow($0)) } }
+        return FileDiff.visibleItems(rows: rows,
+                                     expandedFolds: expandedFolds).map { item in
             switch item {
             case .row(let row):
                 return .row(Self.displayRow(row))
@@ -316,6 +376,10 @@ struct FileDiffView: View {
             return L10n.format("„%@“ hat zu viele Zeilen für den Vergleich", sideName(side))
         case .tooDifferent:
             return L10n.string("Die Dateien unterscheiden sich zu stark")
+        case .changedFileRepresentation:
+            return L10n.string("Die Dateibytes haben sich geändert")
+        case .annotatedTextTooLarge:
+            return L10n.string("Der vollständige Vergleich ist zu groß")
         case .failed:
             return L10n.string("Der Vergleich ist fehlgeschlagen")
         }
@@ -333,6 +397,10 @@ struct FileDiffView: View {
             return L10n.format("Der Vergleich verarbeitet bis zu %ld Zeilen je Datei. Teile die Datei auf oder vergleiche Ausschnitte.", limit)
         case .tooDifferent(let limit):
             return L10n.format("Nach Abzug gleicher Anfangs- und Endzeilen bleiben mehr als %ld unterschiedliche Zeilen — das übersteigt das Rechenbudget des zeilengenauen Vergleichs. Ein Ergebnis würde Minuten dauern oder unvollständig sein.", limit)
+        case .changedFileRepresentation:
+            return L10n.string("Der gelesene Text ist gleich, die gespeicherten Bytes unterscheiden sich. Ein Textvergleich kann etwa eine Änderung der Kodierung oder Byte-Reihenfolge-Markierung nicht darstellen.")
+        case .annotatedTextTooLarge:
+            return L10n.string("Mit den Markierungen überschreitet der Vergleich 32 MiB je Spalte. Vergleiche kleinere Abschnitte.")
         case .failed(let message):
             return L10n.format("Fastra konnte den Vergleich nicht abschließen: %@ Vergleiche erneut; bleibt der Fehler, melde ihn bitte.", message)
         }

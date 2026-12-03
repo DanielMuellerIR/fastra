@@ -59,7 +59,7 @@ func tool4dNativeProcess_forceStopsHungChild() async throws {
     defer { try? FileManager.default.removeItem(at: script) }
     // Der reale Kindprozess sperrt TERM und stoppt sich erst danach selbst.
     // `waitpid(..., WUNTRACED)` bestätigt unten diesen Zustand ohne Zeitfrist;
-    // der injizierte Sofort-Scheduler muss dann exakt den SIGKILL-Pfad nehmen.
+    // danach prüfen wir den eingeplanten SIGKILL auch ohne aufrufendes Objekt.
     let fixture = """
     #!/bin/sh
     trap '' TERM
@@ -69,16 +69,21 @@ func tool4dNativeProcess_forceStopsHungChild() async throws {
     try Data(fixture.utf8).write(to: script)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
 
-    let process = Tool4DNativeProcess(scheduleForceStop: { $0.perform() })
+    var pendingStop: DispatchWorkItem?
+    var process: Tool4DNativeProcess? = Tool4DNativeProcess(scheduleForceStop: { pendingStop = $0 })
     let termination = Tool4DTerminationRecorder()
-    try process.launch(executable: script, port: 1) { status in termination.record(status) }
-    let processID = try #require(process.processIdentifier)
+    try #require(process).launch(executable: script, port: 1) { status in termination.record(status) }
+    let processID = try #require(process?.processIdentifier)
     var stoppedStatus: Int32 = 0
     #expect(waitpid(processID, &stoppedStatus, WUNTRACED) == processID)
     // Darwin exportiert WIFSTOPPED nicht nach Swift. 0x7f in den unteren
     // Statusbits ist dessen POSIX-Bedingung für einen bestätigten Stop.
     #expect(stoppedStatus & 0x7f == 0x7f)
-    process.stop()
+    process?.stop()
+    process = nil
+    let forceStop = try #require(pendingStop)
+    pendingStop = nil
+    forceStop.perform()
     let terminationStatus = await termination.wait()
     #expect(terminationStatus == 9)
 }

@@ -606,22 +606,17 @@ pub(super) fn block_label(
         _ => String::new(),
     }
 }
+pub(super) fn block_label_for_rows(rows: &[fastra_diff::Row], lang: Language) -> String {
+    let range = |side| {
+        let mut numbers = rows.iter()
+            .filter_map(|row| if side { row.left_line } else { row.right_line });
+        numbers.next().map(|first| (first, numbers.next_back().unwrap_or(first)))
+    };
+    block_label(range(true), range(false), lang)
+}
 pub(super) fn block_labels(comparison: &fastra_diff::Comparison, lang: Language) -> Vec<String> {
-    comparison
-        .blocks()
-        .iter()
-        .map(|block| {
-            let rows = &comparison.rows()[block.rows.clone()];
-            let range = |side| {
-                let mut numbers =
-                    rows.iter()
-                        .filter_map(|row| if side { row.left_line } else { row.right_line });
-                numbers
-                    .next()
-                    .map(|first| (first, numbers.next_back().unwrap_or(first)))
-            };
-            block_label(range(true), range(false), lang)
-        })
+    comparison.blocks().iter()
+        .map(|block| block_label_for_rows(&comparison.rows()[block.rows.clone()], lang))
         .collect()
 }
 pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {

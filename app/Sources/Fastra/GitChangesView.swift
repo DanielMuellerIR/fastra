@@ -21,6 +21,11 @@ enum SidebarMode: String, CaseIterable {
 /// die bereitgestellten und die offenen Änderungen mit datei-genauen Aktionen
 /// (Bereitstellen/Verwerfen/Aus-Bereitstellung-nehmen). Nur bei Git-Repo aktiv.
 struct GitChangesView: View {
+    private struct FlatRow: Identifiable {
+        let id: GitChangeRowID
+        let change: GitChange
+    }
+
     @EnvironmentObject var workspace: Workspace
     @AppStorage("git.changesLayout", store: AppDefaults.store)
     private var changesLayoutRaw = GitChangesLayoutMode.flat.rawValue
@@ -169,21 +174,6 @@ struct GitChangesView: View {
         }
     }
 
-    /// Baut eine Dateizeile samt Auswahl-Zustand und -Reaktionen zusammen.
-    private func row(for change: GitChange, section: GitChangeSection) -> some View {
-        let rowID = GitChangeRowID(section: section, rawPath: change.rawPath)
-        return GitChangeRow(
-            change: change, section: section,
-            isSelected: selection.isSelected(rowID),
-            onSelectPlain: { selection.click(rowID) },
-            onSelectCommand: { selection.commandClick(rowID) },
-            onSelectShift: { selection.shiftClick(rowID, orderedRows: orderedRowIDs) },
-            actionTargets: { actionTargets(for: change, rowID: rowID) },
-            depth: 0,
-            isDirectorySummary: change.path.hasSuffix("/")
-        )
-    }
-
     /// Flache oder hierarchische Zeilen desselben Abschnitts. Die Dateizeile
     /// bleibt in beiden Ansichten identisch; nur Pfad und Einrückung ändern
     /// sich, damit Auswahl und Git-Aktionen denselben geprüften Pfad nutzen.
@@ -191,8 +181,13 @@ struct GitChangesView: View {
                                          section: GitChangeSection,
                                          expandedFolders: Binding<Set<String>>) -> some View {
         if changesLayout == .flat {
-            ForEach(changes) { change in
-                row(for: change, section: section)
+            // SwiftUI ordnet beide Abschnitte desselben LazyVStack gemeinsam zu.
+            let rows = changes.map { change in
+                FlatRow(id: GitChangeRowID(section: section, rawPath: change.rawPath), change: change)
+            }
+            ForEach(rows) { row in
+                changeRow(for: row.change, id: row.id, depth: 0,
+                          isDirectorySummary: row.change.path.hasSuffix("/"))
             }
         } else {
             let tree = GitChangeTreeBuilder.build(changes)
@@ -224,9 +219,14 @@ struct GitChangesView: View {
 
     private func treeRow(for change: GitChange, section: GitChangeSection,
                          depth: Int, isDirectorySummary: Bool = false) -> some View {
-        let rowID = GitChangeRowID(section: section, rawPath: change.rawPath)
-        return GitChangeRow(
-            change: change, section: section,
+        changeRow(for: change, id: GitChangeRowID(section: section, rawPath: change.rawPath),
+                  depth: depth, isDirectorySummary: isDirectorySummary)
+    }
+
+    private func changeRow(for change: GitChange, id rowID: GitChangeRowID,
+                           depth: Int, isDirectorySummary: Bool) -> some View {
+        GitChangeRow(
+            change: change, section: rowID.section,
             isSelected: selection.isSelected(rowID),
             onSelectPlain: { selection.click(rowID) },
             onSelectCommand: { selection.commandClick(rowID) },

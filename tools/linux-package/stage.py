@@ -94,7 +94,7 @@ def main():
     (output / "libexec/fastra-diff").chmod(0o755)
     copy(tools / "fastra-diff", output / "bin/fastra-diff")
     (output / "bin/fastra-diff").chmod(0o755)
-    for name in ("update.py", "install.py", "verify.py"):
+    for name in ("update.py", "install.py", "verify.py", "feed.py"):
         copy(tools / name, output / "libexec/fastra-update" / name)
     for component in ("data", "uc", "i18n"):
         name = f"libicu{component}.so.78.3"

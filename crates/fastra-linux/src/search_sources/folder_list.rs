@@ -67,31 +67,56 @@ impl Controls {
     ) {
         let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         heading.append(&label(ui.lang, "Ordner", "Folders"));
-        let notice = git_view::label(ui.lang.text(
-            "Zuletzt verwendete Ordner (Auswahl zum Durchsuchen ankreuzen):",
-            "Recent folders (check to include in search):",
-        ));
-        notice.add_css_class("muted");
-        heading.append(&notice);
+        let title = ui.lang.text("Gespeicherter Suchbereich", "Saved Search Scope");
+        self.sets.update_property(&[gtk::accessible::Property::Label(title)]);
+        self.sets.set_tooltip_text(Some(title));
+        let remove_tip = ui.lang.text("Suchbereich entfernen", "Remove Search Scope");
+        self.remove_set.set_tooltip_text(Some(remove_tip));
+        self.remove_set.update_property(&[gtk::accessible::Property::Label(remove_tip)]);
+        heading.append(&self.sets);
+        heading.append(&self.folder_save);
+        heading.append(&self.remove_set);
+        let matching_tip = ui.lang.text("Trefferdateien als Suchbereich speichern", "Save matching files as a search scope");
+        self.save_matches.set_tooltip_text(Some(matching_tip));
+        self.save_matches.update_property(&[gtk::accessible::Property::Label(matching_tip)]);
+        heading.append(&self.save_matches);
         self.root.append(&heading);
+        self.root.append(&self.folder_origin);
         self.root.append(&self.scroll);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let indent = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         indent.set_width_request(80);
         actions.append(&indent);
-        let add = gtk::Button::with_label(ui.lang.text("Ordner hinzufügen…", "Add folders…"));
-        add.add_css_class("search-folder-add");
-        actions.append(&add);
+        self.folder_add.add_css_class("search-folder-add");
+        actions.append(&self.folder_add);
         let types = gtk::Label::new(Some(ui.lang.text("Dateitypen", "File types")));
         types.add_css_class("search-field-label");
         actions.append(&types);
         actions.append(&self.folder_types(ui));
         self.root.append(&actions);
         let weak = Rc::downgrade(self);
-        add.connect_clicked(move |_| {
+        self.folder_add.connect_clicked(move |_| {
             if let Some(s) = weak.upgrade() {
                 s.choose();
             }
+        });
+        let weak = Rc::downgrade(self);
+        self.sets.connect_selected_notify(move |picker| {
+            let Some(s) = weak.upgrade().filter(|s| !s.changing.get()) else { return; };
+            let index = picker.selected();
+            if index == gtk::INVALID_LIST_POSITION { return; }
+            let id = (index > 0).then(|| s.settings.borrow().folder_sets[index as usize - 1].id.clone());
+            s.enqueue(Some(Change::SelectFolderSet(id)));
+        });
+        let weak = Rc::downgrade(self);
+        self.remove_set.connect_clicked(move |_| {
+            let Some(s) = weak.upgrade() else { return; };
+            let id = s.settings.borrow().active_folder_set.clone();
+            if let Some(id) = id { s.enqueue(Some(Change::RemoveFolderSet(id))); }
+        });
+        let weak = Rc::downgrade(self);
+        self.folder_save.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() { s.edit_folder_set(None); }
         });
         let weak = Rc::downgrade(self);
         factory.connect_setup(move |_, item| {
@@ -117,7 +142,7 @@ impl Controls {
             let owner = weak.clone();
             check.connect_toggled(move |check| {
                 if let (Some(s), Some(item)) = (owner.upgrade(), target.upgrade()) {
-                    if !s.changing.get() {
+                    if !s.changing.get() && s.settings.borrow().active_folder_set.is_none() {
                         let path = s
                             .settings
                             .borrow()
@@ -151,20 +176,34 @@ impl Controls {
                 return;
             };
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
-            let folder = s.settings.borrow().folders[item.position() as usize].clone();
+            let index = item.position() as usize;
+            let settings = s.settings.borrow();
+            let saved = settings.selected_folders();
+            let (path, enabled, status) = if let Some(set) = saved {
+                let Some(path) = set.path_at(index) else { return; };
+                (path, false, s.folder_statuses.borrow().get(index).copied())
+            } else {
+                let folder = &settings.folders[index];
+                (folder.path(), folder.enabled, None)
+            };
             let row = item.child().unwrap();
             let children = chrome::children(&row);
             let previous = s.changing.replace(true);
-            children[0]
-                .downcast_ref::<gtk::CheckButton>()
-                .unwrap()
-                .set_active(folder.enabled);
-            let text = project_view::display(&folder.path());
-            children[1]
-                .downcast_ref::<gtk::Label>()
-                .unwrap()
-                .set_text(&text);
-            children[1].set_tooltip_text(Some(&text));
+            let check = children[0].downcast_ref::<gtk::CheckButton>().unwrap();
+            check.set_active(enabled);
+            check.set_visible(saved.is_none());
+            children[2].set_visible(saved.is_none());
+            let text = project_view::display(&path);
+            let status = match status {
+                Some(FolderStatus::Unavailable) => Some(s.lang().text(
+                    "Fehlt oder nicht zugänglich", "Missing or inaccessible",
+                )),
+                Some(FolderStatus::Replaced) => Some(s.lang().text("Ausgetauscht", "Replaced")),
+                _ => None,
+            };
+            let shown = status.map_or_else(|| text.clone(), |status| format!("{text} — {status}"));
+            children[1].downcast_ref::<gtk::Label>().unwrap().set_text(&shown);
+            children[1].set_tooltip_text(Some(&shown));
             children[0].update_property(&[gtk::accessible::Property::Label(&text)]);
             children[2].update_property(&[gtk::accessible::Property::Label(&format!(
                 "{}: {text}",

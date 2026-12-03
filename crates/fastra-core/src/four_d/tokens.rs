@@ -346,7 +346,17 @@ pub fn transform_tokens(
     limits: Limits,
     cancel: &Cancellation,
 ) -> Result<String, Error> {
-    transform(source, mode, limits, cancel, None, None)
+    transform(source, mode, limits, cancel, None, None, None)
+}
+
+pub(super) fn detokenize_with_suffixes(
+    source: &str,
+    limits: Limits,
+    cancel: &Cancellation,
+) -> Result<(String, Vec<Range<usize>>), Error> {
+    let mut suffixes = Vec::new();
+    let plain = transform(source, TokenTransform::Detokenize, limits, cancel, None, None, Some(&mut suffixes))?;
+    Ok((plain, suffixes))
 }
 
 /// Lernt Suffixe mit demselben Scanner wie die vorhandene Detokenisierung.
@@ -363,6 +373,7 @@ pub fn learned_suffixes(
         cancel,
         None,
         Some(&mut learned),
+        None,
     )?;
     Ok(learned)
 }
@@ -381,6 +392,7 @@ pub fn retokenize(
         cancel,
         Some(learned),
         None,
+        None,
     )
 }
 fn transform(
@@ -390,6 +402,7 @@ fn transform(
     cancel: &Cancellation,
     learned: Option<&HashMap<String, String>>,
     mut collecting: Option<&mut HashMap<String, String>>,
+    mut removing: Option<&mut Vec<Range<usize>>>,
 ) -> Result<String, Error> {
     let mut candidates: HashMap<&str, Vec<(&str, &str)>> = HashMap::new();
     if let Some(learned) = learned {
@@ -568,6 +581,9 @@ fn transform(
                                         value[..colon].to_lowercase(),
                                         value[colon..].to_owned(),
                                     );
+                                }
+                                if let Some(ref mut removing) = removing {
+                                    removing.push(token.range.start + colon..token.range.end);
                                 }
                                 append(
                                     &mut output,

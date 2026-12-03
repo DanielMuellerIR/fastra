@@ -2053,6 +2053,13 @@ struct MarkdownVisualTests {
         #expect(document.blocks.map(\.source).joined() == source)
     }
 
+    @Test("Listenzeichen stammen aus den jeweiligen Quellpositionen", arguments: ["\n", "\r\n", "\r"])
+    func nestedBulletMarkers(_ eol: String) {
+        let source = ["+ Äußerer Punkt", "  * Unterpunkt", "+ Ende"].joined(separator: eol) + eol
+        let block = MarkdownVisualDocument.render(source, documentURL: nil).blocks.first
+        #expect(block?.bulletMarkers == ["+", "*"])
+    }
+
     @Test("cmark-Zeilenzuordnung zählt Unicode-Trenner als Inhalt", arguments: ["\n", "\r\n", "\r"])
     func unicodeSourceLines(_ eol: String) {
         let first = "Anfang\u{2028}weiter\u{2029}😀\u{0085}Ende\(eol)"

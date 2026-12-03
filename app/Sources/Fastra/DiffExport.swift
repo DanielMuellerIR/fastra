@@ -27,6 +27,11 @@ enum DiffExportSnapshot {
         }
     }
 
+    var protectedIdentities: Set<FileIdentity> {
+        guard case .file(let request, _) = self, let review = request.reviewedFile else { return [] }
+        return Set([review.baselineIdentity, review.snapshot.identity].compactMap { $0 })
+    }
+
     func report() -> String {
         var lines = [L10n.string("Fastra — Differenzen-Liste"),
                      L10n.string("Bericht aus der fertigen Vergleichsbasis; gefaltete Zeilen ändern die Liste nicht."), ""]
@@ -46,7 +51,8 @@ enum DiffExportSnapshot {
         case .file(let request, let result):
             func source(_ side: FileDiffSide) -> String {
                 let location = side.path.map { " (\(quote($0)))" } ?? ""
-                let kind = side.text != nil ? L10n.string("Editorinhalt") : L10n.string("Datei")
+                let kind = side.text != nil && request.reviewedFile == nil
+                    ? L10n.string("Editorinhalt") : L10n.string("Datei")
                 return "\(quote(side.name))\(location) — \(kind)"
             }
             lines.append(L10n.format("Links: %@", source(request.left)))
@@ -102,29 +108,33 @@ enum DiffExportSnapshot {
 
 enum DiffExport {
     static func write(_ snapshot: DiffExportSnapshot, to destination: URL) throws {
-        try protectSources(snapshot.protectedSources, from: destination)
-        let data = Data(snapshot.report().utf8)
-        try protectSources(snapshot.protectedSources, from: destination)
+        try writeData(Data(snapshot.report().utf8), protecting: snapshot.protectedSources,
+                      to: destination, identities: snapshot.protectedIdentities)
+    }
+
+    static func writeData(_ data: Data, protecting sources: [URL], to destination: URL,
+                          identities: Set<FileIdentity> = [], protectionMessage: String? = nil) throws {
+        try protectSources(sources, from: destination, identities: identities, message: protectionMessage)
         try data.write(to: destination, options: .atomic)
     }
 
-    private static func protectSources(_ sources: [URL], from destination: URL) throws {
+    private static func protectSources(_ sources: [URL], from destination: URL,
+                                       identities: Set<FileIdentity> = [], message: String? = nil) throws {
         let target = destination.standardizedFileURL.resolvingSymlinksInPath()
-        func identity(_ url: URL) -> [UInt64]? {
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  let device = attributes[.systemNumber] as? NSNumber,
-                  let inode = attributes[.systemFileNumber] as? NSNumber else { return nil }
-            return [device.uint64Value, inode.uint64Value]
+        func rejected() -> NSError {
+            NSError(domain: "DiffExport", code: 1, userInfo: [NSLocalizedDescriptionKey: message ??
+                L10n.string("Der Bericht darf keine Vergleichsquelle überschreiben. Wähle eine andere Datei.")])
         }
-        let targetIdentity = identity(target)
+        let targetIdentity = FileIdentity(url: target)
+        if let targetIdentity, identities.contains(targetIdentity) { throw rejected() }
         for source in sources {
             let resolved = source.standardizedFileURL.resolvingSymlinksInPath()
-            if target == resolved || (targetIdentity != nil && targetIdentity == identity(resolved)) {
-                throw NSError(domain: "DiffExport", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: L10n.string("Der Bericht darf keine Vergleichsquelle überschreiben. Wähle eine andere Datei.")])
+            if target == resolved || (targetIdentity != nil && targetIdentity == FileIdentity(url: resolved)) {
+                throw rejected()
             }
         }
     }
+
 }
 
 /// Der Knopf kennt sein eigenes Fenster, auch in externen Vergleichsfenstern.

@@ -198,3 +198,59 @@ func computeWithTextSide() throws {
     #expect(document.result?.blocks.count == 1)
     #expect(document.result?.blocks.first?.kind == .changed)
 }
+
+@Test("Externe Prüfung zeigt Zeilenende und Unicode-Schreibweise in Ansicht und Bericht")
+func reviewedExternalTextDifferences() throws {
+    let dir = testTemporaryDirectory().appendingPathComponent("fastra-reviewed-diff-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("project.txt")
+    let before = "intro\nline ending\nanchor A\nCafé\nanchor B\nold\n"
+    let after = "intro\nline ending\r\nanchor A\nCafe\u{301}\nanchor B\nnew\n"
+    let beforeBytes = Data(before.utf8), afterBytes = Data(after.utf8)
+    try beforeBytes.write(to: url)
+    let baseline = FileSnapshot(data: beforeBytes, at: url)
+    let alias = dir.appendingPathComponent("baseline-link.txt")
+    try FileManager.default.linkItem(at: url, to: alias)
+    try afterBytes.write(to: url, options: .atomic)
+    let reviewed = FileSnapshot(data: afterBytes, at: url)
+    let request = FileDiffRequest(
+        left: .text(before, name: "Baseline", path: url.path),
+        right: .text(after, name: "Reviewed", path: url.path),
+        options: FileDiffOptions(),
+        reviewedFile: ReviewedProjectFile(root: dir, generation: 1, url: url, snapshot: reviewed,
+            baselineSHA256: baseline.sha256, baselineIdentity: baseline.identity)
+    )
+    let comparison = try Workspace.computeFileDiffDocument(request: request, isCancelled: { false })
+    let result = try #require(comparison.result)
+    #expect(result.blocks.compactMap { $0.afterLines?.lowerBound } == [2, 4, 6])
+    let output = DiffExportSnapshot.file(request, result)
+    let report = output.report()
+    #expect(report.contains("- 2 | line ending ⟦LF⟧"))
+    #expect(report.contains("+ 2 | line ending ⟦CRLF⟧"))
+    #expect(report.contains("- 4 | Café ⟦Caf\\u{E9}⟧"))
+    #expect(report.contains("+ 4 | Cafe\u{301} ⟦Cafe\\u{301}⟧"))
+    #expect(report.contains("+ 6 | new"))
+    #expect(throws: (any Error).self) { try DiffExport.write(output, to: alias) }
+    #expect(try Data(contentsOf: alias) == beforeBytes)
+    #expect(try Data(contentsOf: url) == afterBytes)
+}
+
+@Test("Externe Prüfung benennt geänderte Bytes bei gleich dekodiertem Text")
+func reviewedExternalRepresentationOnly() throws {
+    let root = testTemporaryDirectory()
+    let url = root.appendingPathComponent("bom.txt")
+    let text = "same text\n"
+    let before = FileSnapshot(data: Data(text.utf8), identity: nil)
+    let after = FileSnapshot(data: Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8), identity: nil)
+    let request = FileDiffRequest(
+        left: .text(text, name: "Baseline", path: url.path),
+        right: .text(text, name: "Reviewed", path: url.path),
+        options: FileDiffOptions(),
+        reviewedFile: ReviewedProjectFile(root: root, generation: 1, url: url, snapshot: after,
+            baselineSHA256: before.sha256, baselineIdentity: before.identity)
+    )
+    let comparison = try Workspace.computeFileDiffDocument(request: request, isCancelled: { false })
+    #expect(comparison.result == nil)
+    #expect(comparison.limitation == .changedFileRepresentation)
+}

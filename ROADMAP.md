@@ -4,9 +4,71 @@ Hier stehen nur offene Produktarbeit und bewusst zurückgestellte Grenzen.
 Erledigte Arbeit und historische Entscheidungen stehen in
 [CHANGELOG.md](CHANGELOG.md).
 
+## Linux-Kapazität und Abnahme
+
+- **Weitere Grenzen im echten Ablauf prüfen.** Ab 1.243.39 erklären beide
+  Pakete die Ausgabegrenze der Textsuche im Git-Verlauf. Das 15-Sekunden-
+  Limit wurde an 30.000 Commits in beiden Paketen erreicht. Der Git-Graph
+  zeigt auf beiden Plattformen bis zu 200 Commits. Linux erklärt beim
+  historischen Dateivergleich die Datei- und Rechengrenzen. Ab 1.243.51
+  unterstützt die Linux-Ordner- und Projektsuche 8 MiB je Datei. In beiden
+  Paketen sind Ersetzung und Rücknahme an dieser Größe geprüft. Ab 1.243.53
+  erklärt Linux auch die Grenze von 8 MiB für den vorgeschlagenen Text und
+  verweigert bei Überschreitung den gesamten Schreibvorgang. 1.243.54
+  erklärt auf beiden Plattformen das tatsächlich erreichte gemeinsame
+  Vorschau-Budget. Vier 8-MiB-Dateien wurden von beiden Paketen verarbeitet,
+  Linux auch sieben. In 1.243.59 kosteten sieben Vergleiche unter Linux
+  1,71 Sekunden, der vollständige GTK-Seitenaufbau 26,30 Sekunden.
+  In 1.243.60 verkürzte sich die sichtbare Prüfung aller sieben Seiten
+  von 34,55 auf 31,69 Sekunden. Ab 1.243.62 nutzt GTK bei ähnlichen
+  vollständigen Textfassungen ohne Zeilenzuordnung das vorhandene Layout
+  weiter. Der vollständige Neuaufbau stärker abweichender Fassungen
+  bleibt ein Ansatzpunkt. Vollständige Texte und die Bindung an den geprüften
+  Auftrag gehören zur Abnahme.
+  [Messungen und Grenzen](docs/TECHNICAL-DATA.md#wiederverwendung-des-textlayouts-unter-linux-mit-124362) · [Git-Graph und Objektvergleich](docs/TECHNICAL-DATA.md#git-graph-und-historischer-dateivergleich-ab-124345) · [Linux-Abnahmematrix](docs/linux-port/F00-MATRIX.md)
+
+## Schreiben und Änderungen prüfen
+
+- **Markdown-Quelltreue und lokale Ausgabe weiter prüfen.** Ab 1.243.26
+  erzeugt der HTML-Export auf beiden Plattformen wiederholbar dieselben
+  Bytes je Paket. Quelle und Schreibmodus behielten Tabelle, Link und Bild.
+  Der Wechsel zurück zur Quelle enthielt genau die visuelle Texteingabe.
+  Eine längere Quelle mit 96 Tabellen, eindeutigen Ankern und relativen
+  Verweisen wurde vollständig exportiert. Im PDF-Druck fehlen die Linkziele
+  auch unter WebKitGTK 2.54.3. Auf dem Mac funktionieren externe Linkziele;
+  der Abschnittslink braucht eine echte PDF-Zielposition. Die Linux-Probe
+  wiederholen, sobald eine verfügbare Runtime die PDF-Linkannotationen
+  unterstützt. Der Wechsel
+  des letzten Absatzes zur Überschrift erhält den Dateischluss. Ab 1.243.46
+  bleiben auch die Leerzeilen beim Nummerieren einer Liste vor einer
+  Linkdefinition erhalten. 1.243.55 bewahrt beim Nummerieren eines
+  verschachtelten Listeneintrags die übrigen Aufzählungszeichen und die
+  benachbarte Tabelle bytegleich. Ab 1.243.60 erhält auch das Ausrücken
+  des letzten einzeiligen Eintrags einer mit `7)` beginnenden Unterliste
+  die ursprünglichen Zeilen, wenn sie sich eindeutig zuordnen lassen.
+  Die Quelltreue komplexerer Listen mit Fortsetzungszeilen bleibt offen.
+  [HTML-Export](docs/TECHNICAL-DATA.md#lokaler-markdown-export-ab-124326) · [PDF-Linkprüfung](docs/TECHNICAL-DATA.md#linkziele-im-markdown-pdf-druck)
+- **Aktuelle Leistung belegen.** Auf beiden Plattformen bis zu denselben
+  sichtbaren Zuständen messen. Priorität haben der bedienbare visuelle
+  Markdown-Editor, die vollständige Ersetzungsvorschau und der navigierbare
+  Git-Diff. Den Korpus und die Messgrenzen zusammen mit den Zeiten festhalten.
+
+## 4D-Projekte
+
+- **Weitere lokale Komponenten bei 4D-Projektdiagnosen.** Ab 1.243.25 prüfen
+  beide Pakete gespeicherte Methoden mit direkt installierten interpretierten
+  `.4dbase`-Komponenten. Die Befunde sind nach Datei gruppiert und binden den
+  Quellsprung an den geprüften Stand. Ab 1.243.61 funktioniert das auf
+  macOS auch bei Projekten unter `/tmp`. Bei einer ausschließlich per
+  `dependencies.json` deklarierten Nachbarkomponente meldet tool4d 21.2
+  den freigegebenen Methodenaufruf auf beiden Plattformen als Fehler.
+  Diese Auflösung und Projekte mit mehr als 2.000 Quellen bleiben offen.
+  [Abnahme der 4D-Projektprüfung](docs/TECHNICAL-DATA.md#4d-projektdiagnosen-ab-124325)
+  [Lokale Komponenten deklarieren](https://developer.4d.com/docs/21/Project/components)
+
 ## Linux-Portierung
 
-Vorrang hat die optische Gleichheit mit der aktuellen Mac-Version. Die
+Abläufe und nutzbare Größen an die Mac-Version angleichen. Die
 Mac-Aufteilung von Hauptfenster und Suchfenster ist die Grundlage. Noch offen
 sind die übrigen Werkzeugfenster und die abschließende Schriftangleichung.
 Die [getrennten Größen für Oberfläche und Dokumenttext](docs/linux-port/F07-SOURCE-APPEARANCE.md#getrennte-größen-ab-12250) sind angebunden.
@@ -23,9 +85,8 @@ bei Mindestbreite und breit vergleichen; Funktionsprüfungen ersetzen die
 visuelle Abnahme nicht. Native Systemschriften, Dateiauswahl und vom
 Fenstermanager bestimmte Fensteraktionen bleiben einzeln zu bewerten.
 
-Die Linux-Version entsteht im bestehenden Repository mit eigenständiger
-Oberfläche und schrittweise gemeinsamem Rust-Kern; die native Mac-Oberfläche
-bleibt erhalten. Entscheidungstests, Arbeitspakete und Abnahmekriterien stehen im
+Die Linux-Version hat eine eigene GTK-Oberfläche und nutzt schrittweise
+einen gemeinsamen Rust-Kern mit der nativen Mac-App. Entscheidungstests, Arbeitspakete und Abnahmekriterien stehen im
 [Linux-Umsetzungsplan](docs/LINUX-PORT.md). Die Zusammenarbeit mit Poor Man's Text
 läuft über dessen lokale CLI. Die isolierte Entscheidungsphase ist im [Entscheidungsbericht](docs/LINUX-DECISION.md)
 festgehalten. Offen sind insbesondere vollständige Markdown-Parität,
@@ -57,22 +118,28 @@ Screenreader-, Wayland- und weitere Treiber-/Distributionsabnahme fehlen noch.
 
 ## Code-Erklärungen und Skriptbarkeit: weitere Etappen
 
-- Kurze, vorbereitete Code-Erklärungen und Commit-Reviews direkt in der
-  gewohnten Editorumgebung ermöglichen. Erklärbereich im selben Fenster;
-  ein separates Erklärfenster bleibt eine weitere Anordnung. Freie
-  Desktop-Texteinblendungen sind vorerst ausgeklammert.
-- Die [lokale Snapshot-Steuerung](docs/LOCAL-CONTROL.md) extern über AppleEvents
-  um feste Git-Quellen, Commit-Reviews
-  und benötigte Fensteranordnung erweitern; gespeicherte Abläufe nutzen
-  denselben semantischen Controller.
-- Quellen an konkrete Commits beziehungsweise überprüfbare Inhaltsstände
-  binden. Abläufe ohne LLM wiedergeben; eigenes Erkunden pausiert die Führung.
+- Ab 1.243.20 öffnet eine aus dem Projektmenü geladene Erklärung eine
+  ausdrücklich gewählte Projektdatei an der erklärten Stelle, wenn die
+  Originalbytes und der Editorpuffer übereinstimmen. Andere Bytes öffnen
+  einen Vergleich mit der gespeicherten Fassung. Offen sind eine gezielte
+  Auswahl der neuen Zielstelle direkt aus diesem Vergleich sowie portable
+  Erklärungen mit bereits hinterlegtem, prüfbarem Projektpfad.
+  [Abnahme auf Mac und Linux](docs/LOCAL-CONTROL.md#gespeicherte-codefrage-ab-11290)
+- Ab 1.243.29 öffnen Agenten und Nutzer ein [lokales Commit-Review](docs/COMMIT-REVIEW.md)
+  in einer eigenen schreibgeschützten Sitzung. Die bestehende Steuerung meldet
+  den ersten Befund erst als bereit, wenn seine Markierung sichtbar ist.
+  Das Paket bindet den Checkout, Parent und Commit, Blob-IDs und Prüfsummen.
+  Die Wiedergabe funktioniert nach Fortschritt des Branches und nach einem
+  Neustart ohne LLM.
+- Portable Pakete für weitere Checkouts brauchen eine überprüfbare
+  Neuzuordnung der Quellen. Weitere Fensteranordnungen und ein gesonderter
+  Erklärbereich bleiben mögliche Erweiterungen. Freie Desktop-Texteinblendungen
+  sind vorerst ausgeklammert.
 - Kleine App-Größe erhalten: native vorhandene Komponenten nutzen, keine
   KI-Runtime oder Medienpakete bündeln; Größenänderungen je Etappe messen.
-- Zuerst denselben kleinen Durchstich mit einer Codefrage und einem
-  Commit-Review erproben. Weitere Skriptbefehle nach tatsächlichem Nutzen
-  ergänzen; schreibende Automatisierung bleibt eine gesonderte Etappe mit
-  vollständiger Vorschau und den bestehenden Apply-Prüfungen.
+- Weitere Skriptbefehle nach tatsächlichem Nutzen ergänzen. Schreibende
+  Automatisierung bleibt eine gesonderte Etappe mit vollständiger Vorschau
+  und den bestehenden Apply-Prüfungen.
 
 Ziele, Schnittstellen-Etappen und Abnahmekriterien stehen in
 [Code-Erklärungen und Automatisierung](docs/CODE-EXPLANATIONS.md).
@@ -82,8 +149,7 @@ englische JXA-/CLI-Abnahme, echte Prozessneustarts und die Sichtprüfung bei
 400/900 pt. Auch die tatsächliche Maus-/Umschalt-Pfeil-, Menü- und
 ⌘W-Abnahme besteht in beiden Sprachen; zwei dirty Arbeitsfenster und ihre
 Einstellungen bleiben dabei unverändert.
-Parent→Commit-Reviews und weitere Quellen bleiben offen; die historische
-Timeout-Ursache wird getrennt weiter diagnostiziert.
+Die historische Timeout-Ursache wird getrennt weiter diagnostiziert.
 
 ## Jetzt
 
@@ -91,17 +157,16 @@ Timeout-Ursache wird getrennt weiter diagnostiziert.
   besitzen Hilfetexte; der Auslöser für zeitweise ausbleibende Tooltips im
   WYSIWYG-Modus ist noch nicht reproduzierbar belegt.
 
-- **Build-Reproduzierbarkeit: `Package.resolved` auf Drift prüfen.** Ein älterer
-  Prüfstand meldete, dass `app/build.sh` den nicht eingecheckten
-  SwiftLintPlugin-Pin 0.65.0 ergänzt. Ob das beim aktuellen Stand noch geschieht,
-  ist offen; die heutigen Checkout-Patches entfernen die Plugin-Abhängigkeit.
-  Nächster Schritt: in einer sauberen, isolierten Arbeitskopie den Ausgangsstand
-  von `app/Package.resolved` sichern, den regulären `app/build.sh`-Weg ausführen
-  und danach den Dateidiff samt Build-Ergebnis prüfen. Bleibt die Datei gleich,
-  den alten Befund mit diesem Gegenbeleg schließen. Entsteht ein Diff, zuerst
-  dessen tatsächliche Auflösungskette klären und anschließend den notwendigen
-  Pin einchecken oder die bewusste lokale Abweichung begründen. Keine
-  Abhängigkeitsänderung allein aufgrund des historischen Verdachts.
+- **Build-Reproduzierbarkeit: frische SwiftPM-Auflösung stabilisieren.**
+  Ein frischer isolierter Build löste SwiftLintPlugin 0.65.0 über die
+  Original-Manifeste von CodeEditSourceEditor und CodeEditTextView auf.
+  Erst danach entfernten die Checkout-Patches beide Plugin-Abhängigkeiten.
+  Die erzeugte `Package.resolved` enthielt weiterhin den Pin und einen
+  geänderten `originHash`. Mit bereits gepatchten Checkouts baute 1.243.57
+  erneut portabel und ließ die zuvor aus Git geholte `Package.resolved`
+  bytegleich. Als Nächstes eine Auflösung für frische Arbeitskopien prüfen,
+  die den erwarteten kalten und warmen Zustand eindeutig festlegt.
+  Referenz ist der reguläre Bundle-Build mit Portabilitätsprüfung.
 - **4D-Parameterhilfe/Typeahead: verbliebene Komponenten-/Plugin-Grenzen**
   (verbleibende Grenze nach der Komponentenmethoden-Unterstützung; diese ist mit
   v1.50.0 umgesetzt — Typeahead + Signaturhilfe aus `.4dbase`, `.4DZ` und

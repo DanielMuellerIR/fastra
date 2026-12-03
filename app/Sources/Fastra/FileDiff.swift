@@ -101,19 +101,22 @@ struct FileDiffRequest: Hashable, Identifiable, Sendable {
     let left: FileDiffSide
     let right: FileDiffSide
     let options: FileDiffOptions
+    let reviewedFile: ReviewedProjectFile?
 
-    init(left: FileDiffSide, right: FileDiffSide, options: FileDiffOptions) {
+    init(left: FileDiffSide, right: FileDiffSide, options: FileDiffOptions,
+         reviewedFile: ReviewedProjectFile? = nil) {
         self.id = UUID()
         self.left = left
         self.right = right
         self.options = options
+        self.reviewedFile = reviewedFile
     }
 
     /// Gleicher Vergleich (logische Quellen + Optionen), unabhängig von der
     /// `id` — Basis für „bestehenden Diff-Tab wiederverwenden statt stapeln".
     func matches(_ other: FileDiffRequest) -> Bool {
         left.matchesLogically(other.left) && right.matchesLogically(other.right)
-            && options == other.options
+            && options == other.options && (reviewedFile != nil) == (other.reviewedFile != nil)
     }
 }
 
@@ -156,6 +159,8 @@ enum FileDiffLimitation: Hashable, Error {
     /// Auch mit gemeinsamen Zeilenankern überschreiten die verbleibenden
     /// Unterschiedsbereiche das sichere Rechenbudget.
     case tooDifferent(limit: Int)
+    case changedFileRepresentation
+    case annotatedTextTooLarge
     /// Die Berechnung ist mit einem unerwarteten Fehler abgebrochen. Der
     /// Text ist die Systembeschreibung des Fehlers — besser als ein Tab, der
     /// für immer lädt.

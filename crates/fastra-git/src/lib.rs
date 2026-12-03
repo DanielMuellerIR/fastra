@@ -17,10 +17,11 @@ pub use fetch::{FetchPlan, FetchReport, FetchSelection, OperationLease, RemoteFe
 mod history;
 pub use history::{
     Commit, CommitChanges, HistoricalBlob, HistoricalChange, HistoricalPair, History,
+    MAX_HISTORY_SEARCH_MATCHES,
 };
 mod mutation;
 mod status;
-pub use mutation::{IndexAction, IndexPreview};
+pub use mutation::{ExternalIndexEdit, ExternalIndexUndo, IndexAction, IndexPreview, MAX_EXTERNAL_INDEX_FILES};
 pub use status::{parse_status, Change, ChangeKind, Status};
 use std::{
     ffi::OsString,
@@ -36,6 +37,9 @@ pub enum Error {
     Launch(String),
     InvalidPolicy,
     InvalidInput(&'static str),
+    HistoricalBlobTooLarge { actual_bytes: usize, maximum_bytes: usize },
+    ExternalIndexBlobTooLarge { path: RepoPath, actual_bytes: usize, maximum_bytes: usize },
+    ExternalIndexProjection(String),
     StaleRepository,
     StalePreview,
     IndexLocked,

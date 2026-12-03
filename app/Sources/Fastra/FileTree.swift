@@ -17,14 +17,14 @@ struct FileTreeNode: Identifiable, Hashable {
 enum FileTree {
     /// Listet die direkten Kinder eines Ordners, sortiert wie im Finder:
     /// Ordner zuerst, innerhalb der Gruppen alphabetisch (localizedStandard,
-    /// also „2" vor „10"). Versteckte Einträge (Punkt-Dateien, `.git` & Co.)
-    /// werden übersprungen. Fehler (kein Ordner, keine Rechte) → leere Liste.
-    static func children(of url: URL,
+    /// also „2" vor „10"). Versteckte Einträge sind standardmäßig ausgeblendet.
+    /// Fehler (kein Ordner, keine Rechte) → leere Liste.
+    static func children(of url: URL, includesHidden: Bool = false,
                          fileManager: FileManager = .default) -> [FileTreeNode] {
         guard let entries = try? fileManager.contentsOfDirectory(
             at: url,
             includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
+            options: includesHidden ? [] : [.skipsHiddenFiles]
         ) else {
             return []
         }

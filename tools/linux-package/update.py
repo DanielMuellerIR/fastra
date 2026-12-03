@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -17,15 +16,7 @@ import urllib.request
 
 sys.dont_write_bytecode = True
 
-REPOSITORY = "DanielMuellerIR/fastra"
-API = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
-MAX_PACKAGE = 512 * 1024 * 1024
-
-
-def version(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value):
-        raise ValueError("Invalid release version")
-    return tuple(map(int, value.split(".")))
+from feed import FEED, MAX_FEED, package_name, read_feed, version
 
 
 class HTTPSRedirect(urllib.request.HTTPRedirectHandler):
@@ -37,7 +28,7 @@ class HTTPSRedirect(urllib.request.HTTPRedirectHandler):
 
 def fetch(url, limit):
     request = urllib.request.Request(url, headers={
-        "User-Agent": "Fastra-Linux-Updater", "Accept": "application/vnd.github+json"})
+        "User-Agent": "Fastra-Linux-Updater", "Accept": "application/json"})
     with urllib.request.build_opener(HTTPSRedirect()).open(request, timeout=30) as response:
         data = response.read(limit + 1)
     if len(data) > limit:
@@ -45,29 +36,12 @@ def fetch(url, limit):
     return data
 
 
-def select_release(release, current):
-    if not isinstance(release, dict) or release.get("draft") is not False or release.get("prerelease") is not False:
-        raise ValueError("Expected a stable published release")
-    tag = release.get("tag_name", "")
-    candidate = tag.removeprefix("v")
+def select_release(manifest, current):
+    candidate = manifest["version"]
     if version(candidate) <= version(current):
         return {"status": "current"}
-    name = f"fastra-{candidate}-linux-x86_64.tar.gz"
-    assets = [asset for asset in release.get("assets", []) if asset.get("name") == name]
-    if not assets:
-        return {"status": "no-linux-package"}
-    if len(assets) != 1:
-        raise ValueError("Ambiguous Linux release asset")
-    asset = assets[0]
-    url = f"https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"
-    digest = asset.get("digest", "")
-    size = asset.get("size")
-    if (asset.get("browser_download_url") != url or asset.get("state") != "uploaded"
-            or not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
-            or type(size) is not int or not 0 < size <= MAX_PACKAGE):
-        raise ValueError("Invalid Linux release asset or missing GitHub SHA256 digest")
-    return {"status": "available", "version": candidate, "sha256": digest[7:],
-            "url": url, "name": name, "size": size}
+    return {"status": "available", "version": candidate, "sha256": manifest["sha256"],
+            "url": manifest["url"], "name": package_name(candidate), "size": manifest["size"]}
 
 
 def preferences_path():
@@ -144,7 +118,7 @@ def install(ticket, runtime, prefix, current):
                 digest.update(block)
                 output.write(block)
         if length != ticket["size"] or digest.hexdigest() != ticket["sha256"]:
-            raise ValueError("Update download does not match the GitHub SHA256 digest")
+            raise ValueError("Update download does not match the signed SHA256 digest")
         (directory / "SHA256SUMS").write_text(f"{ticket['sha256']}  {ticket['name']}\n")
         import install as installer
         import verify
@@ -189,12 +163,12 @@ def main():
             prefs["checked_at"] = time.time()
             save_preferences(prefs)
     try:
-        release = json.loads(fetch(API, 2 * 1024 * 1024))
+        raw = fetch(FEED, MAX_FEED)
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return {"status": "no-linux-package"}
         raise
-    ticket = select_release(release, current)
+    ticket = select_release(read_feed(raw), current)
     if args.action == "install":
         if ticket.get("version") != args.version or ticket.get("sha256") != args.sha256 or ticket["status"] != "available":
             raise ValueError("Approved release changed; check for updates again")

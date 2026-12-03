@@ -1,5 +1,7 @@
 Fastra for Linux
 
+Fastra is an open-source text editor with visual Markdown, source editing, Git projects, and file comparisons. Review the complete preview before applying multi-file replacements.
+
 Updates
 “Updates …” opens the update check. Active Linux user installations check the Fastra GitHub repository for stable releases once a day by default; automatic checks can be disabled there. GitHub receives the connection data needed for the request, no documents or hardware profile. Only a newer x86_64 Linux package with a GitHub SHA256 digest is offered. “Install update” downloads and verifies the complete package before switching versions atomically. The previous version is retained for rollback. The running session and unsaved documents stay open; quit Fastra normally and restart it afterwards. Unpublished Linux packages are not offered. Source builds, system packages and the optional toolkit channel use their original installation method.
 
@@ -22,6 +24,12 @@ Choose “All editable tabs” to inspect a complete before/after preview for ev
 
 File backups
 “File recovery …” opens a previously displayed transaction backup folder. Review the complete current/original contents and explicitly confirm restoration. If the final check finds that source files or the backup changed, Fastra clears the preview and requires a new inspection. Large or binary contents use complete paged hex views. Restoring checks every input again; affected unsaved editors block the action. Removing the backup is a separate explicit action after successful restoration and a final source check. Source files are retained.
+
+Reusing folder selections
+
+Check the folders in Current Folder Selection and choose Save Folder Selection…. The name appears under Saved Search Scope. Choose a saved scope to see and search its folders together. The selected scope persists across restarts. Missing and replaced folders remain in the list and block the search. Select the folders again and save a search scope to use the new locations. Remove Search Scope deletes the saved selection. An approved replacement and its undo stay bound to the reviewed files.
+
+After a complete folder search, Save matching files as a search scope saves the matching files under a name. This works without an open project. The scope shows the original query and the saved paths. Each new search reads the current contents of those exact files. Missing files and directories in their place block the search. Approve replacements again for the new search.
 
 Text operations and folding
 The “Text” menu contains line operations and Unicode transformations. No selection means the entire document. Line operations expand a selection to full lines. Sorting uses the displayed text locale: stable, numeric, case-sensitive and punctuation-sensitive. Equal sort keys retain their order. This does not promise the same order as Mac sorting. Upper/lower case and Titlecase use the system text locale shown in the menu. UI language does not change these text rules. Each text operation has one Undo action.
@@ -113,6 +121,8 @@ Open “Git …” under “Tools”, then “Stage / Unstage …”. Select ind
 
 A new file selection, changed files, a different branch/index or a switched document context requires a new preview. “Cancel” requests cancellation; it cannot undo an atomic publication that has already completed. Reload the current Git status when in doubt. Foreign Git lock files are never removed.
 
+The diff opened by “Review external changes …” lets you stage two blocks from one tracked UTF-8 file with LF. Select the first and choose “Mark Block for Joint Git Review”. Select the second and choose “Review Both Blocks for Git”. Confirm the complete index diff and stage both blocks together. “Undo Staging” restores the previous index in the same window. Changes to the working file, index or branch invalidate approval. Limits are 256 KiB and 8,192 lines per version and 32 MiB for the index.
+
 “Commit …” has its own preview of the complete validated index; index actions never automatically adopt or stage additional files. Configured external clean/process filters, index hooks, submodules, unresolved conflicts and large selections also require the Git CLI. Limits: 128 selected paths, 32 MiB per file, 64 MiB total and 2 MiB complete diff output. Preparation may create loose Git objects; the actual index changes only after approval. Index actions never start a Git network operation.
 
 Compare folders
@@ -168,6 +178,8 @@ Drop local files on the main window: each file opens in a tab; a folder opens th
 
 Git history and historical file pairs
 “Git … → Explore history …” shows the actual Git graph and up to 200 commits. Select a commit and explicitly choose the comparison parent for a merge commit. Root commits have an empty previous side. The complete change list includes renames and unambiguously displayed raw Linux paths. “Read selected file pair” shows both immutable blob versions side by side and the difference report with its commit/parent basis.
+
+History text search shows up to 2,000 matching commits and indicates when more matches exist. The Git command has 15 seconds, up to 2 MiB of output, and up to 64 KiB of diagnostics. Fastra shows the reason when a time or output budget is exceeded. Narrow the search to get a complete match list.
 This view is entirely read-only: no editor transfer, index/ref/file changes or network. Later working-tree changes do not alter a historical pair. “Reload history” updates the bounded commit list; missing objects or a replaced repository produce visible errors. A new selection invalidates the old pair. Cancellation or hiding the main window prevents late adoption.
 Limits: 200 commits, 2000 changed paths, 1 MiB per blob, 2 MiB CLI/report output, 15 seconds per CLI call. Binary data, invalid UTF-8, symlinks and submodules are shown by OID/mode/size rather than as text comparisons. Size/work limits produce no partial preview. Full errors remain scrollable under “Difference blocks”. Commits have their own dialog with a complete index preview.
 Missing objects in partial clones are never fetched automatically, including existing local Git read views; the actual Git error is shown instead.

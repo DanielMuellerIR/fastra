@@ -14,6 +14,8 @@ const MAX_INDEX: usize = 32 * 1024 * 1024;
 const MAX_FILES: usize = 128;
 const MAX_FILE: usize = 32 * 1024 * 1024;
 const MAX_TOTAL: usize = 64 * 1024 * 1024;
+pub const MAX_EXTERNAL_INDEX_FILES: usize = 3;
+const MAX_EXTERNAL_BLOB: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexAction {
@@ -33,6 +35,57 @@ pub struct IndexPreview {
     operation_output: GitOutput,
     before_tree: String,
     after_tree: String,
+    external_attributes: Option<Vec<Vec<u8>>>,
+    external_texts: Vec<[Vec<u8>; 2]>,
+    external_objects: Option<ExternalObjects>,
+}
+
+struct ExternalObjects {
+    temporary: tempfile::TempDir,
+    repository_objects: PathBuf,
+    identity: (u64, u64),
+    expected_blobs: Vec<Vec<u8>>,
+}
+
+fn external_object_environment(
+    temporary: &Path,
+    repository_objects: &Path,
+) -> [(OsString, OsString); 2] {
+    [
+        ("GIT_OBJECT_DIRECTORY".into(), temporary.join("objects").into_os_string()),
+        ("GIT_ALTERNATE_OBJECT_DIRECTORIES".into(), git_object_alternate(repository_objects)),
+    ]
+}
+
+fn git_object_alternate(path: &Path) -> OsString {
+    // Git trennt Alternates mit Doppelpunkten. C-Quotes erhalten den Rohpfad.
+    let mut quoted = vec![b'"'];
+    for &byte in path.as_os_str().as_bytes() {
+        match byte {
+            b'"' | b'\\' => quoted.extend_from_slice(&[b'\\', byte]),
+            b'\n' => quoted.extend_from_slice(b"\\n"),
+            b'\r' => quoted.extend_from_slice(b"\\r"),
+            _ => quoted.push(byte),
+        }
+    }
+    quoted.push(b'"');
+    OsString::from_vec(quoted)
+}
+
+pub struct ExternalIndexEdit<'a> {
+    pub path: &'a RepoPath,
+    pub expected_working: &'a [u8],
+    pub project_index: &'a dyn Fn(&[u8]) -> Result<Vec<u8>, Error>,
+}
+
+pub struct ExternalIndexUndo {
+    repository: Repository,
+    paths: Vec<RepoPath>,
+    head: Head,
+    original: Blob,
+    prepared: Vec<u8>,
+    files: Vec<ObservedFile>,
+    attributes: Vec<Vec<u8>>,
 }
 impl std::fmt::Debug for IndexPreview {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -61,6 +114,9 @@ impl IndexPreview {
     }
     pub fn diff(&self) -> &GitOutput {
         &self.diff
+    }
+    pub fn external_texts(&self) -> &[[Vec<u8>; 2]] {
+        &self.external_texts
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -516,6 +572,10 @@ impl Repository {
                 if output.exit_code == Some(1) && output.stderr.is_empty() => {}
             Err(e) => return Err(e),
         }
+        self.check_index_hook(policy, cancellation)
+    }
+
+    fn check_index_hook(&self, policy: Policy, cancellation: &Cancellation) -> Result<(), Error> {
         let configured = self.git.checked(
             &self.root,
             &[
@@ -643,6 +703,136 @@ impl Repository {
         policy: Policy,
         cancellation: &Cancellation,
     ) -> Result<IndexPreview, Error> {
+        self.prepare_index_inner(action, paths, policy, cancellation, None)
+    }
+
+    pub fn prepare_external_index(
+        &self,
+        path: &RepoPath,
+        expected_working: &[u8],
+        policy: Policy,
+        cancellation: &Cancellation,
+        project_index: impl Fn(&[u8]) -> Result<Vec<u8>, Error>,
+    ) -> Result<IndexPreview, Error> {
+        self.prepare_external_index_set(&[ExternalIndexEdit {
+            path, expected_working, project_index: &project_index,
+        }], policy, cancellation)
+    }
+
+    pub fn prepare_external_index_set(
+        &self,
+        edits: &[ExternalIndexEdit<'_>],
+        policy: Policy,
+        cancellation: &Cancellation,
+    ) -> Result<IndexPreview, Error> {
+        let paths: Vec<_> = edits.iter().map(|edit| edit.path.clone()).collect();
+        let distinct = paths.iter().map(RepoPath::bytes).collect::<std::collections::HashSet<_>>();
+        if !(1..=MAX_EXTERNAL_INDEX_FILES).contains(&paths.len()) || distinct.len() != paths.len() {
+            return Err(Error::InvalidInput("select up to three distinct external index paths"));
+        }
+        if edits.iter().any(|edit| edit.expected_working.len() > MAX_EXTERNAL_BLOB) {
+            return Err(Error::InvalidInput("external index file exceeds 256 KiB"));
+        }
+        self.prepare_index_inner(IndexAction::Stage, &paths, policy, cancellation, Some(edits))
+    }
+
+    fn external_attributes(&self, path: &RepoPath, policy: Policy, cancel: &Cancellation) -> Result<Vec<u8>, Error> {
+        for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"] {
+            match fs::symlink_metadata(self.git_dir.join(marker)) {
+                Ok(_) => return Err(Error::InvalidInput("finish the current Git operation before staging an external change")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io(error)),
+            }
+        }
+        let shared = self.read(&["rev-parse".into(), "--shared-index-path".into()], policy, cancel)?;
+        if !shared.stdout.iter().all(u8::is_ascii_whitespace) {
+            return Err(Error::InvalidInput("external index selection requires a non-split index"));
+        }
+        let flags = self.read(&["ls-files".into(), "-v".into(), "-z".into(), "--".into(), path.argument()], policy, cancel)?;
+        if flags.stdout.strip_prefix(b"H ").and_then(|bytes| bytes.strip_suffix(b"\0")) != Some(path.bytes()) {
+            return Err(Error::InvalidInput("external index selection cannot replace skip-worktree or assume-unchanged entries"));
+        }
+        let names = ["filter", "ident", "working-tree-encoding", "text", "eol"];
+        let mut arguments = vec!["check-attr".into(), "-z".into()];
+        arguments.extend(names.into_iter().map(OsString::from));
+        arguments.extend(["--".into(), path.argument()]);
+        let bytes = self.read(&arguments, policy, cancel)?.stdout;
+        let mut fields = bytes.split(|byte| *byte == 0);
+        for name in names {
+            if fields.next() != Some(path.bytes()) || fields.next() != Some(name.as_bytes())
+                || !matches!(fields.next(), Some(b"unspecified" | b"unset")) {
+                return Err(Error::InvalidInput("external index selection needs plain text without Git conversion attributes"));
+            }
+        }
+        if fields.next() != Some(b"".as_slice()) || fields.next().is_some() {
+            return Err(Error::MalformedOutput("external index attributes"));
+        }
+        Ok(bytes)
+    }
+
+    fn object_directory(&self, policy: Policy, cancel: &Cancellation) -> Result<PathBuf, Error> {
+        let output = self.read(&[
+            "rev-parse".into(), "--path-format=absolute".into(), "--git-path".into(), "objects".into(),
+        ], policy, cancel)?;
+        output_path(&output.stdout)
+    }
+
+    fn write_external_index_record(
+        &self, temp: &Path, edit: &ExternalIndexEdit<'_>,
+        run: impl Fn(&[OsString]) -> Result<GitOutput, Error>,
+    ) -> Result<(GitOutput, [Vec<u8>; 2], Vec<u8>), Error> {
+        let path = edit.path;
+        let entries = run(&["ls-files".into(), "--stage".into(), "-z".into(), "--".into(), path.argument()])?.stdout;
+        let Some(tab) = entries.iter().position(|&byte| byte == b'\t') else {
+            return Err(Error::MalformedOutput("external index record"));
+        };
+        let head = &entries[..tab];
+        let raw_path = &entries[tab + 1..];
+        let fields = head.split(|&byte| byte == b' ').collect::<Vec<_>>();
+        if fields.len() != 3 || !matches!(fields[0], b"100644" | b"100755") || fields[2] != b"0"
+            || raw_path.strip_suffix(b"\0") != Some(path.bytes()) {
+            return Err(Error::InvalidInput("external index selection needs one regular tracked file"));
+        }
+        check_oid(fields[1])?;
+        let oid = OsString::from_vec(fields[1].to_vec());
+        let size = run(&["cat-file".into(), "-s".into(), oid.clone()])?.stdout;
+        let size = std::str::from_utf8(&size).ok().and_then(|s| s.trim_end().parse::<usize>().ok())
+            .ok_or(Error::MalformedOutput("external index blob size"))?;
+        if size > MAX_EXTERNAL_BLOB {
+            return Err(Error::ExternalIndexBlobTooLarge {
+                path: path.clone(),
+                actual_bytes: size,
+                maximum_bytes: MAX_EXTERNAL_BLOB,
+            });
+        }
+        let original = run(&["cat-file".into(), "blob".into(), oid])?.stdout;
+        if original.len() != size { return Err(Error::StalePreview); }
+        let projected = (edit.project_index)(&original)?;
+        if projected.len() > MAX_EXTERNAL_BLOB || projected == original {
+            return Err(Error::InvalidInput("invalid projected external index blob"));
+        }
+        let input = temp.join("external-blob");
+        fs::write(&input, &projected).map_err(io)?;
+        let output = run(&["hash-object".into(), "-w".into(), "--no-filters".into(), "--".into(), input.into()])?.stdout;
+        let oid = output.strip_suffix(b"\n").ok_or(Error::MalformedOutput("external index blob ID"))?;
+        check_oid(oid)?;
+        let mut record = fields[0].to_vec();
+        record.extend_from_slice(b",");
+        record.extend_from_slice(oid);
+        record.extend_from_slice(b",");
+        record.extend_from_slice(path.bytes());
+        let output = run(&["update-index".into(), "--cacheinfo".into(), OsString::from_vec(record)])?;
+        Ok((output, [original, projected], oid.to_vec()))
+    }
+
+    fn prepare_index_inner(
+        &self,
+        action: IndexAction,
+        paths: &[RepoPath],
+        policy: Policy,
+        cancellation: &Cancellation,
+        external: Option<&[ExternalIndexEdit<'_>]>,
+    ) -> Result<IndexPreview, Error> {
         let policy = Policy {
             stdout_bytes: policy.stdout_bytes.min(2 * 1024 * 1024),
             stderr_bytes: policy.stderr_bytes.min(512 * 1024),
@@ -652,39 +842,53 @@ impl Repository {
         if paths.is_empty() || paths.len() > MAX_FILES {
             return Err(Error::InvalidInput("select 1 to 128 changed files"));
         }
-        self.check_stage_extensions(policy, cancellation)?;
+        if external.is_some() {
+            self.check_index_hook(policy, cancellation)?;
+        } else {
+            self.check_stage_extensions(policy, cancellation)?;
+        }
         let dir = directory(self)?;
         let original = index(&dir, cancellation)?;
-        let status = self.status(policy, cancellation)?.value;
-        if status
-            .changes
-            .iter()
-            .any(|change| matches!(change.kind, ChangeKind::Unmerged))
-        {
-            return Err(Error::InvalidInput(
-                "resolve index conflicts with Git before staging here",
-            ));
-        }
         let head = self.mutation_head(policy, cancellation)?;
-        let mut selected = Vec::new();
-        for path in paths {
-            let change = status
-                .changes
-                .iter()
-                .find(|x| x.path == *path)
-                .ok_or(Error::StalePreview)?;
-            if matches!(change.kind, ChangeKind::Ignored) {
-                return Err(Error::InvalidInput("ignored paths are not stageable here"));
+        let (selected, external_attributes) = if external.is_some() {
+            let oid = head.oid.as_ref().ok_or(Error::InvalidInput("external index selection needs an existing commit"))?;
+            let conflicted = self.read(&["ls-files".into(), "--unmerged".into(), "-z".into()], policy, cancellation)?;
+            if !conflicted.stdout.is_empty() {
+                return Err(Error::InvalidInput("resolve index conflicts with Git before staging here"));
             }
-            if !selected.contains(path) {
-                selected.push(path.clone());
+            let mut attributes = Vec::new();
+            for path in paths {
+                let tracked = self.read(&[
+                    "ls-tree".into(), "-z".into(), OsString::from_vec(oid.clone()), "--".into(), path.argument()
+                ], policy, cancellation)?.stdout;
+                if !tracked.starts_with(b"100644 blob ") && !tracked.starts_with(b"100755 blob ") {
+                    return Err(Error::InvalidInput("external index selection needs a regular tracked file"));
+                }
+                attributes.push(self.external_attributes(path, policy, cancellation)?);
             }
-            if let ChangeKind::RenameOrCopy { original, .. } = &change.kind {
-                if !selected.contains(original) {
-                    selected.push(original.clone());
+            (paths.to_vec(), Some(attributes))
+        } else {
+            let status = self.status(policy, cancellation)?.value;
+            if status.changes.iter().any(|change| matches!(change.kind, ChangeKind::Unmerged)) {
+                return Err(Error::InvalidInput("resolve index conflicts with Git before staging here"));
+            }
+            let mut selected = Vec::new();
+            for path in paths {
+                let change = status.changes.iter().find(|x| x.path == *path).ok_or(Error::StalePreview)?;
+                if matches!(change.kind, ChangeKind::Ignored) {
+                    return Err(Error::InvalidInput("ignored paths are not stageable here"));
+                }
+                if !selected.contains(path) {
+                    selected.push(path.clone());
+                }
+                if let ChangeKind::RenameOrCopy { original, .. } = &change.kind {
+                    if !selected.contains(original) {
+                        selected.push(original.clone());
+                    }
                 }
             }
-        }
+            (selected, None)
+        };
         if selected.len() > MAX_FILES {
             return Err(Error::InvalidInput(
                 "expanded rename selection exceeds 128 paths",
@@ -693,8 +897,13 @@ impl Repository {
         let mut files = Vec::new();
         let mut ancestry_cache = AncestryCache::default();
         let mut total = 0usize;
-        for path in &selected {
+        for (number, path) in selected.iter().enumerate() {
             let observed = observe(self, path, cancellation, &mut ancestry_cache)?;
+            if let Some(edits) = external {
+                if !matches!(&observed.state, FileState::Regular(blob) if blob.bytes == edits[number].expected_working) {
+                    return Err(Error::StalePreview);
+                }
+            }
             if let FileState::Regular(blob) = &observed.state {
                 total += blob.bytes.len();
             }
@@ -703,15 +912,27 @@ impl Repository {
             }
             files.push(observed);
         }
-        let temp = tempfile::Builder::new()
-            .prefix("fastra-index-")
-            .tempdir_in(&self.git_dir)
-            .map_err(io)?;
-        let private = temp.path().join("index");
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("fastra-index-");
+        let temporary = if external.is_some() {
+            builder.tempdir()
+        } else {
+            builder.tempdir_in(&self.git_dir)
+        }.map_err(io)?;
+        let private = temporary.path().join("index");
         if let Some(blob) = &original {
             fs::write(&private, &blob.bytes).map_err(io)?;
         }
-        let env = [(OsString::from("GIT_INDEX_FILE"), private.into_os_string())];
+        let mut env = vec![(OsString::from("GIT_INDEX_FILE"), private.into_os_string())];
+        let repository_objects = if external.is_some() {
+            let path = self.object_directory(policy, cancellation)?;
+            let identity = identity(&path)?;
+            fs::create_dir(temporary.path().join("objects")).map_err(io)?;
+            env.extend(external_object_environment(temporary.path(), &path));
+            Some((path, identity))
+        } else {
+            None
+        };
         let run = |args: &[OsString]| {
             self.git
                 .checked_env(&self.root, args, policy, cancellation, &env)
@@ -749,7 +970,20 @@ impl Repository {
         for file in &files {
             file.verify_ancestry(cancellation)?;
         }
-        let operation_output = run(&arguments)?;
+        let mut external_texts = Vec::new();
+        let mut expected_blobs = Vec::new();
+        let operation_output = if let Some(edits) = external {
+            let mut output = None;
+            for edit in edits {
+                let (result, text, oid) = self.write_external_index_record(temporary.path(), edit, run)?;
+                external_texts.push(text);
+                expected_blobs.push(oid);
+                output = Some(result);
+            }
+            output.expect("validated nonempty external selection")
+        } else {
+            run(&arguments)?
+        };
         for file in &files {
             file.verify_ancestry(cancellation)?;
         }
@@ -768,19 +1002,9 @@ impl Repository {
         if before == after {
             return Err(Error::InvalidInput("selection does not change the index"));
         }
-        let diff = run(&[
-            "diff".into(),
-            "--binary".into(),
-            "--full-index".into(),
-            "--no-ext-diff".into(),
-            "--no-textconv".into(),
-            "--no-color".into(),
-            before.clone().into(),
-            after.clone().into(),
-            "--".into(),
-        ])?;
+        let diff = run(&index_diff_arguments(&before, &after, external.is_some()))?;
         let prepared = regular(
-            File::open(temp.path().join("index")).map_err(io)?,
+            File::open(temporary.path().join("index")).map_err(io)?,
             MAX_INDEX,
             cancellation,
         )?
@@ -797,6 +1021,9 @@ impl Repository {
                 return Err(Error::StalePreview);
             }
         }
+        let external_objects = repository_objects.map(|(repository_objects, identity)| ExternalObjects {
+            temporary, repository_objects, identity, expected_blobs,
+        });
         Ok(IndexPreview {
             action,
             repository: self.clone(),
@@ -809,6 +1036,9 @@ impl Repository {
             operation_output,
             before_tree: before,
             after_tree: after,
+            external_attributes,
+            external_texts,
+            external_objects,
         })
     }
     fn verify_preview(
@@ -830,7 +1060,21 @@ impl Repository {
             }
         }
         self.verify(policy, cancellation)?;
-        self.check_stage_extensions(policy, cancellation)?;
+        if let Some(expected) = &preview.external_attributes {
+            let objects = preview.external_objects.as_ref().ok_or(Error::StalePreview)?;
+            if self.object_directory(policy, cancellation)? != objects.repository_objects
+                || identity(&objects.repository_objects)? != objects.identity {
+                return Err(Error::StalePreview);
+            }
+            self.check_index_hook(policy, cancellation)?;
+            for (path, attributes) in preview.paths.iter().zip(expected) {
+                if self.external_attributes(path, policy, cancellation)? != *attributes {
+                    return Err(Error::StalePreview);
+                }
+            }
+        } else {
+            self.check_stage_extensions(policy, cancellation)?;
+        }
         Ok(())
     }
     pub fn apply_index(
@@ -839,45 +1083,117 @@ impl Repository {
         policy: Policy,
         cancellation: &Cancellation,
     ) -> Result<(), Error> {
+        self.publish_index(&preview, policy, cancellation)
+    }
+
+    pub fn apply_external_index(
+        &self, preview: IndexPreview, policy: Policy, cancellation: &Cancellation,
+    ) -> Result<ExternalIndexUndo, Error> {
+        if preview.external_attributes.is_none() || preview.index.is_none() {
+            return Err(Error::InvalidInput("expected an external index preview"));
+        }
+        self.publish_index(&preview, policy, cancellation)?;
+        Ok(ExternalIndexUndo {
+            repository: preview.repository,
+            paths: preview.paths,
+            head: preview.head,
+            original: preview.index.expect("validated external index"),
+            prepared: preview.prepared,
+            files: preview.files,
+            attributes: preview.external_attributes.expect("validated external attributes"),
+        })
+    }
+
+    pub fn undo_external_index(
+        &self, undo: &ExternalIndexUndo, policy: Policy, cancellation: &Cancellation,
+    ) -> Result<(), Error> {
         let _operation = self.try_operation()?;
-        if self.root != preview.repository.root
-            || self.git_dir != preview.repository.git_dir
-            || self.root_identity != preview.repository.root_identity
-            || self.git_identity != preview.repository.git_identity
-        {
+        self.match_index_repository(&undo.repository)?;
+        self.verify(policy, cancellation)?;
+        let lock = IndexLock::acquire(directory(self)?)?;
+        let current = index(&lock.directory, cancellation)?.ok_or(Error::StalePreview)?;
+        if current.bytes != undo.prepared { return Err(Error::StalePreview); }
+        let validate = |dir: &File| {
+            if self.mutation_head(policy, cancellation)? != undo.head
+                || index(dir, cancellation)?.as_ref() != Some(&current) {
+                return Err(Error::StalePreview);
+            }
+            let mut ancestry_cache = AncestryCache::default();
+            for ((path, file), attributes) in undo.paths.iter().zip(&undo.files).zip(&undo.attributes) {
+                file.verify_ancestry(cancellation)?;
+                if self.external_attributes(path, policy, cancellation)? != *attributes
+                    || observe(self, path, cancellation, &mut ancestry_cache)? != *file {
+                    return Err(Error::StalePreview);
+                }
+            }
+            self.verify(policy, cancellation)?;
+            self.check_index_hook(policy, cancellation)
+        };
+        validate(&lock.directory)?;
+        lock.publish(&undo.original.bytes, Some(undo.original.stamp.mode), cancellation, validate)
+    }
+
+    fn match_index_repository(&self, repository: &Repository) -> Result<(), Error> {
+        if self.root != repository.root || self.git_dir != repository.git_dir
+            || self.root_identity != repository.root_identity || self.git_identity != repository.git_identity {
             return Err(Error::StaleRepository);
         }
+        Ok(())
+    }
+
+    fn publish_index(
+        &self,
+        preview: &IndexPreview,
+        policy: Policy,
+        cancellation: &Cancellation,
+    ) -> Result<(), Error> {
+        let _operation = self.try_operation()?;
+        self.match_index_repository(&preview.repository)?;
         cancelled(cancellation)?;
         self.verify(policy, cancellation)?;
         let lock = IndexLock::acquire(directory(self)?)?;
-        self.verify_preview(&preview, &lock.directory, policy, cancellation)?;
-        // Vorbereitete lose Objekte könnten durch eine externe aggressive GC verschwunden sein.
-        let verified_diff = self.read(
-            &[
-                "diff".into(),
-                "--binary".into(),
-                "--full-index".into(),
-                "--no-ext-diff".into(),
-                "--no-textconv".into(),
-                "--no-color".into(),
-                preview.before_tree.clone().into(),
-                preview.after_tree.clone().into(),
-                "--".into(),
-            ],
-            policy,
-            cancellation,
-        )?;
+        self.verify_preview(preview, &lock.directory, policy, cancellation)?;
+        // Fremde GC oder ein geänderter privater Objektbestand entwerten die Vorschau.
+        let arguments = index_diff_arguments(&preview.before_tree, &preview.after_tree, preview.external_attributes.is_some());
+        let verified_diff = if let Some(objects) = &preview.external_objects {
+            let env = external_object_environment(objects.temporary.path(), &objects.repository_objects);
+            self.git.checked_env(&self.root, &arguments, policy, cancellation, &env)?
+        } else {
+            self.read(&arguments, policy, cancellation)?
+        };
         if verified_diff.stdout != preview.diff.stdout {
             return Err(Error::StalePreview);
         }
         cancelled(cancellation)?;
+        if let Some(objects) = &preview.external_objects {
+            if preview.external_texts.len() != objects.expected_blobs.len() {
+                return Err(Error::StalePreview);
+            }
+            let input = objects.temporary.path().join("external-blob");
+            let env = [("GIT_OBJECT_DIRECTORY".into(), objects.repository_objects.clone().into_os_string())];
+            for ([_, projected], expected) in preview.external_texts.iter().zip(&objects.expected_blobs) {
+                cancelled(cancellation)?;
+                fs::write(&input, projected).map_err(io)?;
+                let output = self.git.checked_env(&self.root, &[
+                    "hash-object".into(), "-w".into(), "--no-filters".into(), "--".into(), input.as_os_str().to_owned(),
+                ], policy, cancellation, &env)?;
+                if output.stdout.strip_suffix(b"\n") != Some(expected.as_slice()) {
+                    return Err(Error::StalePreview);
+                }
+            }
+        }
         lock.publish(
             &preview.prepared,
             preview.index.as_ref().map(|i| i.stamp.mode),
             cancellation,
-            |directory| self.verify_preview(&preview, directory, policy, cancellation),
+            |directory| self.verify_preview(preview, directory, policy, cancellation),
         )
     }
+}
+
+fn index_diff_arguments(before: &str, after: &str, plain_text: bool) -> Vec<OsString> {
+    ["diff", if plain_text { "--text" } else { "--binary" }, "--full-index", "--no-ext-diff",
+     "--no-textconv", "--no-color", before, after, "--"].into_iter().map(OsString::from).collect()
 }
 
 // Derselbe gehaltene Dateibaum schützt Index-, Wechsel- und Pullvorschauen.

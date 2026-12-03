@@ -72,6 +72,17 @@ struct FileLocationTests {
         #expect(conflicts == 0)
     }
 
+    @Test("Ein als Projekt geöffneter symbolischer Link bindet an die Zielwurzel")
+    func projectAliasUsesTargetRoot() throws {
+        let (root, directory) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let alias = root.appendingPathComponent("Projektverweis", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: directory)
+        let workspace = Workspace()
+        workspace.openProject(at: alias)
+        #expect(workspace.projectURL == directory.canonicalFileURL)
+    }
+
     @Test("Projekt- und Elternordner folgen Umbenennungen auch ohne offene Dateien", arguments: [false, true])
     func renameDirectory(_ withDocuments: Bool) async throws {
         let (root, directory) = try fixture()

@@ -13,7 +13,7 @@ public enum ControlProtocol {
     public static let maximumSessions = 16
     public static let maximumOuterArchiveBytes = 67_108_864
     public static let sourceSnapshotTextEncodings = ["utf-8", "utf-16-le", "utf-16-be", "windows-1252", "iso-8859-1", "mac-roman"]
-    public static let operations = ["capabilities", "objects", "snapshot", "sourceSnapshot", "explanation", "status", "cancel", "navigate", "close"]
+    public static let operations = ["capabilities", "objects", "snapshot", "sourceSnapshot", "explanation", "commitReview", "status", "cancel", "navigate", "close"]
     public static func endpoint(bundleIdentifier: String) -> String {
         "\(bundleIdentifier).control.v1.\(getuid())"
     }
@@ -39,6 +39,11 @@ public struct ControlCapabilities: Codable, Equatable {
     public var maximumExplanationSteps: Int? = 5
     public var maximumExplanationTotalSourceBytes: Int? = 1_048_576
     public var explanationEncodings: [String]? = ["utf8"]
+    public var commitReviewSchemaVersion: Int? = 1
+    public var maximumCommitReviewFindings: Int? = 12
+    public var maximumCommitReviewFiles: Int? = 8
+    public var maximumCommitReviewChanges: Int? = 128
+    public var maximumCommitReviewTotalSourceBytes: Int? = 2_097_152
     public var maximumSessions = ControlProtocol.maximumSessions
     public var runtimeID: UUID?
     public var productVersion: String?
@@ -56,6 +61,11 @@ public struct ControlFailure: Error, Codable, Equatable {
     public static let unsupported = Self("unsupported", "This control operation or protocol is not supported.", -1708)
     public static let invalidID = Self("invalidID", "The runtime object no longer exists or belongs to another app run.", -1728)
     public static let stale = Self("stale", "The expected source or document binding does not match.")
+    public static let invalidReview = Self("invalidReview", "The commit review manifest is invalid.", -1700)
+    public static let reviewRepository = Self("reviewRepository", "The local checkout or Git directory does not match the review package.")
+    public static let reviewParent = Self("reviewParent", "The chosen parent is not a parent of the reviewed commit.")
+    public static let reviewSource = Self("reviewSource", "A review source is missing, is not a regular UTF-8 Git blob or does not match the chosen comparison.")
+    public static let reviewLimit = Self("reviewLimit", "The commit review exceeds its package or comparison limits.")
     public static let invalidRange = Self("invalidRange", "The selection must be within the text and on complete character boundaries.")
     public static let source = Self("sourceUnavailable", "The source is unavailable or is not supported bounded text.")
     public static let capacity = Self("capacity", "The control session or job limit has been reached.")
@@ -133,7 +143,7 @@ public struct ControlRequest: Codable, Equatable {
         switch operation {
         case "snapshot": expected = ["path", "sha256", "location", "length"]
         case "sourceSnapshot": expected = ["path", "sha256", "location", "length", "provenance"]
-        case "explanation": expected = ["path"]
+        case "explanation", "commitReview": expected = ["path"]
         case "navigate": expected = ["sessionID", "documentID", "sha256", "location", "length"]
         case "status", "cancel": expected = ["jobID"]
         case "close": expected = ["sessionID"]
@@ -205,6 +215,24 @@ public struct ControlObject: Codable, Equatable {
     }
 }
 
+public struct ControlReviewPosition: Codable, Equatable, Sendable {
+    public let commitOID: String
+    public let parentOID: String?
+    public let path: String
+    public let side: String
+    public let blobOID: String
+    public let finding: Int
+
+    public init(commitOID: String, parentOID: String?, path: String, side: String, blobOID: String, finding: Int) {
+        self.commitOID = commitOID
+        self.parentOID = parentOID
+        self.path = path
+        self.side = side
+        self.blobOID = blobOID
+        self.finding = finding
+    }
+}
+
 public struct ControlJob: Codable, Equatable {
     public var id: UUID
     public var requestID: UUID
@@ -221,6 +249,7 @@ public struct ControlJob: Codable, Equatable {
     public var error: ControlFailure?
     public var provenance: ControlSourceProvenance?
     public var adopted: Bool?
+    public var reviewPosition: ControlReviewPosition?
     public init(id: UUID, requestID: UUID, sessionID: UUID, windowID: UUID, documentID: UUID) {
         self.id = id; self.requestID = requestID; self.sessionID = sessionID
         self.windowID = windowID; self.documentID = documentID; state = "accepted"

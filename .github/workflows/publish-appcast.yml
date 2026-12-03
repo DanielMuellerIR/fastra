@@ -12,7 +12,7 @@ on:
       runner:
         description: macOS-Runner für die Appcast-Erzeugung
         type: choice
-        default: macos-15
+        default: macos-26-intel
         options:
           - macos-15
           - macos-26
@@ -26,7 +26,8 @@ concurrency:
 
 jobs:
   appcast:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name != 'linux-stable'
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     permissions:
       contents: read
     outputs:
@@ -41,12 +42,24 @@ jobs:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
     steps:
+      - name: Release-Tag prüfen
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "FEHLER: Ungültiges Release-Tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+
       # Fremde Actions sind auf den vollständigen Commit fixiert, nicht auf
       # ein Hauptversions-Tag. Ein Tag lässt sich verschieben; ein Commit
       # nicht. Der Kommentar nennt die Version, damit ein bewusstes Update
       # lesbar bleibt.
       - name: Quelltext auschecken
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ format('refs/tags/{0}', github.event.release.tag_name || inputs.tag) }}
+          persist-credentials: false
 
       - name: Release-DMG und Release Notes laden
         shell: bash
@@ -65,6 +78,23 @@ jobs:
           # Gleicher Basisname: generate_appcast ordnet die Markdown-Datei dem DMG zu.
           gh release view "$RELEASE_TAG" --json body --jq .body > "${dmgs[0]%.dmg}.md"
 
+      - name: Linux-Releasepaket prüfen
+        if: hashFiles('tools/linux-package/feed.py') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="fastra-${RELEASE_TAG#v}-linux-x86_64.tar.gz"
+          linux_dir="$RUNNER_TEMP/fastra-linux-release"
+          gh release download "$RELEASE_TAG" --pattern "$package" --pattern SHA256SUMS --dir "$linux_dir"
+          PYTHONPATH=tools/linux-package python3 -B - "$linux_dir" "$package" <<'PY'
+          import sys
+          from pathlib import Path
+          from verify import checksums
+
+          checksums(Path(sys.argv[1]), selected=sys.argv[2])
+          PY
+          echo "LINUX_UPDATE_PACKAGE=$linux_dir/$package" >> "$GITHUB_ENV"
+
       # Der Sparkle-Schlüssel darf nur ein Release autorisieren, dessen von
       # Apple bestätigtes DMG tatsächlich die erwartete Fastra-Version enthält.
       # Diese Prüfung läuft vor dem Laden des Signierwerkzeugs und ohne Secret.
@@ -81,10 +111,6 @@ jobs:
           fi
           dmg="${dmgs[0]}"
 
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "FEHLER: Ungültiges Release-Tag: $RELEASE_TAG" >&2
-            exit 1
-          fi
           expected_version="${RELEASE_TAG#v}"
           if [[ "$(basename "$dmg")" != "Fastra-${expected_version}.dmg" ]]; then
             echo "FEHLER: DMG-Dateiname passt nicht zu $RELEASE_TAG." >&2
@@ -158,7 +184,7 @@ jobs:
             "https://github.com/sparkle-project/Sparkle/releases/download/$sparkle_version/Sparkle-for-Swift-Package-Manager.zip" \
             --output "$archive"
           printf '%s  %s\n' "$sparkle_sha256" "$archive" | shasum -a 256 --check
-          unzip -q "$archive" bin/generate_appcast -d "$tool_dir"
+          unzip -q "$archive" bin/generate_appcast bin/sign_update -d "$tool_dir"
           tool="$tool_dir/bin/generate_appcast"
           if [[ ! -x "$tool" ]]; then
             echo "FEHLER: Sparkles generate_appcast wurde nicht gefunden." >&2
@@ -190,6 +216,17 @@ jobs:
             "$PWD/update"
 
           xmllint --noout site/appcast.xml
+
+          if [[ -n "${LINUX_UPDATE_PACKAGE:-}" ]]; then
+            export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+            if [[ "$(openssl version)" != "OpenSSL 3."* ]]; then
+              echo "FEHLER: Für die Linux-Feed-Prüfung ist OpenSSL 3 erforderlich." >&2
+              exit 1
+            fi
+            printf '%s' "$SPARKLE_PRIVATE_KEY" | python3 -B tools/linux-package/feed.py \
+              "$LINUX_UPDATE_PACKAGE" "${RELEASE_TAG#v}" site/linux-feed.json \
+              --signer "$(dirname "$tool")/sign_update" --key-stdin
+          fi
 
       # Ein neuer Signierlauf erhält einen eigenen Namen. Wird nur das Deployment
       # wiederholt, verwendet es den Namen des bereits hochgeladenen Artefakts.

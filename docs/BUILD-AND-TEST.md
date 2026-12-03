@@ -2327,11 +2327,35 @@ Aktive Benutzerinstallationen bieten „Updates …“ und eine abschaltbare tä
 Prüfung des stabilen Releases aus `DanielMuellerIR/fastra`. Quellbuilds starten
 keine automatische Netzwerkprüfung. Systeminstallationen und der optionale
 Toolkitkanal werden weiter über ihren ursprünglichen Installationsweg gepflegt.
-Nur ein neueres `fastra-VERSION-linux-x86_64.tar.gz` mit vollständigem
-GitHub-SHA256-Digest, erwarteter Adresse und begrenzter Größe wird angeboten.
-Die Vertrauensquelle ist GitHubs HTTPS-Release-API; das ist keine zusätzliche
-unabhängige OpenPGP-Signatur. Der manuelle Installer behält `--key` bei.
+Der Kanal `linux-stable` liefert `linux-feed.json`. Das signierte Manifest
+bindet Fastra, Linux x86_64, Pakettyp, Version, URL, Größe und SHA-256. Der
+Updater verifiziert es mit dem eingebauten Ed25519-Schlüssel über OpenSSL 3.
+Der manuelle Installer behält `--key` bei.
 
+Für ein stabiles Linux-Release aus dem geprüften TAR.GZ einen Feed erzeugen:
+
+```sh
+python3 -B tools/linux-package/feed.py PFAD_ZUM_TAR_GZ VERSION linux-feed.json \
+  --signer PFAD_ZU_SIGN_UPDATE --account SPARKLE_KONTO
+```
+
+Der Signierer verwendet das bestehende Fastra-Sparkle-Konto im Login-Schlüsselbund.
+`feed.py` prüft Archivinhalt, Zielplattform und Signatur. Der Appcast-Workflow
+prüft auch das veröffentlichte Linux-TAR.GZ gegen `SHA256SUMS` und stellt das
+signierte `linux-feed.json` neben dem Appcast auf GitHub Pages bereit. So steht
+das geprüfte Manifest auch ohne lokalen Signierschlüssel zur Verfügung.
+Nach Veröffentlichung
+der im Manifest verlinkten Paketdatei gehört genau dieser Feed in das separate
+GitHub-Release mit Tag `linux-stable`. Dieses Kanal-Release ohne „Latest“-Marker
+führen. Während der Migration reguläre Releases mit dem Linux-TAR.GZ als
+„Latest“ führen, damit frühere Installationen die Brückenversion erreichen.
+Für einen Rechner mit manueller Installation lässt sich der veröffentlichte
+Schlüssel über eine bereits vertraute Fassung kontrollieren.
+
+Schlüssel und zugehörige Zugangsdaten verschlüsselt sichern. Eine Wiederherstellung
+mit einer Testsignatur gegen den öffentlichen Schlüssel einer bereits verteilten
+Version prüfen. Schlüsselwechsel zuerst über eine mit dem bisherigen Schlüssel
+verifizierte Brückenversion verteilen.
 Die Installation bindet sich erneut an freigegebene Version und SHA256, prüft
 Download, Manifest und Paketversion, führt keinen Paketcode aus und verwendet
 den vorhandenen atomaren Installer. Dessen Sperre prüft den erwarteten aktuellen

@@ -2,20 +2,19 @@
 
 ## Projekt
 
-Fastra ist ein nativer macOS-Editor für sichere, visuell überprüfbare Suche und
-Ersetzung über Dateien und Ordner. Die App läuft auf macOS 14+ und Apple Silicon.
-Sie nutzt Swift, SwiftUI, `NSRegularExpression`, tree-sitter-regex und den
-CodeEditSourceEditor. Das Produkt bleibt lokal: keine Cloud-Verarbeitung, keine
-Konten, keine Telemetrie und keine versteckten Uploads. Die dokumentierte
-Sparkle-Updateprüfung auf macOS lädt ausschließlich den signierten Appcast von
-GitHub Pages. Aktive Linux-Benutzerinstallationen prüfen stabile GitHub-Releases
-und installieren passende, vollständig geprüfte Pakete erst nach Freigabe.
-Hardware- und Systemprofilübermittlung ist deaktiviert.
+Fastra ist ein quelloffener Texteditor (MIT) für macOS und Linux. Im
+Projektordner bearbeitet man Markdown und Quellcode, vergleicht Dateistände
+und prüft Git-Änderungen. Markdown hat einen Quelltext- und einen visuellen
+Schreibmodus. Zu den Werkzeugen gehören überprüfbare Mehrdatei-Ersetzungen,
+4D-Navigation und Makros sowie lokal gespeicherte Code-Erklärungen.
 
-Der Produktkern ist nicht „Regex mit einer GUI“, sondern die Vorschau vor jeder
-Änderung. Der Nutzer sieht Treffer und Auswirkungen, bevor Fastra Dateien
-schreibt. Diese Eigenschaft ist eine Sicherheitsgrenze und darf weder für
-Bequemlichkeit noch für Geschwindigkeit umgangen werden.
+Die Mac-App läuft auf macOS 14+ und Apple Silicon mit SwiftUI/AppKit und
+CodeEditSourceEditor. Die Linux-App läuft auf x86-64 mit Rust und GTK.
+Dokumente bleiben lokal. Fastra hat keine Konten, Telemetrie oder einen
+Marktplatz für ausführbare Editor-Erweiterungen. Sparkle prüft den signierten
+macOS-Appcast. Aktive Linux-Benutzerinstallationen prüfen ihren eigenen
+signierten Feed und installieren geprüfte Pakete erst nach Freigabe.
+Hardware- und Systemprofilübermittlung ist deaktiviert.
 
 ## Quellen der Wahrheit
 
@@ -44,6 +43,12 @@ ermitteln.
   und einzeln begründen; ein Toolkit-Standardlayout ist kein Ersatz.
   Die Linux-Titelleisten verwenden die üblichen Fenstersymbole rechts. Das
   Fastra-Hauptmenü sitzt direkt links daneben.
+- Eine Funktion gilt als fertig, wenn der vorgesehene Arbeitsablauf in
+  repräsentativer Größe unter gewöhnlichen Systemeinstellungen über den
+  normalen Einstieg funktioniert. Mac und Linux mit denselben Daten prüfen.
+  Bei Kapazitätsgrenzen den Grund, den nutzbaren Umfang und die beobachtete
+  Auswirkung in UI und Dokumentation sichtbar machen. Ein kleiner grüner
+  Testfall oder ein nötiger System-Workaround belegt einen Zwischenstand.
 - Jede schreibende Mehrfachänderung besitzt eine vollständige, verständliche
   Vorschau. „Apply“ darf nie auf eine andere Trefferbasis wirken als die sichtbare
   Vorschau.

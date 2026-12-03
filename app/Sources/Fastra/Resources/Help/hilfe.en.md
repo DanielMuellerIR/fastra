@@ -1,9 +1,13 @@
 # Fastra Help
 
-Fastra is a native macOS text editor for safe, visually verifiable search
-and replace across files and folders. The core idea: **before any bulk
-change you see a complete preview** — Fastra never writes to files
-without you having seen the effect first.
+Fastra is an open-source text editor for macOS and Linux. Edit Markdown in
+source with a preview or directly in the formatted document, open folders as
+projects, and review changes in file diffs and Git history. In 4D projects,
+jump to methods and classes and run supported macros. Saved code explanations
+play prepared steps with local source snapshots.
+
+Before applying changes across multiple files, Fastra shows the complete
+preview and checks the file versions on which it was based.
 
 ## Linux: Folding Code Regions
 
@@ -194,6 +198,17 @@ project scope only while the open tab still matches the searched file version.
 - **Project** — the project folder, narrowed down by file sets and
   exclude patterns.
 
+On Linux, **Project** search remains available when the file tree reaches
+its limit of 4,000 loaded entries. The tree loads folders when you expand
+them. If the root or an expanded folder exceeds the tree limit, Files shows
+the folder in pages. Project search scans the bound root up to its own limit
+of 20,000 checked files.
+
+After a complete Project search, use **Save matching files as a file set**
+next to the file-set controls. Review the project-relative paths and give
+the set a name. Saving selects the new set. Pick it again to search the same
+paths with a different term. Project filters and exclusions still apply.
+
 You can search for **one or two characters** in folders and projects:
 click **Find** or press Return in the search field. While a manual start is
 pending, Fastra highlights the existing button and shows the instruction
@@ -261,7 +276,9 @@ a regex such as `foo|bar`. Existing capture group numbers stay the same.
 - “Restore Memory Changes” undoes the last approval operation together; “Reapply Together” reapplies it. The documents actually changed must still be on their exact expected basis. Later edits in unrelated documents are preserved. After editing an affected document again, use its individual Undo history.
 - In **Folder** and **Project**, Apply writes to disk. On macOS, Fastra rechecks all text files in scope when creating the preview and before the first write, including files without matches. If an eligible text file is added, removed, or changed, run the search again and approve the changes. File type filters and folder exclusions still apply. External changes and unsaved edits in affected open files block the operation. Replacements without an actual change do not write a file.
 - On macOS, matches in read-only files remain visible and cannot be approved. On Linux, Fastra can atomically replace an approved, readable file without write permission on the file when its directory allows the replacement. The file permissions are preserved. If you change file permissions after the preview, review the approvals again.
-- On Linux, a size limit error during Apply requires a fresh search and approval. If Fastra reports a partially completed operation with recovery data, the error message retains the path to that data.
+- On Linux, Folder and Project search check up to 20,000 files and 10,000 matches per run. Other limits are 8 MiB per source and proposed text, 64 KiB per line, 10,000 folders, 100,000 directory entries, 128 folder levels, 128 MiB of match and verification data together, and 30 seconds. Checked files without matches count and are rechecked before Apply writes. If a limit is reached, narrow the scope and search again. If a proposed text for one file exceeds the 8 MiB limit, the entire approval leaves files unchanged. Approve fewer matches or use a shorter replacement.
+- On macOS, the displayed before and after text shares a 64 MiB budget. If the preview exceeds that budget, narrow the scope or approve fewer matches.
+- On Linux, a size limit message from the file write check requires a fresh search and approval. If Fastra reports a partially completed operation with recovery data, the error message retains the path to that data.
 - When a file changes, Fastra clears approvals for the affected search. Search again, review the current matches, and approve them before applying a new preview.
 - On Linux, an earlier external-change notice clears when Apply, Undo or file recovery updates an open editor without unsaved changes to the verified disk version. Fastra reports subsequent external changes as they occur.
 - Planning, backups and writes run in the background with progress feedback. “Cancel Apply” stops before the write phase without changing targets. A write phase that has already started finishes safely. Writes are **atomic per file** and create backups automatically. A failed operation across several files may have partially completed. “Undo” restores files actually changed byte for byte and stops on later changes or missing permissions for the restore.
@@ -270,7 +287,7 @@ a regex such as `foo|bar`. Existing capture group numbers stay the same.
 - Undo also protects a file that has since been replaced, even when its text is identical. If a backup is missing, read access is denied or its contents differ from the original, Fastra reports the affected file, the cause and the full backup path. Keep the listed files until any backup or cleanup error is resolved.
 - Before the first file replacement, Fastra verifies and synchronizes the original backups. If Fastra detects that the backup directory was replaced when you cancel during preparation, it reports the error and leaves the directories in place. Saved session progress is also verified and synchronized.
 - If a failed Apply has not changed any target files and Fastra can safely identify its remaining temporary files, “Clean Up” becomes available. Resolve the reported cause and use the action in the running app before starting another Apply. Fastra verifies its temporary files before removing them; target files remain unchanged. Paths that cannot be safely identified are preserved for inspection.
-- Capped match lists, missing search sources, read errors and incomplete diffs never enable Apply. A cap within a single file also reports the actual visible and counted matches. Unreadable, oversized, or undecodable files are explained with counts and reasons; the tooltip lists up to eight paths and the number of further files. Deliberately skipped binary files do not block approvals. Refine the search or fix the cause and search again. Approval previews are limited to 500 inputs, 64 MiB each of original, output and preview text, 32 MiB of text per file, 100,000 total preview rows and 60 seconds. The diff handles at most 200,000 lines per side and 30,000 differing lines in the remaining comparison range. Encoding, BOM and unchanged line endings are preserved; unrepresentable replacements are rejected.
+- Capped match lists, missing search sources, read errors and incomplete diffs never enable Apply. A cap within a single file also reports the actual visible and counted matches. Unreadable, oversized, or undecodable files are explained with counts and reasons; the tooltip lists up to eight paths and the number of further files. Deliberately skipped binary files do not block approvals. Refine the search or fix the cause and search again. On macOS, the approval preview supports up to 1,000 matching files in folder or project scope and 500 inputs in open tabs. The limits are 64 MiB each of original, output and preview text, 32 MiB of text per file, 100,000 total preview rows and 60 seconds. The diff handles at most 200,000 lines per side and 30,000 differing lines in the remaining comparison range. Encoding, BOM and unchanged line endings are preserved; unrepresentable replacements are rejected.
 
 On macOS, Fastra checks whether the volumes holding the affected files
 support safe atomic replacement before replacing any file. If a volume
@@ -287,9 +304,55 @@ is emphasized. Escape hides the panel.
 
 On macOS, “File recovery…” in the Folder or Project scope opens earlier sessions from Fastra’s protected backup storage. Explicitly select a session and review every affected path, the differences between current file contents and the backed-up original, and the remaining cleanup resources. Only “Restore displayed files” or “Complete displayed session” starts the approved action. All targets in the complete session must be contained in the selected sources; add multiple related roots in the Folder scope if needed. No files are restored automatically at app launch.
 
-Cancellation or changed sources revoke approval. Before writing, Fastra rechecks backups, targets, open documents and session storage. Unsaved affected documents, other running Fastra copies, changed files and previews that cannot be displayed completely block the action. Comparisons allow up to 4 MiB per file and 32 MiB of preview text in total. A partially completed restoration remains recorded in the journal. Resolve the reported issue and use “Review session again” before confirming the remaining restoration or cleanup. The current Undo session is retained independently. Backups remain subject to the existing 30-day cleanup; a session that has since been removed or replaced requires a new review. This cannot exclude a noncooperating app that starts after the final process check.
+Cancellation or changed sources revoke approval. Before writing, Fastra rechecks backups, targets, open documents and session storage. Unsaved affected documents, other running Fastra copies, changed files and previews that cannot be displayed completely block the action. Text comparisons allow up to 4 MiB per file and 32 MiB of preview text in total. Larger and binary versions appear as hex pages with a selectable byte offset. A partially completed restoration remains recorded in the journal. Resolve the reported issue and use “Review session again” before confirming the remaining restoration or cleanup. The current Undo session is retained independently. Backups remain subject to the existing 30-day cleanup; a session that has since been removed or replaced requires a new review. This cannot exclude a noncooperating app that starts after the final process check.
+
+### Reusing folder selections
+
+Check the folders in **Current Folder Selection** and choose **Save Folder Selection…**. The name appears under **Saved Search Scope**. Choose a saved scope to see and search its folders together. The selected scope persists across restarts. Missing and replaced folders remain in the list and block the search. Select the folders again and save a search scope to use the new locations. **Remove Search Scope** deletes the saved selection. An approved replacement and its undo stay bound to the reviewed files.
+
+After a complete folder search, **Save matching files as a search scope** saves the matching files under a name. This works without an open project. The scope shows the original query and the saved paths. Each new search reads the current contents of those exact files. Missing files and directories in their place block the search. Approve replacements again for the new search.
 
 ## Comparing Files
+
+In an open project, choose **Review external changes…** from **Find** on
+macOS or **Tools** on Linux. Before running the external tool, select one to
+eight saved text files of up to 4 MiB each. **Review Changes** reads the
+same files again. **Open diff** shows the baseline and the checked saved
+version of each changed file in a read-only comparison. Changed line endings
+and Unicode representations are marked in the view and the exported
+difference list. If the decoded text is the same and only the stored bytes
+differ, for example after an encoding change, Fastra explains the text
+comparison limit. Annotated text is limited to 32 MiB per column. Select a difference
+and choose **Open Reviewed Line in Editor**. For a deletion, Fastra jumps to
+the next remaining line, or to the preceding line at the end of the file.
+The saved version and the editor buffer must match the reviewed file. You
+can compare against the same baseline again while that project is open.
+
+For a single block in the Git project root, choose **Review Selected Block
+for Git**. For two blocks, select the first and choose **Mark Block for Joint
+Git Review**. For three blocks, mark the first two and select the third.
+Select a marked block and choose **Clear Mark** to remove it. The list shows
+the path and block number for each mark. Choose **Review Both Blocks for Git**
+or **Review Three Blocks for Git** to open the joint preview. Blocks can come
+from up to three files in the same external changes review. Use the file
+tabs to open the index diff for each file. Confirm the full
+difference between the current and proposed index once. **Stage Both Blocks**
+or **Stage Three Blocks** writes the selection together. **Undo Staging**
+restores the previous index state of the selection. Other changes keep their
+previous index or working-tree state.
+
+The repository index and its Git objects stay unchanged until you confirm.
+
+Joint approval supports up to three blocks across up to three tracked regular UTF-8 files
+with LF. Each version of each file is limited to 256 KiB and 8,192 logical lines,
+including the empty line after a final LF. If a version exceeds either
+limit, Fastra names the path, version, measured count and limit.
+The Git index allows up to 32 MiB.
+It requires an active branch without index conflicts or a Git operation in
+progress. A split index, `skip-worktree`, `assume-unchanged`, active conversion
+attributes on the file, an executable `post-index-change` hook or ambiguous
+block context prevents approval. Review changes to the final newline
+separately. Review the selection again if the file, branch or index changes.
 
 **Find → Compare Files…** (⌃⌘D) shows two files side by side — no Git
 required. Fill the left and right side via the file chooser, drag and
@@ -669,6 +732,19 @@ superseded calculations never enable Apply.
 
 ## Markdown
 
+### Export Markdown as HTML
+
+The command is in the **Markdown** menu on Mac and the **Tools** menu on
+Linux. Fastra exports the current source or the current draft from the visual
+editor. The HTML includes tables, links, and embedded local PNG, JPEG, GIF,
+and WebP images. Relative links retain their paths, which the browser resolves
+from the location of the HTML file. Equations and diagrams are represented as
+text or code.
+
+The export accepts up to 4 MiB of Markdown and produces up to 32 MiB of HTML.
+Fastra reports missing or unreadable images. Export leaves the Markdown file
+and its images unchanged.
+
 ### Check Local Markdown References
 
 **Markdown → Check Local References…** opens the findings list (Linux: **Tools → Check local Markdown references …**). Choose **Document**
@@ -896,6 +972,9 @@ Pasting a single line over the entire cell text does not add a line break.
 **WYSIWYG:** On first opening a Markdown document, Fastra asks whether you want
 to edit directly in the formatted view or use source text with a preview.
 WYSIWYG hides Markdown syntax. The format toolbar works in both modes.
+Formatting an existing block preserves its separating blank lines, for
+example when numbering a list before a link definition. Formatting the last
+block also preserves any line endings at the end of the document.
 Typing, formatting and Undo happen directly in the document.
 The blank area below a short text is part of the editor too: click there to
 continue typing. Intentionally visible blank lines can also be converted directly into a heading, list or quote via keyboard shortcut or the toolbar.
@@ -1207,6 +1286,8 @@ that selection. Invisibles and line numbers apply to the current open document;
 they change neither its content nor its modified state. For Markdown, these
 options are available in source mode rather than the formatted view.
 Editor options are disabled in Git views and read-only previous versions.
+Numbering a single nested list item in WYSIWYG preserves the original
+Markdown markers of the remaining bullet points.
 Markdown lists use compact line spacing in preview and WYSIWYG; ordinary
 paragraphs and deliberately visible blank lines remain separated.
 
@@ -1368,6 +1449,19 @@ checks authoritatively (next section).
 
 ## 4D and tool4d
 
+**Format 4D code.** On macOS, choose **Text → Format 4D Code…**. On Linux,
+choose **Tools → 4D tools (tool4d)… → Format 4D code …**. The method must
+be saved and belong to the open 4D project. If only the method is open,
+use **Choose project …** in the Linux tool and select the folder containing
+`Project`. The method stays open. Start the query once the project tree
+is ready. The buffer and the proposal can
+each be up to 1 MiB in UTF-8. Fastra adopts indentation and spacing at
+unambiguous code boundaries such as assignments. It preserves tokens,
+strings, comment text, SQL blocks, and line endings. **Apply** changes
+the checked buffer as one undo step. Create a fresh preview if the buffer
+or the saved file changes. If tool4d returns no proposal on Linux, check
+the extracted project for AppleDouble companion files (`._…`).
+
 Fastra can check 4D code for syntax diagnostics with **tool4d**, 4D’s
 lightweight headless runtime. According to 4D it is free and requires no
 license. Fastra deliberately does not bundle it, downloads nothing, and
@@ -1407,6 +1501,14 @@ report and shutdown; an earlier `null` was the macOS `/tmp` alias, so Fastra
 canonicalizes document and workspace URIs. Without tool4d or a matching
 project, the explicitly heuristic structure hints remain available; they are
 not a compiler replacement.
+
+**Check Saved 4D Project** is in the **Text** menu on Mac and under
+**Tools → 4D tools (tool4d)** on Linux. It checks saved methods and queries
+with components installed inside the project. Findings are grouped by file
+and open the checked source location. If the file changed or its editor has
+unsaved changes, Fastra asks you to run the check again. The limits are 2,000
+sources, 1 MiB per file, 64 MiB of inputs, and 200 findings. Missing
+reports and reached limits are shown explicitly.
 
 **Manual headless check:** tool4d works per project (always the
 `.4DProject` file, never a single method). The most reliable full check
@@ -1526,6 +1628,19 @@ clears the filter and restores the previous expansion state. The filter
 only searches names — for contents, use “Search in Project or Folders…” (⇧⌘F, also
 offered as a link when the filter finds nothing).
 
+**Show Hidden Files** includes files such as `.gitignore` and hidden folders
+such as `.git` in the current window. The file filter follows the setting.
+The shortcut is Shift-Command-period on Mac and Ctrl+H on Linux.
+
+On Linux, if the full tree exceeds its loading limit, Fastra shows the
+root level and loads more folders as you expand them. The filter covers
+loaded paths. If the root or opening a folder exceeds the tree limit,
+Fastra shows up to 250 entries per page. Use the arrows to change pages or go to the
+parent folder. The filter covers all names in the folder being shown,
+including later pages. Project search remains bound to the project root.
+The paged view can check up to 20,000 entries, 4 MiB of file names and
+two seconds per folder. Fastra reports an incomplete scan.
+
 On Linux, the project sidebar counts regular files in the scanned tree when
 the filter is active. If the scan is incomplete, the counter labels them as
 scanned files. Clearing the filter hides the count.
@@ -1533,6 +1648,22 @@ scanned files. Clearing the filter hides the count.
 Switching between the sidebar tabs is not a fresh start: the filter text
 and its match list, the expanded commits in the graph and each list's
 scroll position are all back in place when you switch back.
+
+## Commit Review
+
+An agent can create a local JSON package with findings tied to a specific
+commit. Open it from **File → Open Commit Review…** on Mac or
+**Tools → Open Commit Review …** on Linux. **Back** and **Next** highlight
+each finding on its recorded old or new side. Use the file picker to examine
+the other changes in the same commit comparison. The selected parent and
+commit still define the comparison after the branch advances.
+
+Version 1 uses the specified local checkout and already available Git objects.
+Fastra checks up to 12 findings, eight bound file pairs and 128 changed files
+per commit comparison. Each version may contain up to 256 KiB of UTF-8 and
+8,192 logical lines, with up to 2 MiB across the bound versions. Missing
+objects, mismatched checksums and invalid highlights are shown as errors.
+Reopen the package after restarting to start at the first finding.
 
 ## Git
 
@@ -1854,6 +1985,13 @@ selection are checked separately.
 
 ## Saved code explanations
 
+When you open an explanation from a loaded project's menu, use
+**Open Current Project File for Explanation** to select the corresponding
+file. Fastra jumps to the explained location only when the original bytes and
+the editor version agree. If the bytes differ, Fastra opens a read-only
+comparison between the snapshot and the saved project file. The selected
+file must be inside the same project and no larger than 256 KiB.
+
 Use **File → Open code explanation…** to open a locally saved JSON manifest.
 Fastra verifies the included UTF-8 sources and their SHA-256 hashes, then shows
 them read-only with a separate explanation area. Back and Next select a step;
@@ -1909,6 +2047,20 @@ inside a Git repository. If Git finds that the folder is outside a repository,
 **History**, **Staged diff**, and **Working diff** become unavailable. Use
 **Choose folder …** to switch to a repository. Both diffs work before the
 first commit.
+
+History text search shows up to 2,000 matching commits and indicates when more matches exist. The Git command has 15 seconds, up to 2 MiB of output, and up to 64 KiB of diagnostics. Fastra shows the reason when a time or output budget is exceeded. Narrow the search to get a complete match list.
+
+Open **Explore history …**, enter literal text, then choose **Search history**.
+Git searches commits reachable from HEAD and counts added or removed
+occurrences in each file. Moving the same text within a file leaves its count
+unchanged. Select a matching commit and a changed path, then choose
+**Read selected file pair** to compare the historical versions. The Linux
+viewer reads up to 1 MiB per file version. For a larger version it shows the
+actual size and the limit. A text difference can reach the processing budget
+within this size. Fastra shows a message if the comparison cannot finish. **Newer matches**
+and **Older matches** switch between groups of up to 200 from the same
+search. The list shows up to 2,000 matches and indicates when more matches
+exist. **Reload history** clears the search and shows the regular graph again.
 
 In Linux Git tools, “Create commit …” opens the complete index preview. Review the tree, parent commits, author/committer, message and diff, then approve that state. Fastra uses a normal Git commit with active hooks and native signing. Later staging and unsaved editor buffers are retained. Hook changes, signing failures or a stale basis stop the commit; actual output and the resulting Git state remain visible. Git 2.43 or newer with files refs is required.
 
@@ -1976,6 +2128,8 @@ Normal paste through Ctrl+V, Shift+Insert and the context menu checks clipboard 
 `fastra-diff` provides the existing read-only invocation contract on Linux. Packages include the helper; `--focus-diff` explicitly requests focus. Its separate comparison window has no editor save action. “Quit Fastra” respects ordinary unsaved windows. Long normal paste keeps the caret visible while its selection and pane remain current.
 
 The external window uses the same two-column display with line numbers, highlights, expandable unchanged sections, difference list and overview. The lock banner marks the read-only comparison. Copying omits line numbers, fold controls and alignment gaps. Export saves the complete finished comparison as a local report and protects renamed or linked source files against being overwritten. “Quit Fastra” is available in the window menu.
+
+The comparison supports up to 32 MiB of text and 200,000 logical lines per side. The complete report can be up to 64 MiB. A section changed on both sides with no shared lines can contain up to 30,000 lines in total. Very dissimilar inputs can reach the computation or memory limit sooner. The window identifies the limit. Closing it cancels the comparison in progress.
 
 ### Linux: stable sorting and file manager
 
@@ -2047,7 +2201,7 @@ Capture pills in every search scope come directly from the pattern, including wi
 
 Select text in the detail box. Define group snaps to complete regex elements and inserts a capture into the pattern, renumbering existing replacement references without changing their meaning. Delete group ungroups the selected capture, or the last pattern capture when there are no matches. Referenced replacement groups, backreferences, quantifiers, risky alternatives and changed inline-flag boundaries block the action with an explanation. These commands change only search fields and invalidate old approvals. Analysis is limited to a 64 KiB pattern, 65,536 syntax nodes, 256 tree levels and 200 ms parser time; reaching a limit disables group editing with an explanation.
 
-Each new search starts without approvals. Select matches individually or with All; without a selection, review and apply remain disabled. The match list groups files, shows the active match in detail and offers individual approvals and All/None. “Review approvals” opens the complete comparison preview with colored changes; approved changes are applied there. If line alignment exceeds its comparison budget, the preview explicitly shows both complete texts without that alignment. “Extract matches” creates a new unsaved document or copies to the clipboard. Separator, quoting, duplicate removal and replacement are selectable; output is limited to 16 MiB. New documents also enforce the editor limit of 64 KiB per logical line; clipboard output can contain longer lines.
+Each new search starts without approvals. Select matches individually or with All; without a selection, review and apply remain disabled. The match list groups files, shows the active match in detail and offers individual approvals and All/None. “Review approvals” opens the complete comparison preview with colored changes; approved changes are applied there. If line alignment exceeds its comparison budget, the preview explicitly shows both complete texts without that alignment. When you switch files, Apply becomes available once both versions of the selected file are ready in full. “Extract matches” creates a new unsaved document or copies to the clipboard. Separator, quoting, duplicate removal and replacement are selectable; output is limited to 16 MiB. New documents also enforce the editor limit of 64 KiB per logical line; clipboard output can contain longer lines.
 
 An incomplete folder or project search keeps discovered matches visible and
 selectable. Unreadable files or folders, text that cannot be decoded losslessly
