@@ -107,6 +107,7 @@ pub fn run(ui: Rc<Ui>, search: gtk::Button) {
                 assert_ne!(expected_all, original);
                 ui.approval.test_approve_hit(0,0,false);
                 assert!(!ui.apply.is_sensitive());
+                ui.approval.test_review_button().emit_clicked();
                 stage.set(2);
             }
             2 => {

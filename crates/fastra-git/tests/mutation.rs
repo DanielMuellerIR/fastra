@@ -102,7 +102,7 @@ fn one_external_blob_preview_can_be_applied_and_undone_on_the_exact_index() {
     let stale = preview();
     assert_eq!(index(root), original);
     fs::write(&file, b"changed after preview\n").unwrap();
-    assert!(matches!(r.apply_external_index(stale, policy, &cancel), Err(Error::StalePreview)));
+    assert!(matches!(r.apply_external_index(&stale, policy, &cancel), Err(Error::StalePreview)));
     assert_eq!(index(root), original);
     fs::write(&file, expected_working).unwrap();
 
@@ -110,7 +110,7 @@ fn one_external_blob_preview_can_be_applied_and_undone_on_the_exact_index() {
     let patch = String::from_utf8_lossy(&prepared.diff().stdout);
     assert!(patch.contains("+selected target\n"));
     assert!(!patch.contains("working-only tail"));
-    let undo = r.apply_external_index(prepared, policy, &cancel).unwrap();
+    let undo = r.apply_external_index(&prepared, policy, &cancel).unwrap();
     assert_eq!(git(root, &["show", ":tracked"]), expected);
     assert_eq!(fs::read(&file).unwrap(), expected_working);
     r.undo_external_index(&undo, policy, &cancel).unwrap();
@@ -183,7 +183,7 @@ fn external_index_set_publishes_no_path_if_a_later_file_is_replaced() {
         let stale = preview().unwrap();
         fs::write(&replacement, working).unwrap();
         fs::rename(&replacement, path).unwrap();
-        assert!(matches!(repo.apply_external_index(stale, policy, &cancel), Err(Error::StalePreview)));
+        assert!(matches!(repo.apply_external_index(&stale, policy, &cancel), Err(Error::StalePreview)));
         assert_eq!(index(root), original);
         assert_eq!(object_inventory(root), original_objects);
     }
@@ -195,7 +195,7 @@ fn external_index_set_publishes_no_path_if_a_later_file_is_replaced() {
     }
     assert!(!patch.contains("unstaged tail"));
     assert_eq!(object_inventory(root), original_objects);
-    let undo = repo.apply_external_index(prepared, policy, &cancel).unwrap();
+    let undo = repo.apply_external_index(&prepared, policy, &cancel).unwrap();
     let published_objects = object_inventory(root);
     let original_rows = original_objects.split(|&byte| byte == b'\n').collect::<std::collections::HashSet<_>>();
     let added: Vec<_> = published_objects.split(|&byte| byte == b'\n')
@@ -244,7 +244,7 @@ fn external_index_preview_reads_the_shared_object_directory_of_a_worktree() {
         &raw(b"tracked"), b"new text\n", policy, &cancel, |_| Ok(b"new text\n".to_vec()),
     ).unwrap();
     assert_eq!(object_inventory(&main), before);
-    repository.apply_external_index(preview, policy, &cancel).unwrap();
+    repository.apply_external_index(&preview, policy, &cancel).unwrap();
     assert_eq!(git(&worktree, &["show", ":tracked"]), b"new text\n");
     assert_eq!(git(&main, &["show", ":tracked"]), b"first\n");
 }
@@ -591,23 +591,21 @@ fn replaced_repository_does_not_receive_an_old_approval() {
 }
 
 #[test]
-fn externally_pruned_preview_objects_fail_before_index_publication() {
+fn stage_preview_keeps_objects_private_and_survives_pruning() {
     let d = fixture(true);
     let root = d.path();
+    let objects = || git(root, &["count-objects", "-v"]);
+    let original_objects = objects();
     fs::write(root.join("tracked"), "new preview-only blob\n").unwrap();
     let r = repo(root);
     let preview = prepare(&r, IndexAction::Stage, &[raw(b"tracked")]);
+    assert_eq!(objects(), original_objects);
     let before = index(root);
     git(root, &["prune", "--expire=now"]);
-    assert!(matches!(
-        r.apply_index(preview, Policy::default(), &Cancellation::default()),
-        Err(Error::GitFailed(_))
-    ));
-    assert_eq!(index(root), before);
-    assert_eq!(
-        fs::read(root.join("tracked")).unwrap(),
-        b"new preview-only blob\n"
-    );
+    r.apply_index(preview, Policy::default(), &Cancellation::default()).unwrap();
+    assert_ne!(index(root), before);
+    assert_eq!(git(root, &["show", ":tracked"]), b"new preview-only blob\n");
+    git(root, &["fsck", "--cache", "--no-dangling"]);
     no_lock(root);
 }
 

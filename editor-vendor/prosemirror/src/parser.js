@@ -302,6 +302,16 @@ export function parseDocumentContainer(container, blocks, {
         }
       }
 
+      if (original?.orderedDelimiters?.length) {
+        const lists = subHolder.querySelectorAll('ol');
+        if (lists.length === original.orderedDelimiters.length) {
+          lists.forEach((list, index) => {
+            const delimiter = original.orderedDelimiters[index];
+            if (['.', ')'].includes(delimiter)) list.setAttribute('data-md-ordered-delimiter', delimiter);
+          });
+        }
+      }
+
       // Leeren Block als leeren Absatz bewahren (z. B. reine Referenz-Dokumente).
       const parsedSub = subHolder.childNodes.length
         ? parseWithInlineCodeSpaces(subHolder, pmParser)
@@ -316,18 +326,9 @@ export function parseDocumentContainer(container, blocks, {
       });
 
       if (original) {
-        // Ignored Headings wie in visual-editor.js erfassen (am ursprünglichen DOM).
-        const escapeSelector = (typeof CSS !== 'undefined' && CSS.escape)
-          ? CSS.escape(blockId)
-          : blockId.replace(/([^\w-])/g, '\\$1');
-        const origDomNode = container.querySelector(`[data-md-block="${escapeSelector}"]`);
-        const ignoredHeadings = origDomNode
-          ? Array.from(origDomNode.querySelectorAll('h1,h2,h3,h4,h5,h6')).flatMap((h, i) => h.hasAttribute('data-md-outline-ignore') ? [i] : [])
-          : [];
         parsedGroups.set(blockId, {
           nodes: group,
-          canonicalSnapshot: JSON.stringify(group.map(canonicalNodeSnapshot)),
-          ignoredHeadings
+          canonicalSnapshot: JSON.stringify(group.map(canonicalNodeSnapshot))
         });
       }
     } else {
@@ -355,8 +356,7 @@ export function parseDocumentContainer(container, blocks, {
         topNodes[idx] = stamped;
         parsedGroups.set(bid, {
           nodes: [stamped],
-          canonicalSnapshot: JSON.stringify([canonicalNodeSnapshot(stamped)]),
-          ignoredHeadings: []
+          canonicalSnapshot: JSON.stringify([canonicalNodeSnapshot(stamped)])
         });
       });
     }

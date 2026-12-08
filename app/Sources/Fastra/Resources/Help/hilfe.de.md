@@ -295,7 +295,7 @@ einem RegEx wie `foo|bar`. Die Nummern vorhandener Capture-Gruppen bleiben gleic
 - „Speicheränderungen zurücknehmen“ nimmt die letzte Freigabe gemeinsam zurück; „Gemeinsam wiederherstellen“ wendet sie erneut an. Dafür müssen die tatsächlich geänderten Dokumente noch exakt auf der erwarteten Basis stehen. Spätere Änderungen an unbeteiligten Dokumenten bleiben erhalten. Nach weiteren Bearbeitungen eines betroffenen Dokuments nutze dessen eigenen Undo-Verlauf.
 - In **Ordner** und **Projekt** schreibt Apply auf die Platte. Unter macOS prüft Fastra beim Erstellen der Vorschau und vor dem ersten Schreiben alle zur Suche passenden Textdateien erneut, auch solche ohne Treffer. Kommt eine passende Textdatei hinzu, fällt sie weg oder ändert sie sich, musst du erneut suchen und die Änderungen freigeben. Dateitypfilter und Ordnerausschlüsse gelten weiterhin. Fremdänderungen und ungesicherte Änderungen in betroffenen offenen Dateien verhindern den Vorgang. Wirkungslose Ersetzungen schreiben keine Datei.
 - Unter macOS bleiben Treffer in schreibgeschützten Dateien sichtbar und können nicht freigegeben werden. Unter Linux kann Fastra eine freigegebene, lesbare Datei auch ohne Schreibrecht an der Datei atomar ersetzen, wenn der Ordner den Austausch erlaubt. Die Dateirechte bleiben dabei erhalten. Änderst du die Dateirechte nach der Vorschau, musst du die Freigabe neu prüfen.
-- Die Ordner- und Projektsuche unter Linux prüft je Lauf bis zu 20.000 Dateien und 10.000 Treffer. Weitere Grenzen sind 8 MiB je Quelle und vorgeschlagenem Text, 64 KiB je Zeile, 10.000 Ordner, 100.000 Verzeichniseinträge, 128 Ordnerebenen, 128 MiB für Treffer- und Prüfdaten zusammen sowie 30 Sekunden. Auch geprüfte Dateien ohne Treffer zählen und werden vor dem Schreiben erneut geprüft. Bei einer Grenzmeldung schränke den Suchbereich ein und suche erneut. Wenn der vorgeschlagene Text einer Datei die 8-MiB-Grenze überschreitet, bleibt die gesamte Freigabe ohne Schreibwirkung. Gib weniger Treffer frei oder kürze den Ersatztext.
+- Die Ordner- und Projektsuche unter Linux prüft je Lauf bis zu 20.000 Dateien und 10.000 Treffer. Weitere Grenzen sind 8 MiB je Quelle und vorgeschlagenem Text, 64 KiB je Zeile, 10.000 Ordner, 100.000 Verzeichniseinträge, 128 Ordnerebenen, 128 MiB für Treffer- und Prüfdaten zusammen sowie 30 Sekunden. Auch geprüfte Dateien ohne Treffer zählen und werden vor dem Schreiben erneut geprüft. Bei einer Grenzmeldung schränke den Suchbereich ein und suche erneut. Wenn der vorgeschlagene Text einer Datei die 8-MiB-Grenze überschreitet, bleibt die gesamte Freigabe ohne Schreibwirkung. Die Trefferliste bleibt bedienbar. Entferne Freigaben und prüfe die reduzierte Vorschau erneut oder kürze den Ersatztext.
 - Unter macOS stehen für die angezeigten Vorher- und Nachher-Texte zusammen 64 MiB zur Verfügung. Beim Überschreiten kannst du den Suchbereich einschränken oder weniger Treffer freigeben.
 - Unter Linux verlangt eine Größenmeldung der Dateischreibprüfung eine neue Suche und Freigabe. Meldet Fastra einen teilweise ausgeführten Auftrag mit Wiederherstellungsdaten, bleibt deren Pfad im Fehlerhinweis erhalten.
 - Ändert sich die Dateibasis, verwirft Fastra die Freigaben der betroffenen Suche. Suche erneut, prüfe die aktuellen Treffer und gib sie frei, bevor du eine neue Vorschau anwendest.
@@ -380,6 +380,7 @@ oder laufenden Git-Vorgang ist erforderlich. Ein geteilter Index,
 ein ausführbarer `post-index-change`-Hook oder ein mehrdeutiger Block-Kontext
 sperren die Freigabe. Änderungen am letzten Zeilenende separat prüfen.
 Bei geänderten Dateien, Branch oder Index prüfe die Auswahl erneut.
+Unter Linux kannst du dieselbe geprüfte Auswahl erneut bereitstellen, sobald eine vorübergehende Git-Indexsperre frei ist.
 
 **Suchen → Dateien vergleichen…** (⌃⌘D) stellt zwei Dateien nebeneinander —
 ganz ohne Git. Links und rechts lassen sich per Auswahl-Dialog, per
@@ -1001,6 +1002,15 @@ sehr lange oder mehrdeutige Zeilen können nach Änderungen nicht sicher aufgel�
 werden. Unveränderte offene Dokumente benötigen diese erneute Suche nicht.
 
 ## Markdown schreiben
+
+Fügst du eine eindeutige Markdown-Tabelle in einen leeren unbenannten Tab mit
+automatischer Formatwahl ein, lässt Fastra den eingefügten Text im Quellmodus
+stehen und schlägt beim Speichern `.md` vor. Einfache Listen, Text mit einzelnen
+senkrechten Strichen und TSV-Tabellen reichen für die Markdown-Erkennung nicht
+aus. Du kannst im Speichern-Dialog selbst `.md` wählen. Der Quelltext bleibt
+erhalten und du kannst danach zur visuellen Bearbeitung wechseln. Unter Linux
+erkennt Fastra Tabellen auch beim Einfügen per Mittelklick. Beim Speichern unter
+einem neuen Markdown-Namen bleibt eine geöffnete Quellansicht aktiv.
 
 Die **Dokumentgliederung** zeigt Markdown-Überschriften und springt im aktuellen
 Bearbeitungsmodus zur Stelle. Ein Häkchen markiert den aktuellen Abschnitt. Codeblöcke

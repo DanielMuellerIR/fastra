@@ -311,6 +311,16 @@ impl Flow {
         );
     }
 }
+pub(super) fn retain_source_for_markdown_target(doc: &Document, target: &std::path::Path) {
+    if doc.markdown_visual_override.get().is_none()
+        && !editor_options::markdown_preview::eligible(doc)
+        && markdown_path(target)
+    {
+        // Die neue Endung ändert das Format. Die Quellansicht bleibt aktiv.
+        doc.markdown_visual_override.set(Some(false));
+    }
+}
+
 fn markdown_path(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())

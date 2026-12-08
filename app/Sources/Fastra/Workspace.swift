@@ -2281,11 +2281,17 @@ final class Workspace: ObservableObject {
                     // nur bei geeigneten Tabs; Block-Einfügungen sofort,
                     // Tippen debounced. Kostet hier nur den Längenvergleich.
                     if needsLanguageLengths {
-                        self.scheduleLanguageDetection(
-                            tabID: tabID,
-                            oldLength: oldLanguageLength,
-                            newLength: newValue.count
-                        )
+                        if oldLanguageLength == 0,
+                           DocumentFormatResolver.resolve(tab: self.tabs[idx]).id == .plainText,
+                           ContentLanguageDetection.detectsPastedMarkdown(newValue) {
+                            self.applyDetectedLanguage(.markdown, fallback: nil, at: idx)
+                        } else {
+                            self.scheduleLanguageDetection(
+                                tabID: tabID,
+                                oldLength: oldLanguageLength,
+                                newLength: newValue.count
+                            )
+                        }
                     }
                 }
             }
@@ -3878,9 +3884,16 @@ final class Workspace: ObservableObject {
     func adoptSavedTarget(_ target: URL, forTabAt idx: Int) {
         let url = target.canonicalFileURL
         let previousURL = tabs[idx].url
+        let previousFormat = DocumentFormatResolver.resolve(tab: tabs[idx])
         let changesMarkdownDirectory = previousURL != nil
             && previousURL?.deletingLastPathComponent().canonicalFileURL != url.deletingLastPathComponent().canonicalFileURL
-            && MarkdownFormat.isMarkdown(format: DocumentFormatResolver.resolve(tab: tabs[idx]))
+            && MarkdownFormat.isMarkdown(format: previousFormat)
+        if !MarkdownFormat.isMarkdown(format: previousFormat),
+           MarkdownFormat.isMarkdown(format: DocumentFormatResolver.resolve(filename: url.lastPathComponent)),
+           tabs[idx].markdownVisualOverride == nil {
+            // Der Name ändert das Format. Den Quelltexteditor erst auf ausdrücklichen Wunsch verlassen.
+            tabs[idx].markdownVisualOverride = false
+        }
         tabs[idx].url = url
         tabs[idx].title = url.lastPathComponent
         tabs[idx].path = url.deletingLastPathComponent().path
@@ -4376,20 +4389,20 @@ final class Workspace: ObservableObject {
                   self.tabs[i].contentRevision == result.contentRevision,
                   Self.isEligibleForContentDetection(self.tabs[i]) else { return false }
 
-            let format = result.analysis.format
-            let detectedLanguage = format.map(Self.grammarForDetectedFormat)
-                ?? result.analysis.fallbackLanguage
-            // Hysterese über den Grammatik-Vergleich: `nil` (nichts
-            // erkannt) lässt eine bestehende Erkennung stehen.
-            let current = self.tabs[i].contentDetectedLanguage
-            let currentFormat = self.tabs[i].contentDetectedFormat
-            if let detectedLanguage,
-               detectedLanguage != current || format != currentFormat {
-                self.tabs[i].contentDetectedLanguage = detectedLanguage
-                self.tabs[i].contentDetectedFormat = format
-            }
+            self.applyDetectedLanguage(result.analysis.format, fallback: result.analysis.fallbackLanguage, at: i)
             return true
         }
+    }
+
+    private func applyDetectedLanguage(_ format: ContentLanguageDetection.Format?, fallback: CodeLanguage?, at index: Int) {
+        // Ein fehlender Treffer lässt eine bestehende Erkennung stehen.
+        guard let language = format.map(Self.grammarForDetectedFormat) ?? fallback,
+              language != tabs[index].contentDetectedLanguage || format != tabs[index].contentDetectedFormat else { return }
+        if language.id == .markdown, tabs[index].markdownVisualOverride == nil {
+            tabs[index].markdownVisualOverride = false
+        }
+        tabs[index].contentDetectedLanguage = language
+        tabs[index].contentDetectedFormat = format
     }
 
     /// Grammatik-Zuordnung der erkannten Formate. XML nutzt bewusst die

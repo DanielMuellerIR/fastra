@@ -3389,13 +3389,12 @@ struct MarkdownVisualTests {
     @Test("Diagramm in einem bearbeiteten Zitat bleibt Markdown und renderbar")
     @MainActor
     func nestedDiagram() async throws {
-        let source = "> Absatz\n>\n> ```mermaid\n> graph TD; A-->B\n> ```\n"
+        let source = "> Absatz\r\n>\r\n> ````mermaid\r\n> graph TD; A-->B\r\n> ```\r\n> ````\r\n"
         let (workspace, coordinator, web, window) = try await editor(source)
         defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close() }
         _ = try await web.evaluateJavaScript("document.querySelector('blockquote p').textContent='Neu';fastraVisual.flush();")
         try #require(await waitUntil { workspace.activeTab?.content.contains("Neu") == true })
-        #expect(workspace.activeTab?.content.contains("```mermaid") == true)
-        #expect(workspace.activeTab?.content.contains("graph TD; A-->B") == true)
+        #expect(workspace.activeTab?.content == source.replacingOccurrences(of: "Absatz", with: "Neu"))
         withExtendedLifetime(coordinator) {}
     }
 

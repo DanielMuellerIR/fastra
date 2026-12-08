@@ -86,6 +86,7 @@ enum ExternalGitIndex {
 
     @MainActor private final class Receipt {
         var result: Result<Undo?, Error>?
+        var verificationFailure: Error?
     }
 
     static let maximumFiles = 3
@@ -290,7 +291,7 @@ enum ExternalGitIndex {
                         var newOIDs: [String] = []
                         if let replacements {
                             for replacement in replacements {
-                                let result = try await git(["hash-object", "-w", "--no-filters", "--stdin"],
+                                let result = try await git(["hash-object", "--no-filters", "--stdin"],
                                     in: binding.root, input: replacement, sequence: sequence)
                                 newOIDs.append(try objectID(line(result.stdoutData)))
                             }
@@ -303,25 +304,54 @@ enum ExternalGitIndex {
                             record.append(contentsOf: entry.path.utf8)
                             record.append(0)
                         }
+                        let verification = GitSequenceCancellation()
                         let (outcome, submitted) = await withCheckedContinuation { (reply: CheckedContinuation<(GitExecutionOutcome, Bool), Never>) in
                             sequence.add(GitRunner.runHoldingIndexLock(indexPath: binding.indexPath, record: record,
                                 headRef: binding.ref, headOID: binding.headOID, headRefPath: binding.refPath,
                                 headRefNeedsNoDeref: false, worktreeHeadPath: binding.headPath,
-                                headSymbolicTarget: binding.ref, in: binding.root, verify: { approve in
+                                headSymbolicTarget: binding.ref, in: binding.root,
+                                verificationCancellation: verification, verify: { approve in
                                     Task.detached {
                                         do {
-                                            guard try await inspect(inputs, sequence: sequence) == binding else { approve(false); return }
-                                            for oid in objectIDs {
-                                                _ = try await git(["cat-file", "-e", oid], in: binding.root, sequence: sequence)
+                                            guard await isCurrent(), try await inspect(inputs, sequence: verification) == binding else {
+                                                approve(false)
+                                                return
+                                            }
+                                            if let replacements {
+                                                for (oid, replacement) in zip(objectIDs, replacements) {
+                                                    let result = try await git(["hash-object", "-w", "--no-filters", "--stdin"],
+                                                        in: binding.root, input: replacement, sequence: verification)
+                                                    guard try objectID(line(result.stdoutData)) == oid else { throw Failure.stale }
+                                                }
+                                            } else {
+                                                for oid in objectIDs {
+                                                    _ = try await git(["cat-file", "-e", oid], in: binding.root, sequence: verification)
+                                                }
                                             }
                                             approve(await isCurrent())
-                                        } catch { approve(false) }
+                                        } catch {
+                                            await MainActor.run { receipt.verificationFailure = error }
+                                            approve(false)
+                                        }
                                     }
                                 }, completion: { outcome, submitted in reply.resume(returning: (outcome, submitted)) }))
                         }
                         guard submitted else {
+                            if case .cancelled = outcome { throw CancellationError() }
+                            if let detail = await Workspace.gitExecutionFailureText(outcome) {
+                                throw Failure.command(detail)
+                            }
+                            // Git stoppt die Verifikation auch bei einem eigenen Fehler.
+                            // Ein interner Abbruch darf dessen Ausgabe nicht verdecken.
+                            if case .completed(let result) = outcome, !result.ok {
+                                let detail = result.stderrForDisplay
+                                if !detail.isEmpty { throw Failure.command(detail) }
+                            }
                             if sequence.isCancelled() { throw CancellationError() }
-                            throw Failure.stale
+                            if let error = await MainActor.run(body: { receipt.verificationFailure }),
+                               !(error is CancellationError) { throw error }
+                            if case .completed(let result) = outcome, result.ok { throw Failure.stale }
+                            throw Failure.unconfirmed
                         }
                         guard case .completed(let result) = outcome, result.ok else { throw Failure.unconfirmed }
                         var undo: Undo?

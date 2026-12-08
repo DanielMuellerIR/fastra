@@ -838,6 +838,10 @@ fn run_selftest(state: Rc<State>) {
                 }
 
                 state.pane.test_approve_hit(0, 0, false);
+                if !state.pane.review_test_visible() && state.pane.is_ready() {
+                    assert!(!state.apply.is_sensitive());
+                    state.pane.test_review_button().emit_clicked();
+                }
                 if !state.pane.is_ready() {
                     return glib::ControlFlow::Continue;
                 }

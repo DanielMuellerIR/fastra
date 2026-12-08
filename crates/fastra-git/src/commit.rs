@@ -559,7 +559,7 @@ fn line_oid(out: &GitOutput) -> Result<Vec<u8>, Error> {
     check_oid(x)?;
     Ok(x.to_vec())
 }
-fn alternate(p: &Path) -> OsString {
+pub(crate) fn object_alternate(p: &Path) -> OsString {
     let mut q = vec![b'"'];
     for b in p.as_os_str().as_bytes() {
         match *b {
@@ -924,7 +924,7 @@ impl Repository {
             ("GIT_INDEX_FILE".into(), bare.join("index").into_os_string()),
             (
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES".into(),
-                alternate(&original_objects),
+                object_alternate(&original_objects),
             ),
             ("GIT_NO_REPLACE_OBJECTS".into(), "1".into()),
         ];

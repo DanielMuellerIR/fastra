@@ -29,6 +29,7 @@ struct Reuse {
     previous: Texts,
     changes: [TextChange; 2],
     character_counts: [i32; 2],
+    changed: bool,
 }
 
 struct TextChange {
@@ -215,8 +216,7 @@ impl View {
             .is_some_and(|shown| Arc::ptr_eq(shown, &reuse.previous));
         let views = [&self.left, &self.right];
         let buffers = views.map(gtk::TextView::buffer);
-        if !current
-            || buffers.each_ref().map(gtk::TextBuffer::char_count) != reuse.character_counts
+        if !current || buffers.each_ref().map(gtk::TextBuffer::char_count) != reuse.character_counts
         {
             return false;
         }
@@ -227,11 +227,12 @@ impl View {
                 buffer.delete(&mut start, &mut buffer.iter_at_offset(change.old.end));
             }
             if !change.new.is_empty() {
-                buffer.insert_with_tags(
-                    &mut start,
-                    &text[index][change.new.clone()],
-                    &[&self.tags[index]],
-                );
+                let inserted = &text[index][change.new.clone()];
+                if reuse.changed {
+                    buffer.insert_with_tags(&mut start, inserted, &[&self.tags[index]]);
+                } else {
+                    buffer.insert(&mut start, inserted);
+                }
             }
             buffer.place_cursor(&buffer.start_iter());
             for adjustment in view.hadjustment().into_iter().chain(view.vadjustment()) {
@@ -262,7 +263,7 @@ impl View {
 pub(super) fn prepare(
     before: &str,
     after: &str,
-    cancel: &fastra_diff::Cancellation,
+    cancel: &Cancellation,
     previous: Option<Texts>,
 ) -> Result<Prepared, String> {
     prepare_display(before, after, cancel, false, previous)
@@ -270,7 +271,7 @@ pub(super) fn prepare(
 fn prepare_display(
     before: &str,
     after: &str,
-    cancel: &fastra_diff::Cancellation,
+    cancel: &Cancellation,
     annotated: bool,
     previous: Option<Texts>,
 ) -> Result<Prepared, String> {
@@ -285,7 +286,7 @@ fn prepare_display(
         0,
         fastra_diff::Options::default(),
         fastra_diff::Limits::default(),
-        cancel,
+        &fastra_diff::Cancellation::from_shared_flag(cancel.shared_flag()),
     ) {
         Ok(comparison) => comparison,
         // Die Vergleichsgrenze darf eine bisher vollständig darstellbare
@@ -295,30 +296,39 @@ fn prepare_display(
             if before.len().saturating_add(after.len()) > 32 * 1024 * 1024 {
                 return Err("Complete text display exceeds 32 MiB".into());
             }
-            let reuse = previous.and_then(|previous| {
-                let changes = [
-                    TextChange::between(&previous[0], before)?,
-                    TextChange::between(&previous[1], after)?,
-                ];
-                let character_counts = previous.each_ref().map(|text| text.chars().count() as i32);
-                Some(Reuse {
-                    previous,
-                    changes,
-                    character_counts,
-                })
-            });
+            let changed = before != after;
+            let reuse = previous
+                .filter(|previous| (previous[0] != previous[1]) == changed)
+                .and_then(|previous| {
+                    let changes = [
+                        TextChange::between(&previous[0], before)?,
+                        TextChange::between(&previous[1], after)?,
+                    ];
+                    let character_counts =
+                        previous.each_ref().map(|text| text.chars().count() as i32);
+                    Some(Reuse {
+                        previous,
+                        changes,
+                        character_counts,
+                        changed,
+                    })
+                });
             cancel.check().map_err(|e| e.to_string())?;
             return Ok(Prepared {
                 annotated,
                 fallback: true,
                 text: Arc::new([before.into(), after.into()]),
                 offsets: [0, 0],
-                marks: vec![[
-                    (0, before.chars().count() as i32),
-                    (0, after.chars().count() as i32),
-                ]]
+                marks: if changed {
+                    vec![[
+                        (0, before.chars().count() as i32),
+                        (0, after.chars().count() as i32),
+                    ]]
+                } else {
+                    vec![]
+                }
                 .into_iter(),
-                blocks: if before == after { vec![] } else { vec![0] },
+                blocks: if changed { vec![0] } else { vec![] },
                 reuse,
             });
         }
@@ -336,10 +346,11 @@ fn prepare_display(
         })
     {
         let escaped = |input| {
-            fastra_core::display::escaped_text(input, &Cancellation::default(), 16 * 1024 * 1024)
+            fastra_core::display::escaped_text(input, cancel, 16 * 1024 * 1024)
                 .map_err(|error| error.to_string())
         };
-        let mut result = prepare_display(&escaped(before)?, &escaped(after)?, cancel, true, previous)?;
+        let mut result =
+            prepare_display(&escaped(before)?, &escaped(after)?, cancel, true, previous)?;
         result.annotated = true;
         return Ok(result);
     }
@@ -485,11 +496,35 @@ mod tests {
     fn comparison_limit_retains_complete_review_pages() {
         let before = "cat\n".repeat(30_001);
         let after = "dog\n".repeat(30_001);
-        let result = prepare(&before, &after, &fastra_diff::Cancellation::default(), None).unwrap();
+        let result = prepare(&before, &after, &Cancellation::default(), None).unwrap();
         assert!(result.fallback);
         assert_eq!(*result.text, [before, after]);
         assert_eq!(result.blocks, vec![0]);
+        let many_lines = "x\n".repeat(fastra_diff::Limits::default().max_lines + 1);
+        let unchanged = prepare(
+            &many_lines,
+            &many_lines,
+            &Cancellation::default(),
+            Some(result.text.clone()),
+        )
+        .unwrap();
+        assert!(unchanged.fallback);
+        assert!(unchanged.blocks.is_empty());
+        assert_eq!(unchanged.marks.len(), 0);
+        assert!(unchanged.reuse.is_none());
     }
+    #[test]
+    fn unchanged_fallback_reuses_edits_without_marks() {
+        let cancel = Cancellation::default();
+        let before = "x\n".repeat(fastra_diff::Limits::default().max_lines + 1);
+        let after = before.replacen('x', "ä", 1);
+        let unchanged = prepare(&before, &before, &cancel, None).unwrap();
+        let updated = prepare(&after, &after, &cancel, Some(unchanged.text)).unwrap();
+        assert!(updated.fallback);
+        assert!(updated.marks.as_slice().is_empty());
+        assert!(!updated.reuse.expect("reuse unchanged fallback").changed);
+    }
+
     #[test]
     fn fallback_edit_uses_character_offsets_and_keeps_the_unchanged_text() {
         let before = "ä😀\r\n雪a\nEnd";
@@ -505,7 +540,7 @@ mod tests {
     }
     #[test]
     fn aligned_insertions_unicode_and_no_source_mutation() {
-        let cancel = fastra_diff::Cancellation::default();
+        let cancel = Cancellation::default();
         let result = prepare("雪\nold\nend", "雪\nnew\nextra\nend", &cancel, None).unwrap();
         assert_eq!(result.text[0], "    1  雪\n    2  old\n\n    3  end\n");
         assert_eq!(

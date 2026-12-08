@@ -51,6 +51,7 @@ struct Document {
     folded: RefCell<Option<gtk::TextTag>>,
     markdown: RefCell<Option<Rc<markdown::MarkdownView>>>,
     markdown_toggle: RefCell<Option<gtk::CheckButton>>,
+    markdown_detected: Cell<bool>,
     rich_toggle: RefCell<Option<gtk::CheckButton>>,
     markdown_visual_override: Cell<Option<bool>>,
     markdown_visual_programmatic: Cell<bool>,
@@ -341,6 +342,7 @@ impl Ui {
             folded: RefCell::new(None),
             markdown: RefCell::new(None),
             markdown_toggle: RefCell::new(None),
+            markdown_detected: Cell::new(false),
             rich_toggle: RefCell::new(None),
             markdown_visual_override: Cell::new(None),
             markdown_visual_programmatic: Cell::new(false),
@@ -1208,10 +1210,6 @@ impl Ui {
             done(close_protocol::SaveOutcome::Failed);
             return;
         }
-        if doc.saving.get() {
-            done(close_protocol::SaveOutcome::Failed);
-            return;
-        }
         let snapshot = doc.snapshot.borrow().clone();
         if let Some(snapshot) = snapshot {
             self.save_to_done_owned(doc, SaveTarget::Existing(snapshot), ticket, done);
@@ -1225,12 +1223,17 @@ impl Ui {
         git_commit::invalidate_owner(self);
         doc.saving.set(true);
         self.refresh_save();
+        let initial_name = if editor_options::markdown_preview::eligible(&doc) {
+            self.lang.text("Unbenannt.md", "Untitled.md")
+        } else {
+            self.lang.text("Unbenannt.txt", "Untitled.txt")
+        };
         let chooser = gtk::FileDialog::builder()
             .title(
                 self.lang
                     .text("Neues Dokument speichern", "Save new document"),
             )
-            .initial_name(self.lang.text("Unbenannt.txt", "Untitled.txt"))
+            .initial_name(initial_name)
             .build();
         let weak = Rc::downgrade(self);
         let cancellable=ticket.as_ref().map(|ticket|ticket.begin_dialog());
@@ -1277,7 +1280,6 @@ impl Ui {
     }
     fn save_to_done_owned(self: &Rc<Self>, doc: Rc<Document>, target: SaveTarget,
         ticket: Option<Rc<close_protocol::Ticket>>, done: close_protocol::SaveCompletion) {
-        if doc.saving.get() { done(close_protocol::SaveOutcome::Failed); return; }
         if !git_pull::write_allowed(self) {
             if ticket.is_none() {
                 if let Some(fence) = rich_editor::remember_save_fence(&doc) { fence.cancel(); }
@@ -1363,6 +1365,9 @@ impl Ui {
                         chosen_ending, pending_ending,
                     );
                     // Während des Speicherns darf weiter getippt werden; nur der gespeicherte Stand wird zur Basis.
+                    if doc.snapshot.borrow().is_none() {
+                        save_as::retain_source_for_markdown_target(&doc, &snapshot.path());
+                    }
                     *doc.snapshot.borrow_mut() = Some(snapshot);
                     rich_editor::after_save(&doc);
                     editor_options::saved(&doc);

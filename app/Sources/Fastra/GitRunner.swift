@@ -472,11 +472,16 @@ final class GitCancellationToken: @unchecked Sendable {
 
 private final class GitLockTransactionCancellation: GitCancelling {
     private let lock = NSLock()
+    private let verificationCancellation: GitCancelling?
     private var tokens: [GitCancellationToken] = []
     private var terminationReason: GitTerminationReason?
     private var commitBoundaryReached = false
     private var finished = false
     private var timeoutWorkItem: DispatchWorkItem?
+
+    init(verificationCancellation: GitCancelling?) {
+        self.verificationCancellation = verificationCancellation
+    }
 
     func add(_ token: GitCancellationToken) {
         lock.lock()
@@ -525,6 +530,7 @@ private final class GitLockTransactionCancellation: GitCancelling {
         terminationReason = reason
         let current = tokens
         lock.unlock()
+        verificationCancellation?.cancel()
         current.forEach {
             switch reason {
             case .timedOut: $0.timeOut()
@@ -1053,6 +1059,7 @@ enum GitRunner {
                                     // gekillt, bleibt sein Lock dauerhaft liegen — das ist die
                                     // dokumentierte Ausnahme, kein Aufräumfehler.
                                     terminationGracePeriod: TimeInterval = 0.5,
+                                    verificationCancellation: GitCancelling? = nil,
                                     verify: @escaping (@escaping (Bool) -> Void) -> Void,
                                     commitBoundaryReached: @escaping () -> Void = {},
                                     timeoutTrigger: ((@escaping () -> Void) -> Void)? = nil,
@@ -1065,7 +1072,7 @@ enum GitRunner {
         -> GitCancelling {
         let policy = GitExecutionPolicy(timeout: timeout,
                                         terminationGracePeriod: terminationGracePeriod)
-        let cancellation = GitLockTransactionCancellation()
+        let cancellation = GitLockTransactionCancellation(verificationCancellation: verificationCancellation)
         let indexToken = GitCancellationToken(
             terminationGracePeriod: policy.terminationGracePeriod
         )
@@ -1287,6 +1294,7 @@ enum GitRunner {
             while process.isRunning,
                   refTransactions.allSatisfy({ $0.process.isRunning }),
                   decided.wait(timeout: .now() + 0.05) == .timedOut {}
+            verificationCancellation?.cancel()
             let approved = decision.get() == true
                 && process.isRunning
                 && refTransactions.allSatisfy { $0.process.isRunning }

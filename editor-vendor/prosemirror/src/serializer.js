@@ -24,9 +24,13 @@ function makeProtector(opaqueSources) {
   }
   return {
     protect(source) {
-      const token = `${namespace}${sources.length}END`;
-      sources.push(source);
-      return token;
+      // Container formatieren jede geschützte Zeile mit ihrem eigenen Präfix.
+      return source.split(/\r\n?|\n/).map(line => {
+        if (!line) return '';
+        const token = `${namespace}${sources.length}END`;
+        sources.push(line);
+        return token;
+      }).join('\n');
     },
     restore(text) {
       if (!sources.length) return text;
@@ -243,7 +247,7 @@ function formatLinkTitle(rawTitle, tableCell = false) {
   return ` "${escaped}"`;
 }
 
-export function serializeInline(fragment, { opaqueSources = {}, protect = null, tableCell = false, inHeading = false } = {}) {
+export function serializeInline(fragment, { opaqueSources = {}, protect = null, tableCell = false, inHeading = false, insideContainer = false } = {}) {
   const children = extractInlineRuns(fragment);
   if (!children.length) return '';
 
@@ -353,7 +357,7 @@ export function serializeInline(fragment, { opaqueSources = {}, protect = null, 
     }
     if (node.type.name === 'math_inline') {
       if (node.attrs.mathSourceKey && typeof opaqueSources[node.attrs.mathSourceKey] === 'string') {
-        const source = opaqueSources[node.attrs.mathSourceKey];
+        const source = relativeMathBlock(opaqueSources[node.attrs.mathSourceKey], insideContainer, true);
         const src = tableCell ? escapeUnescapedTablePipes(source) : source;
         return protect ? protect(src) : src;
       }
@@ -362,7 +366,7 @@ export function serializeInline(fragment, { opaqueSources = {}, protect = null, 
     }
     if (node.type.name === 'opaque_inline') {
       if (node.attrs.mathSourceKey && typeof opaqueSources[node.attrs.mathSourceKey] === 'string') {
-        const src = opaqueSources[node.attrs.mathSourceKey];
+        const src = relativeMathBlock(opaqueSources[node.attrs.mathSourceKey], insideContainer, true);
         return protect ? protect(src) : src;
       }
       const raw = opaqueSources[node.attrs.opaqueKey] || '';
@@ -507,7 +511,7 @@ function updateListState(state, node, verbatimSource = null) {
     state.kind = 'ordered';
     if (verbatimSource != null) {
       const m = verbatimSource.match(/^\s*\d{1,9}([.)])/m);
-      if (m) state.orderedDelimiter = m[1];
+      state.orderedDelimiter = node.attrs.mdOrderedDelimiter || m?.[1] || '.';
     }
     return;
   }
@@ -515,32 +519,33 @@ function updateListState(state, node, verbatimSource = null) {
     state.kind = 'bullet';
     if (verbatimSource != null) {
       const m = verbatimSource.match(/^\s*([-+*])(?:\s|$)/m);
-      if (m) state.bulletMarker = m[1];
+      state.bulletMarker = node.attrs.mdBulletMarker || m?.[1] || '-';
     }
     return;
   }
   state.kind = null;
 }
 
-function chooseListFormatting(state, node) {
-  if (!state) return { orderedDelimiter: '.', bulletMarker: '-' };
+function chooseListFormatting(state, node, next = null) {
+  const orderedDelimiter = node.attrs.mdOrderedDelimiter || '.';
+  const bulletMarker = node.attrs.mdBulletMarker || '-';
+  if (!state) return { orderedDelimiter, bulletMarker };
   if (node.type.name === 'ordered_list') {
-    const orderedDelimiter = state.kind === 'ordered' && state.orderedDelimiter === '.' ? ')' : '.';
+    const adjacent = state.kind === 'ordered' ? state.orderedDelimiter : next?.attrs?.mdOrderedDelimiter;
     state.kind = 'ordered';
-    state.orderedDelimiter = orderedDelimiter;
-    return { orderedDelimiter, bulletMarker: '-' };
+    state.orderedDelimiter = adjacent === orderedDelimiter
+      ? (orderedDelimiter === '.' ? ')' : '.')
+      : orderedDelimiter;
+    return { orderedDelimiter: state.orderedDelimiter, bulletMarker };
   }
   if (node.type.name === 'bullet_list') {
-    const preferred = node.attrs.mdBulletMarker || '-';
-    const bulletMarker = state.kind === 'bullet' && state.bulletMarker === preferred
-      ? (preferred === '-' ? '*' : '-')
-      : preferred;
+    const nearby = [state.kind === 'bullet' ? state.bulletMarker : null, next?.attrs?.mdBulletMarker];
     state.kind = 'bullet';
-    state.bulletMarker = bulletMarker;
-    return { orderedDelimiter: '.', bulletMarker };
+    state.bulletMarker = [bulletMarker, '-', '*', '+'].find(marker => !nearby.includes(marker));
+    return { orderedDelimiter, bulletMarker: state.bulletMarker };
   }
   state.kind = null;
-  return { orderedDelimiter: '.', bulletMarker: '-' };
+  return { orderedDelimiter, bulletMarker };
 }
 
 function preserveNestedOutdent(original, list) {
@@ -604,12 +609,28 @@ function preserveNestedOutdent(original, list) {
   return lines.join('');
 }
 
-/**
- * Serialisiert einen einzelnen ProseMirror-Block knotenrein zu Markdown.
- */
+// Mehrzeilige Linux-Formeln enthalten noch die Einrückung der Markdown-Liste.
+function relativeMathBlock(source, insideContainer, keepBoundaryBreaks = false) {
+  if (!insideContainer) return source;
+  const lines = source.split(/\r\n?|\n/);
+  let start = 0;
+  let end = lines.length - 1;
+  while (start < end && !lines[start].trim()) start++;
+  while (end > start && !lines[end].trim()) end--;
+  const closing = lines[end].match(/^([ \t]*)\$\$[ \t]*$/);
+  if (start === end || !closing || !/^[ \t]*\$\$[ \t]*$/.test(lines[start])) return source;
+  const indent = closing[1];
+  if (!keepBoundaryBreaks) lines[start] = lines[start].trimStart();
+  for (let index = start; index <= end; index++) {
+    if (lines[index].startsWith(indent)) lines[index] = lines[index].slice(indent.length);
+  }
+  return (keepBoundaryBreaks ? lines : lines.slice(start, end + 1)).join('\n');
+}
+
+/** Serialisiert einen einzelnen ProseMirror-Block knotenrein zu Markdown. */
 export function serializeBlockNode(
   node,
-  { opaqueSources = {}, protect = null, insideContainer = false, orderedDelimiter = '.', bulletMarker = node.attrs.mdBulletMarker || '-' } = {}
+  { opaqueSources = {}, protect = null, insideContainer = false, orderedDelimiter = node.attrs.mdOrderedDelimiter || '.', bulletMarker = node.attrs.mdBulletMarker || '-' } = {}
 ) {
   switch (node.type.name) {
     case 'blank_line':
@@ -638,7 +659,7 @@ export function serializeBlockNode(
           return insideContainer === 'blockquote' || insideContainer === 'list_item_multi' ? '  ' : '';
         }
         const mainText = items.length
-          ? serializeInline({ forEach: fn => items.forEach((n, i) => fn(n, i)) }, { opaqueSources, protect })
+          ? serializeInline({ forEach: fn => items.forEach((n, i) => fn(n, i)) }, { opaqueSources, protect, insideContainer })
           : '';
         return trailingBreaks > 0 ? `${mainText}${'<br>'.repeat(trailingBreaks)}` : mainText;
       }
@@ -648,7 +669,7 @@ export function serializeBlockNode(
     }
     case 'heading': {
       const hashes = '#'.repeat(Math.min(6, Math.max(1, node.attrs.level || 1)));
-      const text = serializeInline(node.content, { opaqueSources, protect, inHeading: true })
+      const text = serializeInline(node.content, { opaqueSources, protect, inHeading: true, insideContainer })
         .replace(/(^|[ \t])(#+)(?=[ \t]*$)/, '$1\\$2');
       return text ? `${hashes} ${text}` : `${hashes} `;
     }
@@ -664,8 +685,8 @@ export function serializeBlockNode(
     case 'blockquote': {
       const childStrings = [];
       const childListState = { kind: null, orderedDelimiter: '.', bulletMarker: '-' };
-      node.content.forEach(child => {
-        const listStyle = chooseListFormatting(childListState, child);
+      node.content.forEach((child, _, index) => {
+        const listStyle = chooseListFormatting(childListState, child, node.maybeChild(index + 1));
         childStrings.push(serializeBlockNode(child, { opaqueSources, protect, insideContainer: 'blockquote', ...listStyle }));
       });
       const joined = childStrings.join('\n\n');
@@ -696,7 +717,7 @@ export function serializeBlockNode(
         const childListState = { kind: null, orderedDelimiter: '.', bulletMarker: '-' };
 
         item.content.forEach((child, _cOffset, cIdx) => {
-          const listStyle = chooseListFormatting(childListState, child);
+          const listStyle = chooseListFormatting(childListState, child, item.maybeChild(cIdx + 1));
           const text = serializeBlockNode(child, {
             opaqueSources,
             protect,
@@ -722,14 +743,14 @@ export function serializeBlockNode(
       return serializeTable(node, opaqueSources, protect);
     case 'math_block': {
       if (node.attrs.mathSourceKey && typeof opaqueSources[node.attrs.mathSourceKey] === 'string') {
-        const src = opaqueSources[node.attrs.mathSourceKey];
+        const src = relativeMathBlock(opaqueSources[node.attrs.mathSourceKey], insideContainer);
         return protect ? protect(src) : src;
       }
       return `$$\n${node.attrs.tex || ''}\n$$`;
     }
     case 'opaque_block': {
       if (node.attrs.mathSourceKey && typeof opaqueSources[node.attrs.mathSourceKey] === 'string') {
-        const src = opaqueSources[node.attrs.mathSourceKey];
+        const src = relativeMathBlock(opaqueSources[node.attrs.mathSourceKey], insideContainer);
         return protect ? protect(src) : src;
       }
       const src = opaqueSources[node.attrs.opaqueKey] || '';
@@ -755,8 +776,7 @@ function findImageEnding(node) {
 export function serializeDocument(doc, {
   contexts,
   originals,
-  opaqueSources = {},
-  lastInputType = ''
+  opaqueSources = {}
 } = {}) {
   const isSingleEmptyParagraph =
     doc.childCount === 1 &&
@@ -856,6 +876,16 @@ export function serializeDocument(doc, {
     return out;
   }
 
+  function adjacentNode(nextIndex) {
+    const next = topNodes[nextIndex];
+    if (!next) return null;
+    // Eine noch auszugebende Definition zwischen Listen trennt die beiden
+    // sichtbar benachbarten Blöcke bereits im Markdown.
+    const hasSeparator = collectBlockOrigins(next).some(id =>
+      !emittedHidden.has(id) && ctx.hiddenPrefixes?.get(id)?.some(h => h.source.trim()));
+    return hasSeparator ? null : next;
+  }
+
   const docEnding = (ctx.blocks || []).some(b => b.source?.includes('\r\n'))
     ? '\r\n'
     : (ctx.blocks || []).some(b => b.source?.includes('\r'))
@@ -948,9 +978,9 @@ export function serializeDocument(doc, {
           Number(cand.attrs?.mdBlockTotal || 1) === total
       );
       if (sameGroup) {
-        const rendered = group.map(n => {
+        const rendered = group.map((n, k) => {
           if (n.type.name === 'paragraph' && n.content.size === 0) return '  ';
-          const listStyle = chooseListFormatting(listState, n);
+          const listStyle = chooseListFormatting(listState, n, adjacentNode(idx + k + 1));
           return serializeBlockNode(n, { opaqueSources, protect: protector.protect, ...listStyle });
         }).join('\n\n');
         let text = ending !== '\n' ? rendered.replace(/\r\n?|\n/g, ending) : rendered;
@@ -983,7 +1013,7 @@ export function serializeDocument(doc, {
       continue;
     }
 
-    const listStyle = chooseListFormatting(listState, node);
+    const listStyle = chooseListFormatting(listState, node, adjacentNode(idx + 1));
     const rendered = serializeBlockNode(node, { opaqueSources, protect: protector.protect, ...listStyle });
     let text = ending !== '\n' ? rendered.replace(/\r\n?|\n/g, ending) : rendered;
     text = protector.restore(text);

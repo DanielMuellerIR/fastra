@@ -384,7 +384,7 @@ impl Surface {
                 gtk::gdk::Key::Down => 1,
                 _ => return glib::Propagation::Proceed,
             };
-            if let Some(s) = weak.upgrade().filter(|s| s.available()) {
+            if let Some(s) = weak.upgrade().filter(|s| s.selection_available()) {
                 s.navigate(direction);
                 glib::Propagation::Stop
             } else {
@@ -414,6 +414,9 @@ impl Surface {
         state.review.connect_clicked(move |_| {
             if let (Some(s), Some(owner)) = (weak.upgrade(), owner.upgrade()) {
                 if s.can_approve() && owner.is_visible() {
+                    if let Some(pane) = s.pane.upgrade().filter(|pane| pane.review_dirty.get()) {
+                        pane.update_after();
+                    }
                     s.window.present();
                 }
             }
@@ -474,8 +477,13 @@ impl Surface {
                 .upgrade()
                 .is_some_and(|p| !p.frozen.get() && p.render_ready.get())
     }
+    fn selection_available(&self) -> bool {
+        self.ready.get() && self.pane.upgrade().is_some_and(|pane| {
+            !pane.frozen.get() && (pane.render_ready.get() || pane.render_error.get())
+        })
+    }
     fn can_approve(&self) -> bool {
-        self.available() && self.pane.upgrade().is_some_and(|pane| pane.allow_approval.get())
+        self.selection_available() && self.pane.upgrade().is_some_and(|pane| pane.allow_approval.get())
     }
     pub(super) fn refresh(&self) {
         let Some(pane) = self.pane.upgrade() else {
@@ -502,27 +510,26 @@ impl Surface {
             "{} · {count}",
             pane.lang.text("Freigaben prüfen", "Review approvals")
         ));
-        let available = self.available();
-        let approvable = available && pane.allow_approval.get();
-        self.message
-            .set_visible(!available && pane.render_error.get());
-        if !available {
+        let selection_available = self.selection_available();
+        let approvable = selection_available && pane.allow_approval.get();
+        self.message.set_visible(pane.render_error.get());
+        if pane.render_error.get() {
             self.message.set_text(&pane.render_status.text());
         }
         self.review.set_sensitive(approvable && count > 0);
         self.replace.set_sensitive(
-            approvable
+            self.available() && pane.allow_approval.get()
                 && total > 0
                 && self.selected.get().is_some()
                 && !self.single_busy.get()
                 && pane.on_replace.borrow().is_some()
                 && (self.disk || self.ui.upgrade().is_some_and(|ui| ui.active().is_some_and(|doc| !doc.source_edits_locked()))),
         );
-        self.list.set_sensitive(available);
+        self.list.set_sensitive(selection_available);
         self.all.set_sensitive(approvable && count < total);
         self.none.set_sensitive(approvable && count > 0);
-        self.previous.set_sensitive(available && total > 0);
-        self.next.set_sensitive(available && total > 0);
+        self.previous.set_sensitive(selection_available && total > 0);
+        self.next.set_sensitive(selection_available && total > 0);
         self.refresh_rows();
         groups::refresh(self);
         self.inline.refresh();
@@ -783,7 +790,15 @@ impl Surface {
         if !changed {
             return;
         }
-        pane.update_after();
+        self.approvals_changed(&pane);
+    }
+    fn approvals_changed(&self, pane: &Rc<ApprovalPane>) {
+        if self.window.is_visible() {
+            pane.update_after();
+        } else {
+            pane.review_dirty.set(true);
+            pane.notify(false);
+        }
         self.refresh();
     }
     fn set_all(&self, value: bool) {
@@ -794,8 +809,7 @@ impl Surface {
             for row in pane.approved.borrow_mut().iter_mut() {
                 row.fill(value);
             }
-            pane.update_after();
-            self.refresh();
+            self.approvals_changed(&pane);
         }
     }
     fn navigate(&self, direction: i32) {

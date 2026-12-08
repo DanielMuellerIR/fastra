@@ -145,8 +145,7 @@ export function installFastraVisualBridge() {
     return serializeDocument(view.state.doc, {
       contexts,
       originals,
-      opaqueSources,
-      lastInputType
+      opaqueSources
     });
   }
 
@@ -509,8 +508,7 @@ export function installFastraVisualBridge() {
           list: parsed.nodes.length === 1 && parsed.nodes[0].type === schema.nodes.bullet_list
             ? parsed.nodes[0] : null,
           canonicalSnapshot: parsed.canonicalSnapshot,
-          context,
-          ignoredHeadings: parsed.ignoredHeadings
+          context
         });
       }
     }
@@ -554,6 +552,7 @@ export function installFastraVisualBridge() {
       markdown: current,
       revision,
       imageTransactions: currentImageTx,
+      imageFenceRevision,
       inputType: emittedInputType,
       viewport: viewportPosition(),
       historyState: hist,

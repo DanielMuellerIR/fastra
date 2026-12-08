@@ -159,12 +159,30 @@ fn automatic(doc: &Document) {
         .borrow()
         .as_ref()
         .map(|s| s.path().to_path_buf());
-    let name = path.as_ref().and_then(|p| p.to_str()).unwrap_or(&doc.name);
-    doc.buffer.set_language(
-        sourceview5::LanguageManager::default()
-            .guess_language(Some(name), None)
-            .as_ref(),
-    );
+    let manager = sourceview5::LanguageManager::default();
+    let language = if path.is_none() && doc.markdown_detected.get() {
+        manager.language("markdown")
+    } else {
+        let name = path.as_ref().and_then(|p| p.to_str()).unwrap_or(&doc.name);
+        manager.guess_language(Some(name), None)
+    };
+    doc.buffer.set_language(language.as_ref());
+}
+
+pub(super) fn detect_pasted_markdown(doc: &Document, text: &str) {
+    if doc.snapshot.borrow().is_some() || doc.buffer.language().is_some() {
+        return;
+    }
+    let state = doc.editor_options.borrow().clone();
+    if let Some(state) = state.filter(|state| state.choice.borrow().is_none()) {
+        if crate::markdown::detection::detects_markdown(text) {
+            doc.markdown_detected.set(true);
+            if doc.markdown_visual_override.get().is_none() {
+                doc.markdown_visual_override.set(Some(false));
+            }
+            state.apply_language();
+        }
+    }
 }
 impl Drop for Options {
     fn drop(&mut self) {

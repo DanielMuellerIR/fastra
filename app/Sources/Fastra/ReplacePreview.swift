@@ -173,6 +173,7 @@ enum ReplacePreview {
     static func replacementText(
         text: String, matches: [BufferSearch.Match],
         limits: SideBySideLimits = .standard,
+        maximumInputBytes: Int? = nil,
         shouldCancel: @Sendable () -> Bool = { false }
     ) -> ReplacementTextOutcome {
         guard !shouldCancel() else { return .cancelled }
@@ -182,8 +183,9 @@ enum ReplacePreview {
             .sorted { $0.range.location < $1.range.location }
         guard !shouldCancel() else { return .cancelled }
         guard !valid.isEmpty else { return .empty }
-        guard text.utf8.count <= limits.maximumTextBytes else {
-            return .limitation(.tooLarge(maximumBytes: limits.maximumTextBytes))
+        let inputLimit = maximumInputBytes ?? limits.maximumTextBytes
+        guard text.utf8.count <= inputLimit else {
+            return .limitation(.tooLarge(maximumBytes: inputLimit))
         }
 
         var after = ""

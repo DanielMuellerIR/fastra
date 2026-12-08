@@ -276,7 +276,7 @@ a regex such as `foo|bar`. Existing capture group numbers stay the same.
 - “Restore Memory Changes” undoes the last approval operation together; “Reapply Together” reapplies it. The documents actually changed must still be on their exact expected basis. Later edits in unrelated documents are preserved. After editing an affected document again, use its individual Undo history.
 - In **Folder** and **Project**, Apply writes to disk. On macOS, Fastra rechecks all text files in scope when creating the preview and before the first write, including files without matches. If an eligible text file is added, removed, or changed, run the search again and approve the changes. File type filters and folder exclusions still apply. External changes and unsaved edits in affected open files block the operation. Replacements without an actual change do not write a file.
 - On macOS, matches in read-only files remain visible and cannot be approved. On Linux, Fastra can atomically replace an approved, readable file without write permission on the file when its directory allows the replacement. The file permissions are preserved. If you change file permissions after the preview, review the approvals again.
-- On Linux, Folder and Project search check up to 20,000 files and 10,000 matches per run. Other limits are 8 MiB per source and proposed text, 64 KiB per line, 10,000 folders, 100,000 directory entries, 128 folder levels, 128 MiB of match and verification data together, and 30 seconds. Checked files without matches count and are rechecked before Apply writes. If a limit is reached, narrow the scope and search again. If a proposed text for one file exceeds the 8 MiB limit, the entire approval leaves files unchanged. Approve fewer matches or use a shorter replacement.
+- On Linux, Folder and Project search check up to 20,000 files and 10,000 matches per run. Other limits are 8 MiB per source and proposed text, 64 KiB per line, 10,000 folders, 100,000 directory entries, 128 folder levels, 128 MiB of match and verification data together, and 30 seconds. Checked files without matches count and are rechecked before Apply writes. If a limit is reached, narrow the scope and search again. If a proposed text for one file exceeds the 8 MiB limit, the entire approval leaves files unchanged. The match list stays available. Clear some approvals and review the smaller preview again, or use a shorter replacement.
 - On macOS, the displayed before and after text shares a 64 MiB budget. If the preview exceeds that budget, narrow the scope or approve fewer matches.
 - On Linux, a size limit message from the file write check requires a fresh search and approval. If Fastra reports a partially completed operation with recovery data, the error message retains the path to that data.
 - When a file changes, Fastra clears approvals for the affected search. Search again, review the current matches, and approve them before applying a new preview.
@@ -353,6 +353,7 @@ progress. A split index, `skip-worktree`, `assume-unchanged`, active conversion
 attributes on the file, an executable `post-index-change` hook or ambiguous
 block context prevents approval. Review changes to the final newline
 separately. Review the selection again if the file, branch or index changes.
+On Linux, you can retry the same reviewed selection once a temporary Git index lock clears.
 
 **Find → Compare Files…** (⌃⌘D) shows two files side by side — no Git
 required. Fill the left and right side via the file chooser, drag and
@@ -940,6 +941,15 @@ cannot safely be found again after changes. Unchanged open documents do not need
 this extra search.
 
 ## Writing Markdown
+
+When you paste a recognizable Markdown table into an empty untitled tab with
+automatic format selection, Fastra keeps the pasted text in source mode and
+suggests `.md` when you save. Simple lists, isolated pipe characters and
+tab-separated tables leave the format as plain text. You can choose `.md` in the
+save dialog yourself. Fastra preserves the source text, and you can switch to
+visual editing afterward. On Linux, Fastra also recognizes tables pasted with a
+middle click. Saving a source document under a new Markdown name keeps it open
+in source mode.
 
 The **document outline** lists Markdown headings and jumps in the current editing
 mode. A checkmark marks the current section. Code blocks and protected HTML do not

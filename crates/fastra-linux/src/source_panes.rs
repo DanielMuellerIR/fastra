@@ -468,19 +468,7 @@ pub(super) fn replace_result(buffer: &sourceview5::Buffer, result: &str) {
     if source == result {
         return;
     }
-    let prefix = source
-        .chars()
-        .zip(result.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum::<usize>();
-    let suffix = source[prefix..]
-        .chars()
-        .rev()
-        .zip(result[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(a, _)| a.len_utf8())
-        .sum::<usize>();
+    let (prefix, suffix) = crate::text_change::unchanged_edges(&source, result);
     let start = source[..prefix].chars().count() as i32;
     let end = source[..source.len() - suffix].chars().count() as i32;
     buffer.begin_user_action();

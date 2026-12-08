@@ -527,9 +527,18 @@ impl Repository {
         };
         let incoming = commits(head, target, &mut b)?;
         let local = commits(target, head, &mut b)?;
+        let untracked_directories = source.files.status.value.changes.iter()
+            .filter(|change| matches!(change.kind, ChangeKind::UntrackedDirectory))
+            .map(|change| change.path.clone())
+            .collect::<Vec<_>>();
+        let directories = untracked_directories.iter().map(RepoPath::bytes)
+            .collect::<std::collections::HashSet<_>>();
         let mut paths = Vec::new();
         let mut unique_paths = std::collections::HashSet::<Vec<u8>>::new();
-        let mut path_bytes = 0usize;
+        let mut path_bytes: usize = directories.iter().map(|p| p.len() + 1).sum();
+        if path_bytes > 1024 * 1024 {
+            return Err(Error::InvalidInput("pull preview limit: 1 MiB path bytes"));
+        }
         for tree in [None, Some(head), Some(target)] {
             let a = match tree {
                 None => args(&[
@@ -553,6 +562,9 @@ impl Repository {
             {
                 if c.is_cancelled() {
                     return Err(Error::Cancelled(GitOutput::empty()));
+                }
+                if tree.is_none() && p.strip_suffix(b"/").is_some_and(|p| directories.contains(p)) {
+                    continue;
                 }
                 if unique_paths.contains(p) {
                     continue;
@@ -583,7 +595,7 @@ impl Repository {
                 "pull source collides with ignored local files; move them before preview",
             ));
         }
-        let bindings = mutation::SwitchBindings::capture_pull(self, paths, c)?;
+        let bindings = mutation::SwitchBindings::capture_pull(self, paths, untracked_directories, c)?;
         let refs = b
             .pull_command(self, args(&["show-ref", "--head"]), c)?
             .stdout;

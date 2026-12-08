@@ -52,8 +52,8 @@ pub struct ApprovalPane {
     render_status: gtk::Label,
     render_generation: Cell<u64>,
     render_cancel: RefCell<Cancellation>,
-    diff_cancel: RefCell<fastra_diff::Cancellation>,
     render_ready: Cell<bool>,
+    review_dirty: Cell<bool>,
     render_error: Cell<bool>,
     apply_problem: RefCell<Option<String>>,
     labels_ready: Cell<bool>,
@@ -168,8 +168,8 @@ impl ApprovalPane {
             render_status,
             render_generation: Cell::new(0),
             render_cancel: RefCell::new(Cancellation::default()),
-            diff_cancel: RefCell::new(fastra_diff::Cancellation::default()),
             render_ready: Cell::new(false),
+            review_dirty: Cell::new(false),
             render_error: Cell::new(false),
             apply_problem: RefCell::new(None),
             labels_ready: Cell::new(false),
@@ -196,7 +196,6 @@ impl ApprovalPane {
         pane.root.connect_unmap(move |_| {
             if let Some(pane) = weak.upgrade() {
                 pane.render_cancel.borrow().cancel();
-                pane.diff_cancel.borrow().cancel();
                 pane.render_generation.set(pane.render_generation.get() + 1);
                 pane.render_ready.set(false);
                 pane.notify(false);
@@ -275,7 +274,7 @@ impl ApprovalPane {
     pub(super) fn report_apply_problem(&self, message: &str) {
         *self.apply_problem.borrow_mut() = Some(message.into());
         self.render_status.set_text(message);
-        self.notify(false);
+        self.notify(!self.review_dirty.get());
     }
     fn notify(&self, valid: bool) {
         self.update_summary();
@@ -289,6 +288,8 @@ impl ApprovalPane {
                     && !self.frozen.get()
                     && self.allow_approval.get()
                     && self.render_ready.get()
+                    && !self.render_error.get()
+                    && !self.review_dirty.get()
                     && self
                         .search
                         .borrow()
@@ -324,7 +325,6 @@ impl ApprovalPane {
         self.exact.set_sensitive(!value);
         if value {
             self.render_cancel.borrow().cancel();
-            self.diff_cancel.borrow().cancel();
             self.render_generation.set(self.render_generation.get() + 1);
             self.notify(false)
         } else {
@@ -349,7 +349,6 @@ impl ApprovalPane {
             surface.clear();
         }
         self.render_cancel.borrow().cancel();
-        self.diff_cancel.borrow().cancel();
         self.render_generation.set(self.render_generation.get() + 1);
         self.render_ready.set(false);
         self.labels_ready.set(false);
@@ -373,7 +372,6 @@ impl ApprovalPane {
         #[cfg(debug_assertions)]
         self.test_initial_approved.set(false);
         self.render_cancel.borrow().cancel();
-        self.diff_cancel.borrow().cancel();
         self.render_generation
             .set(self.render_generation.get().wrapping_add(1));
         self.render_ready.set(false);
@@ -463,7 +461,8 @@ impl ApprovalPane {
         self.render_ready.get()
     }
     pub fn approvals(&self) -> Option<Vec<Vec<usize>>> {
-        if !self.render_ready.get() || self.frozen.get() || !self.allow_approval.get() {
+        if !self.render_ready.get() || self.render_error.get() || self.review_dirty.get()
+            || self.frozen.get() || !self.allow_approval.get() {
             return None;
         }
         Some(
@@ -520,10 +519,10 @@ impl ApprovalPane {
         self.update_after();
     }
     fn update_after(self: &Rc<Self>) {
+        self.review_dirty.set(false);
         self.apply_problem.borrow_mut().take();
         self.render_error.set(false);
         self.render_cancel.borrow().cancel();
-        self.diff_cancel.borrow().cancel();
         self.render_generation.set(self.render_generation.get() + 1);
         self.render_ready.set(false);
         self.checks.set_sensitive(false);
@@ -552,8 +551,6 @@ impl ApprovalPane {
             "Preparing complete display …",
         ));
         let lang = self.lang;
-        let diff_cancel = fastra_diff::Cancellation::default();
-        *self.diff_cancel.borrow_mut() = diff_cancel.clone();
         let search_layout = self.search.borrow().is_some();
         let previous_display = self
             .search
@@ -608,7 +605,7 @@ impl ApprovalPane {
                 };
                 let diff = if search_layout {
                     Some(
-                        review_diff::prepare(&before, &after, &diff_cancel, previous_display).map_err(|error| {
+                        review_diff::prepare(&before, &after, &cancel, previous_display).map_err(|error| {
                             format!(
                                 "{}: {error}",
                                 lang.text(
@@ -641,6 +638,7 @@ impl ApprovalPane {
                             surface.diff.clear();
                         }
                         pane.render_error.set(true);
+                        pane.checks.set_sensitive(pane.labels_ready.get() && pane.allow_approval.get());
                         pane.render_status.set_text(&error);
                         pane.notify(false);
                     }
@@ -702,7 +700,9 @@ impl ApprovalPane {
                     let weak = Rc::downgrade(&pane);
                     check.connect_toggled(move |check| {
                         if let Some(pane) = weak.upgrade() {
-                            if pane.frozen.get() || !pane.render_ready.get() || !pane.allow_approval.get() {
+                            if pane.frozen.get()
+                                || !(pane.render_ready.get() || pane.render_error.get())
+                                || !pane.allow_approval.get() {
                                 return;
                             }
                             pane.approved.borrow_mut()[item][n] = check.is_active();
@@ -740,12 +740,11 @@ impl ApprovalPane {
                             pane.lang.text("Vollständige Textansicht · Escapes zeigen Unicode und Zeilenenden exakt.", "Complete text display · escapes reveal exact Unicode and line endings.")
                         };
                         pane.render_status.set_text(problem.as_deref().unwrap_or(complete));
-                        let valid = problem.is_none();
                         drop(problem);
                         pane.render_ready.set(true);
                         pane.checks.set_sensitive(pane.allow_approval.get());
                         pane.checks.set_visible(true);
-                        pane.notify(valid);
+                        pane.notify(!pane.review_dirty.get());
                         return glib::ControlFlow::Break;
                     }
                     return glib::ControlFlow::Continue;

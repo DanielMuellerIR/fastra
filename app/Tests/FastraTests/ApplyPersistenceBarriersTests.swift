@@ -134,6 +134,37 @@ func applyPersistenceCancellationPreservesForeignSession() throws {
     #expect(try Data(contentsOf: displaced.appendingPathComponent("staged/0.bin")) == Data("bar original".utf8))
 }
 
+@Test("Apply meldet den Abbruch mit einem zusätzlichen Fehler beim Schließen",
+      arguments: [false, true])
+func applyPersistenceCancellationReportsCloseFailure(closeFails: Bool) throws {
+    let fixture = try PersistenceFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.directory) }
+    let before = try FileSnapshot.readSnapshotOnly(from: fixture.target)
+    let closeError = POSIXError(.EIO)
+    var finished = false
+    do {
+        _ = try ApplyEngine.execute(transaction: fixture.transaction(),
+            backupRoot: fixture.root, cleanupOlderThan: nil,
+            shouldCancel: { false }, progress: { _ in },
+            beforePreflight: { throw ApplyError.cancelled },
+            finishBackupDirectories: { barriers in
+                try barriers.finish()
+                finished = true
+                if closeFails { throw closeError }
+            })
+        Issue.record("Vor dem ersten Austausch abgebrochen")
+    } catch ApplyError.backupFailed(let message) {
+        #expect(closeFails)
+        #expect(message.contains(ApplyError.cancelled.localizedDescription))
+        #expect(message.contains(closeError.localizedDescription))
+    } catch ApplyError.cancelled {
+        #expect(!closeFails)
+    }
+    #expect(finished)
+    #expect(try FileSnapshot.readSnapshotOnly(from: fixture.target) == before)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path).isEmpty)
+}
+
 @Test("Ein bytegleiches Backup vor dem ersten Open bleibt eine gültige Undo-Basis")
 func applyPersistenceAcceptsEqualBackupReplacementBeforeOpen() throws {
     let fixture = try PersistenceFixture()

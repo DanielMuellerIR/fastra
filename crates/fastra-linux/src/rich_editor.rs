@@ -103,12 +103,88 @@ struct Page {
     configuration: Value,
     fragment: String,
 }
-fn bullet_marker(source: &str, offset: usize) -> Option<char> {
-    match source.as_bytes().get(offset).copied() {
-        Some(marker @ (b'+' | b'-' | b'*')) => Some(char::from(marker)),
-        _ => None,
+fn list_markers<'a>(
+    source: &str,
+    events: impl Iterator<Item = (&'a Event<'a>, usize)>,
+) -> (Vec<Option<char>>, Vec<Option<char>>) {
+    let mut bullets = Vec::new();
+    let mut ordered = Vec::new();
+    for (event, offset) in events {
+        let Event::Start(Tag::List(start)) = event else { continue };
+        // Der Parser belegt, dass an dieser Stelle eine Liste beginnt. Sein
+        // Bereich kann die Einrückung vor dem Marker einschließen.
+        let mut bytes = source.as_bytes()[offset..]
+            .iter()
+            .copied()
+            .skip_while(|byte| matches!(byte, b' ' | b'\t'));
+        if start.is_some() {
+            let delimiter = if bytes.next().is_some_and(|byte| byte.is_ascii_digit()) {
+                bytes.find(|byte| !byte.is_ascii_digit())
+            } else {
+                None
+            };
+            ordered.push(match delimiter {
+                Some(marker @ (b'.' | b')')) => Some(char::from(marker)),
+                _ => None,
+            });
+        } else {
+            bullets.push(match bytes.next() {
+                Some(marker @ (b'+' | b'-' | b'*')) => Some(char::from(marker)),
+                _ => None,
+            });
+        }
     }
+    (bullets, ordered)
 }
+
+fn fragment<'a>(
+    events: impl Iterator<Item = Event<'a>>,
+    image_sources: Option<&images::Sources>,
+    opaque: &mut serde_json::Map<String, Value>,
+    (session, id, original): (&str, usize, &str),
+) -> Result<String, &'static str> {
+    let mut rendered = Vec::new();
+    let mut events = events;
+    while let Some(event) = events.next() {
+        match event {
+            Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
+                let source = image_sources.and_then(|s| s.0.get(dest_url.as_ref())).ok_or("image")?;
+                let uri = format!("{}{}", images::PREFIX, source.token);
+                let mut image = vec![Event::Start(Tag::Image { link_type, dest_url: uri.into(), title, id })];
+                let mut depth = 1;
+                for event in events.by_ref() {
+                    match &event {
+                        Event::Start(Tag::Image { .. }) => depth += 1,
+                        Event::End(TagEnd::Image) => depth -= 1,
+                        _ => {}
+                    }
+                    image.push(event);
+                    if depth == 0 { break; }
+                }
+                if depth != 0 { return Err("parse"); }
+                let mut tag = String::new();
+                html::push_html(&mut tag, image.into_iter());
+                let tail = tag.strip_prefix("<img ").ok_or("parse")?;
+                rendered.push(Event::Html(format!("<img data-md-src=\"{}\" {tail}", escape(&dest_url)).into()));
+            }
+            Event::Start(Tag::Link { dest_url, title, .. }) => {
+                let href = escape(&dest_url);
+                let tag = if title.is_empty() {
+                    format!("<a href=\"{href}\">")
+                } else {
+                    format!("<a href=\"{href}\" title=\"{}\">", escape(&title))
+                };
+                rendered.push(Event::Html(tag.into()));
+            }
+            Event::End(TagEnd::Link) => rendered.push(Event::Html("</a>".into())),
+            other => rendered.push(other),
+        }
+    }
+    let mut html = String::new();
+    html::push_html(&mut html, code_blocks::enhance(rendered.into_iter(), original, opaque, session, id));
+    Ok(html.replace("<table>", "<table data-md-table=\"gfm\">"))
+}
+
 fn append_blank_gap(
     source: &str,
     mut source_start: usize,
@@ -203,10 +279,9 @@ fn page_images(source:&str,session:&str,dark:bool,de:bool,image_sources:Option<&
         let before = formulas.partition_point(|r| r.end <= start);
         protected |= formulas.get(before).is_some_and(|r| r.start < end);
         let id = blocks.len();
-        let bullet_markers = events.iter()
-            .filter(|(event, _)| matches!(event, Event::Start(Tag::List(None))))
-            .map(|(_, range)| bullet_marker(parser_source, range.start))
-            .collect::<Vec<_>>();
+        let (bullet_markers, ordered_delimiters) = list_markers(
+            parser_source, events.iter().map(|(event, range)| (event, range.start)),
+        );
         let marked = if protected { None } else {
             match mark::rewrite(parser_block, options) { Ok(value) => value, Err(_) => { protected = true; None } }
         };
@@ -215,8 +290,6 @@ fn page_images(source:&str,session:&str,dark:bool,de:bool,image_sources:Option<&
             opaque.insert(key.clone(), Value::String(original.into()));
             format!("<div data-md-opaque=\"{key}\" contenteditable=\"false\" class=\"protected\"><pre>{}</pre></div>",escape(original))
         } else {
-            let mut fragment = String::new();
-            let mut links = 0usize;
             let first_line = line_starts.partition_point(|offset| *offset <= start).max(1);
             let rendered_events = if let Some(marked) = marked.as_deref() {
                 // Auch nach dem bestehenden Mark-Rewrite gehören Referenzen
@@ -235,40 +308,11 @@ fn page_images(source:&str,session:&str,dark:bool,de:bool,image_sources:Option<&
                     std::mem::take(&mut events).into_iter().map(|(event, range)|
                         (event, range.start - view_start..range.end - view_start)), first_line, false)
             }.map_err(|_| "size")?.into_iter().map(|event| event.0);
-            let mut image_tags=Vec::new();
-            let safe = rendered_events.map(|event| match event {
-                Event::Start(Tag::Image{link_type,dest_url,title,id}) if image_sources.is_some_and(|sources|sources.0.contains_key(dest_url.as_ref()))=>{
-                    let source=&image_sources.unwrap().0[dest_url.as_ref()];let uri=format!("{}{}",images::PREFIX,source.token);image_tags.push((uri.clone(),dest_url.to_string()));
-                    Event::Start(Tag::Image{link_type,dest_url:uri.into(),title,id})
-                }
-                Event::Start(Tag::Link {
-                    dest_url, title, ..
-                }) => {
-                    links += 1;
-                    let html = if title.is_empty() {
-                        format!("<a href=\"{}\">", escape(&dest_url))
-                    } else {
-                        format!(
-                            "<a href=\"{}\" title=\"{}\">",
-                            escape(&dest_url),
-                            escape(&title)
-                        )
-                    };
-                    Event::Html(html.into())
-                }
-                Event::End(TagEnd::Link) if links > 0 => {
-                    links -= 1;
-                    Event::Html("</a>".into())
-                }
-                other => other,
-            });
-            html::push_html(&mut fragment, code_blocks::enhance(safe, original, &mut opaque, session, id));
-            for (uri,source) in image_tags{fragment=fragment.replace(&format!("src=\"{}\"",escape(&uri)),&format!("src=\"{}\" data-md-src=\"{}\"",escape(&uri),escape(&source)));}
-            fragment.replace("<table>", "<table data-md-table=\"gfm\">")
+            fragment(rendered_events, image_sources, &mut opaque, (session, id, original))?
         };
         clipboard_fragment.push_str(&fragment);
         body.push_str(&format!("<div data-md-block=\"{id}\">{fragment}</div>"));
-        blocks.push(json!({"id":id,"source":original,"hidden":false,"bulletMarkers":bullet_markers}));
+        blocks.push(json!({"id":id,"source":original,"hidden":false,"bulletMarkers":bullet_markers,"orderedDelimiters":ordered_delimiters}));
         if blocks.len() > MAX_BLOCKS || body.len() > 8 * MAX_BYTES {
             return Err("size");
         }
@@ -296,11 +340,10 @@ fn page_html(body:&str,dark:bool,de:bool)->String {
     } else {
         "--fg:#363636;--bg:#fff;--control:#ececec;--secondary:#737373;--border:#d7d7d7;--link:#3f69a8"
     };
-    let nonce = glib::uuid_string_random();
     let text_style = format!("{}{}",visible_blank_lines::CSS,crate::fonts::web_style("fastra-rich"));
     // Die freie Fläche bleibt editierbar; flow-root hält Absatzränder innerhalb der Mindesthöhe.
     format!(
-        r#"<!doctype html><html lang="{}" data-fastra-enhanced="true" data-dark="{dark}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; img-src fastra-rich:; font-src fastra-rich:; media-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; style-src 'unsafe-inline' fastra-rich:; script-src 'nonce-{nonce}' fastra-rich:"><link rel="stylesheet" href="{VENDOR}highlight.css"><style>:root{{{colors}}}{}{} #fastra-visual{{display:flow-root;outline:none;min-height:calc(100vh - 40px)}} .protected{{border:1px solid var(--border);padding:8px;color:var(--secondary)}} mark{{background:{};color:inherit}} table{{border-collapse:collapse}} td,th{{min-width:40px}} </style><script src="{VENDOR}katex.js"></script><script src="{VENDOR}highlight.js"></script><script src="{VENDOR}mermaid.js"></script><script src="{VENDOR}math.js"></script><script src="{VENDOR}editor.js"></script></head><body><div id="fastra-visual" contenteditable="false">{body}</div></body></html>"#,
+        r#"<!doctype html><html lang="{}" data-fastra-enhanced="true" data-dark="{dark}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; img-src fastra-rich:; font-src fastra-rich:; media-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; style-src 'unsafe-inline' fastra-rich:; script-src fastra-rich:"><link rel="stylesheet" href="{VENDOR}highlight.css"><style>:root{{{colors}}}{}{} #fastra-visual{{display:flow-root;outline:none;min-height:calc(100vh - 40px)}} .protected{{border:1px solid var(--border);padding:8px;color:var(--secondary)}} mark{{background:{};color:inherit}} table{{border-collapse:collapse}} td,th{{min-width:40px}} </style><script src="{VENDOR}katex.js"></script><script src="{VENDOR}highlight.js"></script><script src="{VENDOR}mermaid.js"></script><script src="{VENDOR}math.js"></script><script src="{VENDOR}editor.js"></script></head><body><div id="fastra-visual" contenteditable="false">{body}</div></body></html>"#,
         if de { "de" } else { "en" },
         include_str!("../../../linux/resources/markdown.css"), text_style,
         if dark { "#665200" } else { "#FFEE9A" }
@@ -758,10 +801,16 @@ impl RichEditor {
                 let change = value.clone();
                 asset_ui::reconcile(self.clone(), &value, Box::new(move |ok| {
                     let Some(editor) = weak.upgrade() else { return; };
-                    if ok && change["markdown"].as_str().is_some_and(|text|editor.accept(text, revision)) {
-                        asset_ui::mark_accepted(&editor,&change);
-                        asset_ui::finish_image(&editor, revision);
-                    } else { editor.reject_image_change(change); }
+                    let is_image_change = change["imageFenceRevision"].as_u64() == Some(revision);
+                    if ok && change["markdown"].as_str().is_some_and(|text| editor.accept(text, revision)) {
+                        asset_ui::mark_accepted(&editor, &change);
+                        if is_image_change { asset_ui::finish_image(&editor, revision); }
+                    } else if is_image_change {
+                        editor.reject_image_change(change);
+                    } else if !editor.failed.get() {
+                        editor.fail("Rich-Synchronisation konnte die Änderung nicht übernehmen. Ansicht bleibt erhalten.",
+                            "Rich synchronization could not accept the change. The view was retained.");
+                    }
                 }));
             }
             Some("protectedFormat") => self.status.set_text(self.text(
@@ -778,7 +827,9 @@ impl RichEditor {
     fn reject_image_change(self: &Rc<Self>, value: Value) {
         let Some(revision) = value["revision"].as_u64() else { return; };
         if self.current().is_none() || value["base"].as_str() != Some(self.expected.borrow().as_str()) {
-            self.fail("Bildaktion veraltet; Ansicht erhalten. Rücknahmedaten prüfen.","Image action is stale; view retained. Inspect recovery data.");
+            if !self.failed.get() {
+                self.fail("Bildaktion veraltet; Ansicht erhalten. Rücknahmedaten prüfen.","Image action is stale; view retained. Inspect recovery data.");
+            }
             return;
         }
         let weak = Rc::downgrade(self);
@@ -788,7 +839,7 @@ impl RichEditor {
                 if result == Some(Value::Bool(true)) && *editor.expected.borrow() == before {
                     editor.input_revision.set(revision);
                     asset_ui::finish_image(&editor, revision);
-                } else { editor.fail("Bildaktion konnte nicht rückgängig gemacht werden. Ansicht bleibt erhalten; nichts gespeichert.","Image action could not be rolled back. View retained; nothing saved."); }
+                } else if !editor.failed.get() { editor.fail("Bildaktion konnte nicht rückgängig gemacht werden. Ansicht bleibt erhalten; nichts gespeichert.","Image action could not be rolled back. View retained; nothing saved."); }
             }
         });
     }
@@ -1660,6 +1711,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn list_markers_survive_indent_and_nesting_with_or_without_math() {
+        for prefix in ["", "$x$\r\n\r\n"] {
+            let source = format!("{prefix}  + Parent\r\n\r\n    7) Nested\r\n\r\n>  * Quoted\r\n");
+            let rendered = page(&source, "list-markers", false, false).unwrap();
+            let blocks = rendered.configuration["blocks"].as_array().unwrap();
+            let bullets = blocks.iter().flat_map(|b| b["bulletMarkers"].as_array().into_iter().flatten()).collect::<Vec<_>>();
+            let ordered = blocks.iter().flat_map(|b| b["orderedDelimiters"].as_array().into_iter().flatten()).collect::<Vec<_>>();
+            assert_eq!(bullets, vec![&json!("+"), &json!("*")]);
+            assert_eq!(ordered, vec![&json!(")")]);
+        }
+    }
+
+    #[test]
     fn visual_list_markers_follow_the_original_offsets() {
         for heading in ["", "Math $x$ and an autolink https://example.invalid.\n\n"] {
             for ending in ["\n", "\r\n", "\r"] {
@@ -1671,6 +1735,25 @@ mod tests {
                     block["source"].as_str().is_some_and(|text| text.starts_with("+ Äußerer Punkt"))
                 }).unwrap();
                 assert_eq!(list["bulletMarkers"], json!(["+", "*"]));
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_images_receive_one_source_attribute_in_both_parsers() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("pic.png"), include_bytes!("../tests/fixtures/pixel-1.png")).unwrap();
+        for prefix in ["", "Math $x$\n\n"] {
+            let source = format!("{prefix}![one](pic.png) ![two](pic.png)\n\n| Header |\n| --- |\n| ![three](pic.png) |\n");
+            let filename = directory.path().join("image.md");
+            let sources = images::Sources::collect(&source, Some(&filename), "repeated").unwrap();
+            let rendered = page_images(&source, "repeated", false, false, Some(&sources)).unwrap();
+            let tags: Vec<_> = rendered.fragment.match_indices("<img ").map(|(start, _)| {
+                rendered.fragment[start..].split_once('>').unwrap().0
+            }).collect();
+            assert_eq!(tags.len(), 3);
+            for tag in tags {
+                assert_eq!(tag.matches("data-md-src=\"pic.png\"").count(), 1, "{tag}");
             }
         }
     }

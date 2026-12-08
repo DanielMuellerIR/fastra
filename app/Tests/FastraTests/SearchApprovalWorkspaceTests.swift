@@ -207,6 +207,60 @@ struct SearchApprovalWorkspaceTests {
         }
     }
 
+    @Test("Das Ausgabebudget begrenzt nur den Ergebnistext der Speichervorschau")
+    func outputBudgetAllowsShrinkingInput() async throws {
+        try await previewFixture { workspace in
+            workspace.scope = .file
+            workspace.tabs[0].content = "foo foo foo"
+            workspace.replacePattern = ""
+            try #require(await waitUntil {
+                workspace.searchApproval.isComplete && workspace.navMatches.count == 3
+            })
+            try #require(workspace.setAllSearchMatchesApproved(true, generation: workspace.searchApproval.generation))
+            let request = try SearchApprovalPreview.Request.capture(in: workspace)
+            var limits = SearchApprovalPreview.Limits.standard
+            limits.outputBytes = 2
+            let preview = try SearchApprovalPreview.build(request, limits: limits)
+            #expect(preview.replacements[workspace.tabs[0].id] == "  ")
+            limits.outputBytes = 1
+            do {
+                _ = try SearchApprovalPreview.build(request, limits: limits)
+                Issue.record("Ein Ergebnis oberhalb des Gesamtbudgets muss abgelehnt werden.")
+            } catch SearchApprovalPreview.Failure.outputByteLimit(let maximum) {
+                #expect(maximum == 1)
+            }
+        }
+    }
+
+    @Test("Eine übergroße Eingabe oder Ausgabe nennt die 32-MiB-Dateigrenze", arguments: [false, true])
+    func oversizedMemoryDocument(isOutput: Bool) async throws {
+        try await previewFixture { workspace in
+            let maximum = Int(FileLoader.largeFileThreshold)
+            let largeText = String(repeating: "x", count: maximum + 1)
+            workspace.scope = .file
+            workspace.tabs[0].content = isOutput ? "foo" : "foo " + largeText
+            workspace.replacePattern = isOutput ? largeText : "bar"
+            try #require(await waitUntil {
+                workspace.searchApproval.isComplete && workspace.navMatches.count == 1
+            })
+            try #require(workspace.setAllSearchMatchesApproved(true, generation: workspace.searchApproval.generation))
+            let request = try SearchApprovalPreview.Request.capture(in: workspace)
+            do {
+                _ = try SearchApprovalPreview.build(request)
+                Issue.record("Eine übergroße Textfassung muss abgelehnt werden.")
+            } catch SearchApprovalPreview.Failure.fileByteLimit(let title, let actual, let limit) {
+                #expect(!isOutput)
+                #expect(title == "one.txt")
+                #expect(limit == maximum)
+                #expect(actual == largeText.utf8.count + 4)
+            } catch SearchApprovalPreview.Failure.fileOutputByteLimit(let title, let limit) {
+                #expect(isOutput)
+                #expect(title == "one.txt")
+                #expect(limit == maximum)
+            }
+        }
+    }
+
     @Test("Fehlerhafte, gekappte und schreibgeschützte Treffer geben kein Vorschauticket frei", arguments: [0, 1, 2])
     func unavailablePreview(_ kind: Int) async throws {
         try await previewFixture { workspace in

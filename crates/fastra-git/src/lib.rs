@@ -91,7 +91,7 @@ impl RepoPath {
             || bytes.starts_with(b"/")
             || bytes
                 .split(|b| *b == b'/')
-                .any(|part| part == b".." || part == b".")
+                .any(|part| part.is_empty() || part == b".." || part == b".")
         {
             return Err(Error::InvalidInput("invalid repository-relative path"));
         }

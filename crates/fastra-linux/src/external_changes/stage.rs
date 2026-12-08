@@ -14,7 +14,8 @@ pub(super) struct Target {
 
 enum State {
     Preparing,
-    Ready(Box<(Repository, IndexPreview)>),
+    Ready(Arc<(Repository, IndexPreview)>),
+    Invalid(String),
     Applied(Arc<(Repository, ExternalIndexUndo)>),
     Finished,
 }
@@ -27,6 +28,7 @@ struct StageWindow {
     block_count: usize,
     status: gtk::Label,
     panes: Vec<Rc<diff_view::ReadOnly>>,
+    notebook: gtk::Notebook,
     selection: Rc<GitSelection>,
     visited: Cell<u8>,
     incomplete_review: gtk::Label,
@@ -183,7 +185,11 @@ impl StageWindow {
 
     fn finish(&self, state: State) {
         let lang = self.lang;
+        if matches!(state, State::Ready(_)) {
+            self.visited.set(1 << self.notebook.current_page().unwrap_or(0));
+        }
         self.status.set_text(match &state {
+            State::Invalid(problem) => problem,
             State::Ready(_) => lang.text(
                 "Prüfe den vollständigen Diff des vorgesehenen Indexstands.",
                 "Review the full diff of the proposed index.",
@@ -209,13 +215,14 @@ impl StageWindow {
     }
 
     fn apply(self: &Rc<Self>) {
-        if !self.approved.is_active() || self.running.borrow().is_some() {
+        if !self.approved.is_active() || self.running.borrow().is_some()
+            || self.visited.get().count_ones() as usize != self.panes.len() {
             return;
         }
-        let State::Ready(data) = self.state.replace(State::Finished) else {
-            return;
+        let data = match &*self.state.borrow() {
+            State::Ready(data) => Arc::clone(data),
+            _ => return,
         };
-        let (repository, preview) = *data;
         let lang = self.lang;
         self.start(
             lang.text(
@@ -225,10 +232,15 @@ impl StageWindow {
             move |binding, cancel| {
                 binding.validate()?;
                 let token = fastra_git::Cancellation::from_shared_flag(cancel.shared_flag());
-                let undo = repository
-                    .apply_external_index(preview, Policy::default(), &token)
-                    .map_err(|error| message(error, lang))?;
-                Ok((State::Applied(Arc::new((repository, undo))), Vec::new()))
+                let (repository, preview) = data.as_ref();
+                let state = match repository.apply_external_index(preview, Policy::default(), &token) {
+                    Ok(undo) => State::Applied(Arc::new((repository.clone(), undo))),
+                    Err(error @ (Error::StalePreview | Error::StaleRepository | Error::IndexPublished(_))) => {
+                        State::Invalid(message(error, lang))
+                    }
+                    Err(error) => return Err(message(error, lang)),
+                };
+                Ok((state, Vec::new()))
             },
         );
     }
@@ -251,10 +263,14 @@ impl StageWindow {
                 binding.validate()?;
                 let (repository, undo) = data.as_ref();
                 let token = fastra_git::Cancellation::from_shared_flag(cancel.shared_flag());
-                repository
-                    .undo_external_index(undo, Policy::default(), &token)
-                    .map_err(|error| message(error, lang))?;
-                Ok((State::Finished, Vec::new()))
+                let state = match repository.undo_external_index(undo, Policy::default(), &token) {
+                    Ok(()) => State::Finished,
+                    Err(error @ (Error::StalePreview | Error::StaleRepository | Error::IndexPublished(_))) => {
+                        State::Invalid(message(error, lang))
+                    }
+                    Err(error) => return Err(message(error, lang)),
+                };
+                Ok((state, Vec::new()))
             },
         );
     }
@@ -347,8 +363,9 @@ pub(super) fn open(
         block_count,
         status,
         panes,
+        notebook: notebook.clone(),
         selection,
-        visited: Cell::new(1),
+        visited: Cell::new(0),
         incomplete_review,
         approved,
         apply,
@@ -359,7 +376,7 @@ pub(super) fn open(
     });
     let weak = Rc::downgrade(&state);
     notebook.connect_switch_page(move |_, _, page| {
-        if let Some(state) = weak.upgrade() {
+        if let Some(state) = weak.upgrade().filter(|state| matches!(*state.state.borrow(), State::Ready(_))) {
             state.visited.set(state.visited.get() | (1 << page));
             state.controls();
         }
@@ -491,7 +508,7 @@ pub(super) fn open(
                 ).map_err(|error| diff_view::diff_error(lang, error))?;
                 diff_view::ReadOnlyData::prepare_review(&comparison, &token)
             }).collect::<Result<Vec<_>, _>>()?;
-            Ok((State::Ready(Box::new((repository, preview))), data))
+            Ok((State::Ready(Arc::new((repository, preview))), data))
         },
     );
 }

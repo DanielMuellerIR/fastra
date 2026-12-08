@@ -10,6 +10,7 @@ fn owner_eligible(ui: &Ui) -> bool {
     ui.window.is_visible()
         && ui.active().is_some_and(|doc| {
             super::super::markdown_preview::eligible(&doc) && !doc.is_read_only()
+                && doc.markdown_visual_override.get().is_none()
         })
 }
 pub(super) fn refresh(state: &State) {

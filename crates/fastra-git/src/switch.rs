@@ -407,7 +407,12 @@ impl Repository {
         for name in names.stdout.split(|b| *b == 0).filter(|n| !n.is_empty()) {
             paths.push(RepoPath::new(name.to_vec())?);
         }
+        let mut untracked_directories = Vec::new();
         for change in &source.status.value.changes {
+            if matches!(change.kind, ChangeKind::UntrackedDirectory) {
+                untracked_directories.push(change.path.clone());
+                continue;
+            }
             if !paths.contains(&change.path) {
                 paths.push(change.path.clone());
             }
@@ -417,7 +422,7 @@ impl Repository {
                 }
             }
         }
-        let bindings = mutation::SwitchBindings::capture(self, paths, cancel)?;
+        let bindings = mutation::SwitchBindings::capture(self, paths, untracked_directories, cancel)?;
         let config = self.switch_config(&mut budget, cancel)?;
         if self.switch_state_with(&mut budget, cancel)? != source
             || self.switch_target(&target, &mut budget, cancel)? != target_oid

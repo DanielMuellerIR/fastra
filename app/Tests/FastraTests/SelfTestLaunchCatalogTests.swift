@@ -177,9 +177,9 @@ struct SelfTestLaunchCatalogTests {
         #expect(names(start: .mainActorTask) == ["aboutshot"])
         #expect(names(start: .mainAfter(2.5)) == ["loadperf"])
         #expect(names(start: .workflowControlled) == ["updates", "controlhost"])
-        #expect(names(start: .mainWindow).count == 137)
+        #expect(names(start: .mainWindow).count == 138)
         #expect(names(start: .mainWindow).isSuperset(of: [
-            "tabreorder", "tabtransfer", "indentation4d", "gitchangesdualstatus",
+            "tabreorder", "tabtransfer", "indentation4d", "gitchangesdualstatus", "markdownfirstsave",
         ]))
         #expect(descriptors.first { $0.name == "gitignorefile" }?.start == .mainWindow)
         #expect(descriptors.first { $0.name == "contrast" }?.start == .mainWindow)

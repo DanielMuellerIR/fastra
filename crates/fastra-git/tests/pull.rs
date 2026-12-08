@@ -113,6 +113,19 @@ fn ff_preview_cancel_confirm_and_upstream_unchanged() {
     );
 }
 #[test]
+fn fast_forward_preserves_an_unrelated_nested_repository() {
+    let f = Fixture::new(false, false);
+    let nested = f.path().join("nested repo");
+    fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "-q", "-b", "main"]);
+    fs::write(nested.join("work"), "keep\n").unwrap();
+
+    let report = execute(f.prepare(PullStrategy::FastForwardOnly));
+    assert!(report.integrated(), "{report:?}");
+    assert_eq!(fs::read(nested.join("work")).unwrap(), b"keep\n");
+    assert_eq!(git(&nested, &["branch", "--show-current"]), b"main\n");
+}
+#[test]
 fn merge_rebase_ff_divergence_and_conflicts() {
     for s in [
         PullStrategy::FastForwardOnly,

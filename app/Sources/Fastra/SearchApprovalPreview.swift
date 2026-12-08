@@ -56,9 +56,9 @@ struct SearchApprovalPreview: Sendable {
                 })
                 let memory: TextWorkflowOpenDocumentsPlan.Source
                 do { memory = try .capture(in: workspace, tabIDs: ids) }
-                catch TextWorkflowOpenDocumentsPlan.Failure.sizeLimit { throw Failure.limits }
+                catch TextWorkflowOpenDocumentsPlan.Failure.sizeLimit { throw Failure.fileCount(Limits.standard.files) }
                 guard memory.inputs.reduce(0, { $0 + $1.source.utf8.count }) <= Limits.standard.originalBytes else {
-                    throw Failure.limits
+                    throw Failure.originalByteLimit(Limits.standard.originalBytes)
                 }
                 let inputs = memory.inputs.map { input in
                     MemoryInput(tabID: input.tabID,
@@ -97,18 +97,32 @@ struct SearchApprovalPreview: Sendable {
     }
 
     enum Failure: Error, LocalizedError {
-        case stale, limits, timeout, cancelled, incomplete
+        case stale, timeout, cancelled, incomplete
         case fileCount(Int), previewByteLimit(Int), tooManyLines(Int), tooDifferent(Int)
+        case originalByteLimit(Int), outputByteLimit(Int), rowLimit(Int)
+        case fileByteLimit(title: String, actual: Int, maximum: Int)
+        case fileOutputByteLimit(title: String, maximum: Int)
+
+        private func byteSize(_ limit: Int) -> String {
+            let bytesPerMiB = 1024 * 1024
+            return limit.isMultiple(of: bytesPerMiB) ? "\(limit / bytesPerMiB) MiB" : L10n.format("%ld Byte", limit)
+        }
         var errorDescription: String? {
             switch self {
             case .stale: return TextWorkflowFailure.stale
-            case .limits: return L10n.string("Die Freigabevorschau ist unvollständig: höchstens je 64 MiB Original-, Ausgabe- und Vorschautext, 32 MiB pro Datei sowie 100.000 Vorschauzeilen. Verfeinere die Suche.")
+            case .originalByteLimit(let limit):
+                return L10n.format("Die Originaltexte der Freigabe überschreiten zusammen %@. Schränke den Suchbereich ein.", byteSize(limit))
+            case .outputByteLimit(let limit):
+                return L10n.format("Die Ergebnistexte der Freigabe überschreiten zusammen %@. Gib weniger Treffer frei.", byteSize(limit))
+            case .rowLimit(let limit):
+                return L10n.format("Die Freigabe überschreitet %ld Vorschauzeilen. Schränke den Suchbereich ein.", limit)
+            case .fileByteLimit(let title, let actual, let maximum):
+                return L10n.format("Eine Textfassung von „%@“ enthält %ld Byte. Die Freigabe unterstützt %@ je Datei.",
+                    title, actual, byteSize(maximum))
+            case .fileOutputByteLimit(let title, let maximum):
+                return L10n.format("Der Ergebnistext für „%@“ überschreitet %@. Gib weniger Treffer frei.", title, byteSize(maximum))
             case .previewByteLimit(let limit):
-                let bytesPerMiB = 1024 * 1024
-                let size = limit.isMultiple(of: bytesPerMiB)
-                    ? "\(limit / bytesPerMiB) MiB"
-                    : L10n.format("%ld Byte", limit)
-                return L10n.format("Die gemeinsame Vorschau überschreitet %@ für die angezeigten Vorher- und Nachher-Texte. Schränke den Suchbereich ein oder gib weniger Treffer frei.", size)
+                return L10n.format("Die gemeinsame Vorschau überschreitet %@ für die angezeigten Vorher- und Nachher-Texte. Schränke den Suchbereich ein oder gib weniger Treffer frei.", byteSize(limit))
             case .fileCount(let limit): return L10n.format("Die Freigabevorschau ist auf %ld Trefferdateien begrenzt. Verfeinere die Suche.", limit)
             case .timeout: return L10n.string("Die gemeinsame Vorschau überschreitet 60 Sekunden. Verfeinere den Bereich.")
             case .cancelled: return L10n.string("Die Berechnung wurde abgebrochen.")
@@ -150,11 +164,21 @@ struct SearchApprovalPreview: Sendable {
         var originalBytes = limits.originalBytes, outputBytes = limits.outputBytes
         var previewBytes = limits.previewBytes, rows = limits.rows
         var entries: [Entry] = [], replacements: [UUID: String] = [:]
+        let fileLimit = Int(FileLoader.largeFileThreshold)
+        func checkFileSize(_ actual: Int, title: String) throws {
+            guard actual <= fileLimit else { throw Failure.fileByteLimit(title: title, actual: actual, maximum: fileLimit) }
+        }
+        func outputLimit(title: String) -> Failure {
+            if fileLimit <= outputBytes {
+                return .fileOutputByteLimit(title: title, maximum: fileLimit)
+            }
+            return .outputByteLimit(limits.outputBytes)
+        }
         func diff(id: String, title: String, detail: String, before: String, after: String) throws {
             try check()
-            guard before.utf8.count <= originalBytes, after.utf8.count <= outputBytes,
-                  before.utf8.count <= Int(FileLoader.largeFileThreshold),
-                  after.utf8.count <= Int(FileLoader.largeFileThreshold) else { throw Failure.limits }
+            try checkFileSize(max(before.utf8.count, after.utf8.count), title: title)
+            guard before.utf8.count <= originalBytes else { throw Failure.originalByteLimit(limits.originalBytes) }
+            guard after.utf8.count <= outputBytes else { throw Failure.outputByteLimit(limits.outputBytes) }
             originalBytes -= before.utf8.count; outputBytes -= after.utf8.count
             let result: TextWorkflowDiff.Result
             do {
@@ -178,7 +202,7 @@ struct SearchApprovalPreview: Sendable {
             }
             let retained = document.rows.reduce(0) { $0 + ($1.before?.utf8.count ?? 0) + ($1.after?.utf8.count ?? 0) }
             guard retained <= previewBytes else { throw Failure.previewByteLimit(limits.previewBytes) }
-            guard document.rows.count <= rows else { throw Failure.limits }
+            guard document.rows.count <= rows else { throw Failure.rowLimit(limits.rows) }
             previewBytes -= retained; rows -= document.rows.count
             let comparison = FileDiffRequest(left: .text("", name: L10n.string("Vorher")),
                 right: .text("", name: L10n.string("Nachher")), options: FileDiffOptions())
@@ -195,7 +219,8 @@ struct SearchApprovalPreview: Sendable {
                 guard let document = source.inputs.first(where: { $0.tabID == input.tabID }) else { throw Failure.stale }
                 let selected = input.matches.filter { input.approvedIDs.contains($0.id) }
                 guard !selected.isEmpty else { continue }
-                guard document.source.utf8.count <= originalBytes else { throw Failure.limits }
+                try checkFileSize(document.source.utf8.count, title: document.title)
+                guard document.source.utf8.count <= originalBytes else { throw Failure.originalByteLimit(limits.originalBytes) }
                 let actual = BufferSearch.find(in: document.source, options: request.options,
                     maxMatches: input.matches.count + 1, searchRange: range, shouldCancel: cancelled)
                 try check()
@@ -207,13 +232,14 @@ struct SearchApprovalPreview: Sendable {
                       }) else { throw Failure.stale }
                 let after: String
                 switch ReplacePreview.replacementText(text: document.source, matches: selected,
-                    limits: .init(maximumTextBytes: min(outputBytes, Int(FileLoader.largeFileThreshold)),
+                    limits: .init(maximumTextBytes: min(outputBytes, fileLimit),
                                   maximumLineCount: FileDiff.maximumLineCount,
-                                  maximumDiffInputLines: FileDiff.maximumDiffInputLines), shouldCancel: cancelled) {
+                                  maximumDiffInputLines: FileDiff.maximumDiffInputLines),
+                    maximumInputBytes: fileLimit, shouldCancel: cancelled) {
                 case .text(let value): after = value
                 case .cancelled: try check(); throw Failure.cancelled
                 case .empty: throw Failure.stale
-                case .limitation: throw Failure.limits
+                case .limitation: throw outputLimit(title: document.title)
                 }
                 try diff(id: input.tabID.uuidString, title: document.title, detail: document.url?.path ?? document.title,
                     before: document.source, after: after)
@@ -223,16 +249,19 @@ struct SearchApprovalPreview: Sendable {
         case .files(let inputs, let basis):
             guard inputs.count <= limits.folderFiles else { throw Failure.fileCount(limits.folderFiles) }
             guard Set(inputs.map(\.url)).count == inputs.count else { throw Failure.stale }
-            let identities = inputs.compactMap { $0.snapshot.identity }
-            guard Set(identities).count == identities.count else {
-                throw TextWorkflowFilePlan.Failure.duplicateInput(inputs[0].url)
+            var identities = Set<FileIdentity>()
+            for input in inputs {
+                if let identity = input.snapshot.identity, !identities.insert(identity).inserted {
+                    throw TextWorkflowFilePlan.Failure.duplicateInput(input.url)
+                }
             }
             let searchPlan = try SearchPlan(options: request.options)
             for (index, input) in inputs.enumerated() {
                 try check()
                 guard let ranges = input.approvedRanges else { throw Failure.stale }
                 guard !ranges.isEmpty else { continue }
-                guard input.snapshot.byteCount <= min(originalBytes, Int(FileLoader.largeFileThreshold)) else { throw Failure.limits }
+                try checkFileSize(input.snapshot.byteCount, title: input.url.lastPathComponent)
+                guard input.snapshot.byteCount <= originalBytes else { throw Failure.originalByteLimit(limits.originalBytes) }
                 guard let read = try? FileSnapshot.read(from: input.url,
                     byteLimit: UInt64(max(0, input.snapshot.byteCount)), isCancelled: cancelled) else {
                     try check()
@@ -241,17 +270,21 @@ struct SearchApprovalPreview: Sendable {
                 let plan: PlannedFileChange
                 do {
                     plan = try ApplyEngine.planApprovedInput(input, data: read.data, snapshot: read.snapshot,
-                        searchPlan: searchPlan, maximumOutputTextBytes: min(outputBytes, Int(FileLoader.largeFileThreshold)),
+                        searchPlan: searchPlan, maximumOutputTextBytes: min(outputBytes, fileLimit),
                         maximumOutputBytes: outputBytes, shouldCancel: cancelled)
-                } catch ApplyEngine.PlanningError.outputTooLarge { throw Failure.limits }
+                } catch ApplyEngine.PlanningError.outputTooLarge {
+                    throw outputLimit(title: input.url.lastPathComponent)
+                }
                 try check()
-                guard let encoding = plan.encoding, plan.newBytes.count <= outputBytes,
+                guard plan.newBytes.count <= outputBytes else { throw Failure.outputByteLimit(limits.outputBytes) }
+                guard let encoding = plan.encoding,
                       let before = ApplyEngine.decode(payload: Data(plan.originalBytes.dropFirst(plan.bom.count)), encoding: encoding),
-                      let after = ApplyEngine.decode(payload: Data(plan.newBytes.dropFirst(plan.bom.count)), encoding: encoding) else { throw Failure.limits }
+                      let after = ApplyEngine.decode(payload: Data(plan.newBytes.dropFirst(plan.bom.count)), encoding: encoding) else { throw Failure.incomplete }
                 try diff(id: input.url.path, title: input.url.lastPathComponent, detail: input.url.path, before: before, after: after)
                 originalBytes -= max(0, plan.originalBytes.count - before.utf8.count)
                 outputBytes -= max(0, plan.newBytes.count - after.utf8.count)
-                guard originalBytes >= 0, outputBytes >= 0 else { throw Failure.limits }
+                guard originalBytes >= 0 else { throw Failure.originalByteLimit(limits.originalBytes) }
+                guard outputBytes >= 0 else { throw Failure.outputByteLimit(limits.outputBytes) }
                 progress(index + 1, inputs.count)
             }
             do {

@@ -643,7 +643,7 @@ pub(super) fn finish_image(editor: &Rc<RichEditor>, revision: u64) {
                     && editor.assets.borrow().running.is_none()
             }) {
                 editor.busy.set(false);
-                image_status(&editor);
+                if !editor.failed.get() { image_status(&editor); }
             }
         },
     );

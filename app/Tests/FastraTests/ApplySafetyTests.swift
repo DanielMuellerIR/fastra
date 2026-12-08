@@ -126,40 +126,6 @@ func corpus_builds() throws {
     }
 }
 
-// MARK: - Binär-Erkennung (Baustein für Binär-Schutz)
-
-@Test("Echte Binärdateien werden als binär erkannt")
-func binary_detectsBinaries() throws {
-    let corpus = try TestCorpus()
-    defer { corpus.cleanup() }
-    for file in corpus.binaryFiles {
-        #expect(FileScanner.isBinary(file.bytes) == true)
-        #expect(FileScanner.isBinaryFile(at: file.url) == true)
-    }
-}
-
-@Test("Einbyte-Textdateien gelten nicht als binär")
-func binary_textIsNotBinary() throws {
-    let corpus = try TestCorpus()
-    defer { corpus.cleanup() }
-    for name in ["utf8-lf.txt", "utf8-crlf.txt", "latin1.txt", "win1252.txt", "empty.txt"] {
-        let url = corpus.root.appendingPathComponent(name)
-        #expect(FileScanner.isBinaryFile(at: url) == false, "\(name) sollte Text sein")
-    }
-}
-
-@Test("UTF-16-Text triggert die naive Null-Byte-Heuristik (dokumentierter Sonderfall)")
-func binary_utf16IsNaivelyBinary() throws {
-    // Wichtig fürs Apply-Gate: UTF-16/32 enthält Null-Bytes. Die Binär-
-    // Heuristik allein würde solche Dateien überspringen. Daher muss beim
-    // Suchen/Apply zuerst eine BOM-/Encoding-Erkennung laufen. Dieser Test
-    // hält den Sonderfall bewusst fest, damit niemand ihn vergisst.
-    let corpus = try TestCorpus()
-    defer { corpus.cleanup() }
-    let url = corpus.root.appendingPathComponent("utf16le.txt")
-    #expect(FileScanner.isBinaryFile(at: url) == true)
-}
-
 // MARK: - Line-Ending-Erkennung (Baustein)
 
 @Test("Line-Endings werden korrekt erkannt")
@@ -233,6 +199,23 @@ func plan_skipsBinaries() throws {
         #expect(file.skipped == .binary, "\(file.url.lastPathComponent) sollte als binär markiert sein")
         #expect(file.newBytes == file.originalBytes, "Binärdateien dürfen keine newBytes haben")
     }
+}
+
+@Test("plan() erkennt ein Nullbyte hinter dem früheren 8000-Byte-Fenster")
+func plan_skipsBinaryWithLateNullByte() throws {
+    let corpus = try TestCorpus()
+    defer { corpus.cleanup() }
+    let url = corpus.root.appendingPathComponent("late-null.txt")
+    var bytes = Data("foo ".utf8)
+    bytes.append(Data(repeating: 0x41, count: 8000))
+    bytes.append(0x00)
+    try bytes.write(to: url)
+    let plan = ApplyEngine.plan(files: [url],
+                                options: SearchOptions(find: "foo", replace: "bar", isRegex: false))
+    let file = try #require(plan.files.first)
+    #expect(file.skipped == .binary)
+    #expect(file.matches.isEmpty)
+    #expect(file.newBytes == bytes)
 }
 
 // MARK: 4. UTF-16 mit BOM wird NICHT als binär verworfen

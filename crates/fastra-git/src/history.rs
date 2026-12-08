@@ -142,7 +142,11 @@ impl Repository {
         graph_args.push(format!("-{count}").into());
         graph_args.extend(commits.iter().map(|c| OsString::from(&c.oid)));
         graph_args.push("--".into());
-        let graph = self.historical_read(&graph_args, policy, cancel)?;
+        let graph = if commits.is_empty() {
+            GitOutput::empty()
+        } else {
+            self.historical_read(&graph_args, policy, cancel)?
+        };
         self.verify(policy, cancel)?;
         Ok(History {
             repository: self.clone(),

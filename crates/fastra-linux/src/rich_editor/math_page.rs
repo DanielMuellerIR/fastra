@@ -97,10 +97,9 @@ pub(super) fn page(
         }
         let original = &source[group.range.clone()];
         let id = blocks.len();
-        let bullet_markers = group.events.iter()
-            .filter(|(event, _, _)| matches!(event, Event::Start(Tag::List(None))))
-            .map(|(_, range, _)| bullet_marker(source, range.start))
-            .collect::<Vec<_>>();
+        let (bullet_markers, ordered_delimiters) = list_markers(
+            source, group.events.iter().map(|(event, range, _)| (event, range.start)),
+        );
         let protected = group
             .events
             .iter()
@@ -137,7 +136,7 @@ pub(super) fn page(
         };
         body.push_str(&format!("<div data-md-block=\"{id}\">{fragment}</div>"));
         clipboard.push_str(&fragment);
-        blocks.push(json!({"id":id,"source":original,"hidden":false,"bulletMarkers":bullet_markers}));
+        blocks.push(json!({"id":id,"source":original,"hidden":false,"bulletMarkers":bullet_markers,"orderedDelimiters":ordered_delimiters}));
         cursor = group.range.end;
         if blocks.len() > MAX_BLOCKS || body.len() > 8 * MAX_BYTES {
             return Err("size");
@@ -224,56 +223,9 @@ fn fragment(
             rendered.push(Event::Html(html.into()));
             continue;
         }
-        match event {
-            Event::Start(Tag::Image {
-                dest_url, title, ..
-            }) => {
-                let source = images
-                    .and_then(|s| s.0.get(dest_url.as_ref()))
-                    .ok_or("image")?;
-                let mut alt = String::new();
-                for (event, _, _) in events.by_ref() {
-                    match event {
-                        Event::End(TagEnd::Image) => break,
-                        Event::Text(t) | Event::Code(t) => alt.push_str(&t),
-                        Event::SoftBreak | Event::HardBreak => alt.push(' '),
-                        _ => {}
-                    }
-                }
-                rendered.push(Event::Html(
-                    format!(
-                        "<img src=\"{}{}\" data-md-src=\"{}\" alt=\"{}\" title=\"{}\">",
-                        images::PREFIX,
-                        source.token,
-                        escape(&dest_url),
-                        escape(&alt),
-                        escape(&title)
-                    )
-                    .into(),
-                ));
-            }
-            Event::Start(Tag::Link {
-                dest_url, title, ..
-            }) => rendered.push(Event::Html(
-                if title.is_empty() {
-                    format!("<a href=\"{}\">", escape(&dest_url))
-                } else {
-                    format!(
-                        "<a href=\"{}\" title=\"{}\">",
-                        escape(&dest_url),
-                        escape(&title)
-                    )
-                }
-                .into(),
-            )),
-            Event::End(TagEnd::Link) => rendered.push(Event::Html("</a>".into())),
-            Event::Html(raw) | Event::InlineHtml(raw) => rendered.push(Event::Html(raw)),
-            event => rendered.push(event),
-        }
+        rendered.push(event);
     }
-    let mut html = String::new();
-    html::push_html(&mut html, code_blocks::enhance(rendered.into_iter(), original, opaque, session, id));
-    Ok(html.replace("<table>", "<table data-md-table=\"gfm\">"))
+    super::fragment(rendered.into_iter(), images, opaque, (session, id, original))
 }
 #[cfg(test)]
 mod tests {
@@ -286,6 +238,18 @@ mod tests {
             .map(|b| b["source"].as_str().unwrap())
             .collect()
     }
+    #[test]
+    fn inline_list_formula_preserves_its_source_and_adjacent_breaks() {
+        for (tex, class) in [("  x+y", "math-block"), ("  x+`literal`", "math-source")] {
+            let formula = format!("\r\n    $$\r\n    {tex}\r\n    $$\r\n");
+            let source = format!("10. First{formula}    After\r\n");
+            let page = super::page(&source, "list-math", false, false, None).unwrap();
+            assert!(page.body.contains(&format!("<span class=\"{class}\"")), "{}", page.body);
+            let opaque = page.configuration["opaqueSources"].as_object().unwrap();
+            assert!(opaque.values().any(|entry| entry.as_str() == Some(&formula)), "{opaque:?}");
+        }
+    }
+
     #[test]
     fn link_titles_are_preserved_and_html_escaped() {
         let source = "Math $x$ with [titled](https://example.invalid/ \"Quote \\\"a\\\" & <tag>\") and [plain](https://example.invalid/p).\n";

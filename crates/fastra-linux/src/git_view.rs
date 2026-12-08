@@ -167,6 +167,10 @@ pub(super) fn error(error: fastra_git::Error, lang: Language) -> String {
         IndexLocked => return lang.text("Git-Index gesperrt. Andere Git-Aufträge abschließen und Status neu laden. Fremde Sperrdateien werden nicht entfernt.","Git index is locked. Finish other Git operations and reload status. Foreign lock files are not removed.").into(),
         StalePreview | StaleRepository => return lang.text("Repository, Branch, Index oder Datei geändert. Git-Status neu laden und neu vorbereiten.","Repository, branch, index or file changed. Reload Git status and prepare again.").into(),
         IndexPublished(message) => return format!("{}\n{message}",lang.text("Index wurde übernommen, aber seine Dauerhaftigkeit konnte nicht bestätigt werden. Aktuellen Git-Status prüfen.","Index was published, but durability could not be confirmed. Inspect current Git status.")),
+        InvalidInput("Git operation overlaps an untracked directory") => return lang.text(
+            "Der Git-Zielstand überschneidet sich mit einem unversionierten Ordner. Verschiebe den Ordner und prüfe den Vorgang erneut.",
+            "The Git target overlaps an untracked directory. Move the directory and review the operation again.",
+        ).into(),
         InvalidInput(message) => return format!("{}\n{message}",lang.text("Git-Auftrag nicht möglich: Auswahl, Konflikte, Filter/Hooks oder Umfangsgrenzen prüfen. Gegebenenfalls das Git-CLI verwenden.","Git operation unavailable: inspect selection, conflicts, filters/hooks or size limits. Use the Git CLI when needed.")),
         Unavailable => {
             return lang
@@ -957,10 +961,17 @@ impl IndexState {
                                 match &change.kind {
                                     fastra_git::ChangeKind::RenameOrCopy { original, .. } =>
                                         format!(" ← {}", display_path(original.bytes())),
+                                    fastra_git::ChangeKind::UntrackedDirectory => s.lang.text(
+                                        "/ · Verzeichnis · nicht stagebar",
+                                        "/ · Directory · cannot be staged",
+                                    ).into(),
                                     _ => String::new(),
                                 }
                             );
                             let check = gtk::CheckButton::with_label(&title);
+                            check.set_sensitive(!matches!(
+                                change.kind, fastra_git::ChangeKind::UntrackedDirectory
+                            ));
                             check.set_tooltip_text(Some(&title));
                             if let Some(label) =
                                 check.child().and_then(|c| c.downcast::<gtk::Label>().ok())

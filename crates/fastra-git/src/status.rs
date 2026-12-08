@@ -6,6 +6,7 @@ pub enum ChangeKind {
     RenameOrCopy { score: Vec<u8>, original: RepoPath },
     Unmerged,
     Untracked,
+    UntrackedDirectory,
     Ignored,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,15 +106,15 @@ pub fn parse_status(output: &[u8]) -> Result<Status, Error> {
                 }
                 b'?' | b'!' => {
                     let values = fields(record, 2)?;
-                    (
-                        RepoPath::new(values[1].to_vec())?,
-                        [record[0]; 2],
-                        if record[0] == b'?' {
-                            ChangeKind::Untracked
-                        } else {
-                            ChangeKind::Ignored
-                        },
-                    )
+                    // Porcelain hängt bei zusammengefassten Verzeichnissen einen Slash an.
+                    // Nur dieses Formatmerkmal entfernen; RepoPath prüft weiterhin alle Segmente.
+                    let directory = values[1].strip_suffix(b"/");
+                    let kind = match (record[0], directory.is_some()) {
+                        (b'?', true) => ChangeKind::UntrackedDirectory,
+                        (b'?', false) => ChangeKind::Untracked,
+                        _ => ChangeKind::Ignored,
+                    };
+                    (RepoPath::new(directory.unwrap_or(values[1]).to_vec())?, [record[0]; 2], kind)
                 }
                 _ => return Err(Error::MalformedOutput("unknown status record")),
             };

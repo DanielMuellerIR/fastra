@@ -941,6 +941,94 @@ test('list conversion preserves the source separator before a link definition', 
   }
 });
 
+test('editing one ordered list preserves its delimiter before the next list', async t => {
+  const source = '3) First\r\n\r\n1. Second\r\n';
+  const { api, root, ...env } = await mountBridge(t,
+    '<div data-md-block="0"><ol start="3"><li>First</li></ol></div>' +
+    '<div data-md-block="1"><ol><li>Second</li></ol></div>', source, [
+      { id: 0, source: '3) First\r\n\r\n', orderedDelimiters: [')'] },
+      { id: 1, source: '1. Second\r\n', orderedDelimiters: ['.'] }
+    ]);
+  selectContents({ ...env, root }, root.querySelector('li'));
+  assert.equal(api.command('bold'), true);
+  assert.equal(api.markdown(), source.replace('First', '**First**'));
+  assert.equal(api.undo(), true);
+  assert.equal(api.markdown(), source);
+});
+
+test('editing a quoted diagram keeps all quote prefixes and CRLF line endings', async t => {
+  const diagram = '````mermaid\r\n```\r\ngraph LR; A-->B\r\n````';
+  const source = '> First\r\n>\r\n' + diagram.split('\r\n').map(line => '> ' + line).join('\r\n') + '\r\n';
+  const { api, root, ...env } = await mountBridge(t,
+    '<div data-md-block="0"><blockquote><p>First</p><section data-md-opaque="diagram">' +
+    '<pre><code>graph LR; A--&gt;B</code></pre></section></blockquote></div>', source,
+    [{ id: 0, source }], { opaqueSources: { diagram } });
+  selectContents({ ...env, root }, root.querySelector('p'));
+  assert.equal(api.command('bold'), true);
+  assert.equal(api.markdown(), source.replace('First', '**First**'));
+  assert.equal(api.undo(), true);
+  assert.equal(api.markdown(), source);
+});
+
+test('editing a list item keeps a multiline formula inside the item', async t => {
+  const formula = '$$\r\n  x+y\r\n  $$';
+  const source = '- First\r\n\r\n  ' + formula + '\r\n';
+  const { api, root, ...env } = await mountBridge(t,
+    '<div data-md-block="0"><ul><li><p>First</p><div class="math-block" ' +
+    'data-tex="x+y" data-md-math-source="formula"></div></li></ul></div>', source,
+    [{ id: 0, source, bulletMarkers: ['-'] }], { opaqueSources: { formula } });
+  selectContents({ ...env, root }, root.querySelector('p'));
+  assert.equal(api.command('bold'), true);
+  assert.equal(api.markdown(), source.replace('First', '**First**'));
+});
+
+test('editing a list paragraph keeps protected formulas and their adjacent line breaks', async t => {
+  for (const { type, tex, html } of [
+    { type: 'math', tex: '  x+y', html: '<span class="math-block" data-tex="x+y" data-md-math-source="formula"></span>' },
+    { type: 'opaque', tex: '  x+`literal`', html: '<span class="math-source" data-md-opaque="formula" data-md-math-source="formula">formula</span>' },
+  ]) {
+    await t.test(type, async sub => {
+      const formula = ['','    $$', '    ' + tex, '    $$',''].join('\r\n');
+      const source = `10. First${formula}    After\r\n`;
+      const { api, root, ...env } = await mountBridge(sub,
+        `<div data-md-block="0"><ol start="10"><li><p>First${html}After</p></li></ol></div>`,
+        source, [{ id: 0, source }], { opaqueSources: { formula } });
+      const paragraph = root.querySelector('p');
+      const selection = env.document.defaultView.getSelection();
+      selection.setBaseAndExtent(paragraph.firstChild, 0, paragraph.firstChild, 5);
+      assert.equal(api.command('bold'), true);
+      assert.equal(api.markdown(), source.replace('First', '**First**'));
+      assert.equal(api.undo(), true);
+      assert.equal(api.markdown(), source);
+    });
+  }
+});
+
+test('a hidden link definition separates lists without changing either marker', async t => {
+  for (const { tag, marker, metadata } of [
+    { tag: 'ul', marker: '-', metadata: { bulletMarkers: ['-'] } },
+    { tag: 'ol', marker: '1.', metadata: { orderedDelimiters: ['.'] } },
+  ]) {
+    await t.test(tag, async sub => {
+      const first = `${marker} First\n\n`;
+      const definition = '[ref]: https://example.test/\n\n';
+      const last = `${marker} Second\n`;
+      const source = first + definition + last;
+      const { api, root, ...env } = await mountBridge(sub,
+        `<div data-md-block="0"><${tag}><li>First</li></${tag}></div>` +
+        `<div data-md-block="2"><${tag}><li>Second</li></${tag}></div>`,
+        source, [
+          { id: 0, source: first, ...metadata },
+          { id: 1, source: definition, hidden: true },
+          { id: 2, source: last, ...metadata },
+        ]);
+      selectContents({ ...env, root }, root.querySelector('li'));
+      assert.equal(api.command('bold'), true);
+      assert.equal(api.markdown(), source.replace('First', '**First**'));
+    });
+  }
+});
+
 test('numbering one nested item preserves existing bullet markers and table source', async t => {
   const list = '+ Outer\r\n  + First\r\n  + Target\r\n+ Last\r\n\r\n\r\n';
   const table = '|  Name | Value |\r\n| :--- | ---: |\r\n| A &amp; B | [link][ref] |\r\n\r\n';

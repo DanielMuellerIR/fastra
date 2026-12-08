@@ -1,6 +1,6 @@
 /* Fastras lokale WYSIWYG-Schicht auf ProseMirror-Basis (MIT). Originalquellen bleiben im geschlossenen Editorzustand. */
 (() => {
-  // node_modules/orderedmap/dist/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/orderedmap/dist/index.js
   function OrderedMap(content) {
     this.content = content;
   }
@@ -119,7 +119,7 @@
   };
   var dist_default = OrderedMap;
 
-  // node_modules/prosemirror-model/dist/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-model/dist/index.js
   function findDiffStart(a, b, pos) {
     for (let i = 0; ; i++) {
       if (i == a.childCount || i == b.childCount)
@@ -3339,7 +3339,7 @@
     return { dom, contentDOM };
   }
 
-  // node_modules/prosemirror-transform/dist/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-transform/dist/index.js
   var lower16 = 65535;
   var factor16 = Math.pow(2, 16);
   function makeRecover(index, offset) {
@@ -5246,7 +5246,7 @@
     }
   };
 
-  // node_modules/prosemirror-state/dist/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-state/dist/index.js
   var classesById = /* @__PURE__ */ Object.create(null);
   var Selection = class {
     /**
@@ -6172,7 +6172,7 @@
     }
   };
 
-  // node_modules/prosemirror-view/dist/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-view/dist/index.js
   var domIndex = function(node) {
     for (var index = 0; ; index++) {
       node = node.previousSibling;
@@ -11651,7 +11651,7 @@
       throw new RangeError("Plugins passed directly to the view must not have a state component");
   }
 
-  // node_modules/rope-sequence/dist/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/rope-sequence/dist/index.js
   var GOOD_LEAF_SIZE = 200;
   var RopeSequence = function RopeSequence2() {
   };
@@ -11834,7 +11834,7 @@
   }(RopeSequence);
   var dist_default2 = RopeSequence;
 
-  // node_modules/prosemirror-history/dist/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-history/dist/index.js
   var max_empty_items = 500;
   var Branch = class _Branch {
     constructor(items, eventCount) {
@@ -12213,7 +12213,7 @@
     return hist ? hist.undone.eventCount : 0;
   }
 
-  // node_modules/w3c-keyname/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/w3c-keyname/index.js
   var base = {
     8: "Backspace",
     9: "Tab",
@@ -12319,7 +12319,7 @@
     return name;
   }
 
-  // node_modules/prosemirror-keymap/dist/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-keymap/dist/index.js
   var mac3 = typeof navigator != "undefined" && /Mac|iP(hone|[oa]d)/.test(navigator.platform);
   var windows2 = typeof navigator != "undefined" && /Win/.test(navigator.platform);
   function normalizeKeyName(name) {
@@ -12398,7 +12398,7 @@
     };
   }
 
-  // node_modules/prosemirror-gapcursor/dist/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-gapcursor/dist/index.js
   var GapCursor = class _GapCursor extends Selection {
     /**
     Create a gap cursor.
@@ -12612,7 +12612,7 @@
     return DecorationSet.create(state.doc, [Decoration.widget(state.selection.head, node, { key: "gapcursor" })]);
   }
 
-  // src/schema.js
+  // editor-vendor/prosemirror/src/schema.js
   var INLINE_HTML_TAGS = ["u", "ins", "small", "sub", "sup", "kbd", "samp", "var", "q", "cite", "abbr", "dfn"];
   var INLINE_HTML_ATTRS = ["title", "dir", "lang"];
   var blockOriginAttrs = () => ({
@@ -12775,22 +12775,28 @@
       attrs: {
         ...blockOriginAttrs(),
         order: { default: 1 },
-        tight: { default: true }
+        tight: { default: true },
+        mdOrderedDelimiter: { default: null }
       },
       parseDOM: [{
         tag: "ol",
         getAttrs(dom) {
+          const delimiter = dom.getAttribute("data-md-ordered-delimiter");
           const start = dom.getAttribute("start")?.trim();
           const order = start && /^[+-]?\d+$/.test(start) ? Number(start) : 1;
           return {
             ...readBlockOrigin(dom),
             order: Number.isSafeInteger(order) ? Math.max(0, order) : 1,
-            tight: !dom.querySelector(":scope > li > p")
+            tight: !dom.querySelector(":scope > li > p"),
+            mdOrderedDelimiter: [".", ")"].includes(delimiter) ? delimiter : null
           };
         }
       }],
       toDOM(node) {
-        return node.attrs.order === 1 ? ["ol", 0] : ["ol", { start: String(node.attrs.order) }, 0];
+        const attrs = {};
+        if (node.attrs.order !== 1) attrs.start = String(node.attrs.order);
+        if (node.attrs.mdOrderedDelimiter) attrs["data-md-ordered-delimiter"] = node.attrs.mdOrderedDelimiter;
+        return ["ol", attrs, 0];
       }
     },
     list_item: {
@@ -13242,7 +13248,7 @@
   var schema = new Schema({ nodes, marks });
   var INLINE_HTML_MARK_NAMES = INLINE_HTML_TAGS.map((t) => `html_${t}`);
 
-  // src/parser.js
+  // editor-vendor/prosemirror/src/parser.js
   var INLINE_WRAP_TAGS = /* @__PURE__ */ new Set(["STRONG", "B", "EM", "I", "MARK", "DEL", "S", "STRIKE", "SPAN", "FONT"]);
   var ALLOWED_PASTE_ATTRS = /* @__PURE__ */ new Set(["href", "src", "alt", "title", "align", "colspan", "rowspan", "start", "type", "checked", "data-md-table", "data-task"]);
   var ALLOWED_CLIPBOARD_TAGS = /* @__PURE__ */ new Set([
@@ -13528,6 +13534,15 @@
             });
           }
         }
+        if (original?.orderedDelimiters?.length) {
+          const lists = subHolder.querySelectorAll("ol");
+          if (lists.length === original.orderedDelimiters.length) {
+            lists.forEach((list, index) => {
+              const delimiter = original.orderedDelimiters[index];
+              if ([".", ")"].includes(delimiter)) list.setAttribute("data-md-ordered-delimiter", delimiter);
+            });
+          }
+        }
         const parsedSub = subHolder.childNodes.length ? parseWithInlineCodeSpaces(subHolder, pmParser) : schema2.nodes.doc.create(null, schema2.nodes.paragraph.create({ mdEmpty: true }));
         const group = [];
         const total = parsedSub.content.childCount;
@@ -13537,13 +13552,9 @@
           topNodes.push(stamped);
         });
         if (original) {
-          const escapeSelector = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(blockId) : blockId.replace(/([^\w-])/g, "\\$1");
-          const origDomNode = container.querySelector(`[data-md-block="${escapeSelector}"]`);
-          const ignoredHeadings = origDomNode ? Array.from(origDomNode.querySelectorAll("h1,h2,h3,h4,h5,h6")).flatMap((h, i) => h.hasAttribute("data-md-outline-ignore") ? [i] : []) : [];
           parsedGroups.set(blockId, {
             nodes: group,
-            canonicalSnapshot: JSON.stringify(group.map(canonicalNodeSnapshot)),
-            ignoredHeadings
+            canonicalSnapshot: JSON.stringify(group.map(canonicalNodeSnapshot))
           });
         }
       } else {
@@ -13566,8 +13577,7 @@
           topNodes[idx] = stamped;
           parsedGroups.set(bid, {
             nodes: [stamped],
-            canonicalSnapshot: JSON.stringify([canonicalNodeSnapshot(stamped)]),
-            ignoredHeadings: []
+            canonicalSnapshot: JSON.stringify([canonicalNodeSnapshot(stamped)])
           });
         });
       }
@@ -13694,7 +13704,7 @@
     return { ok: true, html: template.innerHTML, images };
   }
 
-  // src/serializer.js
+  // editor-vendor/prosemirror/src/serializer.js
   function escapeAttrValue(v) {
     return String(v || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
@@ -13713,9 +13723,12 @@
     }
     return {
       protect(source) {
-        const token = `${namespace}${sources.length}END`;
-        sources.push(source);
-        return token;
+        return source.split(/\r\n?|\n/).map((line) => {
+          if (!line) return "";
+          const token = `${namespace}${sources.length}END`;
+          sources.push(line);
+          return token;
+        }).join("\n");
       },
       restore(text) {
         if (!sources.length) return text;
@@ -13856,7 +13869,7 @@
     if (tableCell) escaped = escapeTablePipes(escaped).replace(/\r/g, "&#13;").replace(/\n/g, "&#10;");
     return ` "${escaped}"`;
   }
-  function serializeInline(fragment, { opaqueSources = {}, protect = null, tableCell = false, inHeading = false } = {}) {
+  function serializeInline(fragment, { opaqueSources = {}, protect = null, tableCell = false, inHeading = false, insideContainer = false } = {}) {
     const children = extractInlineRuns(fragment);
     if (!children.length) return "";
     const consecutiveBreaks = /* @__PURE__ */ new Set();
@@ -13955,7 +13968,7 @@
       }
       if (node.type.name === "math_inline") {
         if (node.attrs.mathSourceKey && typeof opaqueSources[node.attrs.mathSourceKey] === "string") {
-          const source = opaqueSources[node.attrs.mathSourceKey];
+          const source = relativeMathBlock(opaqueSources[node.attrs.mathSourceKey], insideContainer, true);
           const src = tableCell ? escapeUnescapedTablePipes(source) : source;
           return protect ? protect(src) : src;
         }
@@ -13964,7 +13977,7 @@
       }
       if (node.type.name === "opaque_inline") {
         if (node.attrs.mathSourceKey && typeof opaqueSources[node.attrs.mathSourceKey] === "string") {
-          const src = opaqueSources[node.attrs.mathSourceKey];
+          const src = relativeMathBlock(opaqueSources[node.attrs.mathSourceKey], insideContainer, true);
           return protect ? protect(src) : src;
         }
         const raw = opaqueSources[node.attrs.opaqueKey] || "";
@@ -14089,7 +14102,7 @@
       state.kind = "ordered";
       if (verbatimSource != null) {
         const m = verbatimSource.match(/^\s*\d{1,9}([.)])/m);
-        if (m) state.orderedDelimiter = m[1];
+        state.orderedDelimiter = node.attrs.mdOrderedDelimiter || m?.[1] || ".";
       }
       return;
     }
@@ -14097,29 +14110,30 @@
       state.kind = "bullet";
       if (verbatimSource != null) {
         const m = verbatimSource.match(/^\s*([-+*])(?:\s|$)/m);
-        if (m) state.bulletMarker = m[1];
+        state.bulletMarker = node.attrs.mdBulletMarker || m?.[1] || "-";
       }
       return;
     }
     state.kind = null;
   }
-  function chooseListFormatting(state, node) {
-    if (!state) return { orderedDelimiter: ".", bulletMarker: "-" };
+  function chooseListFormatting(state, node, next = null) {
+    const orderedDelimiter = node.attrs.mdOrderedDelimiter || ".";
+    const bulletMarker = node.attrs.mdBulletMarker || "-";
+    if (!state) return { orderedDelimiter, bulletMarker };
     if (node.type.name === "ordered_list") {
-      const orderedDelimiter = state.kind === "ordered" && state.orderedDelimiter === "." ? ")" : ".";
+      const adjacent = state.kind === "ordered" ? state.orderedDelimiter : next?.attrs?.mdOrderedDelimiter;
       state.kind = "ordered";
-      state.orderedDelimiter = orderedDelimiter;
-      return { orderedDelimiter, bulletMarker: "-" };
+      state.orderedDelimiter = adjacent === orderedDelimiter ? orderedDelimiter === "." ? ")" : "." : orderedDelimiter;
+      return { orderedDelimiter: state.orderedDelimiter, bulletMarker };
     }
     if (node.type.name === "bullet_list") {
-      const preferred = node.attrs.mdBulletMarker || "-";
-      const bulletMarker = state.kind === "bullet" && state.bulletMarker === preferred ? preferred === "-" ? "*" : "-" : preferred;
+      const nearby = [state.kind === "bullet" ? state.bulletMarker : null, next?.attrs?.mdBulletMarker];
       state.kind = "bullet";
-      state.bulletMarker = bulletMarker;
-      return { orderedDelimiter: ".", bulletMarker };
+      state.bulletMarker = [bulletMarker, "-", "*", "+"].find((marker) => !nearby.includes(marker));
+      return { orderedDelimiter, bulletMarker: state.bulletMarker };
     }
     state.kind = null;
-    return { orderedDelimiter: ".", bulletMarker: "-" };
+    return { orderedDelimiter, bulletMarker };
   }
   function preserveNestedOutdent(original, list) {
     const before = original?.list;
@@ -14173,7 +14187,23 @@
     lines[liftedLine.index] = parentPrefix + liftedLine.text;
     return lines.join("");
   }
-  function serializeBlockNode(node, { opaqueSources = {}, protect = null, insideContainer = false, orderedDelimiter = ".", bulletMarker = node.attrs.mdBulletMarker || "-" } = {}) {
+  function relativeMathBlock(source, insideContainer, keepBoundaryBreaks = false) {
+    if (!insideContainer) return source;
+    const lines = source.split(/\r\n?|\n/);
+    let start = 0;
+    let end = lines.length - 1;
+    while (start < end && !lines[start].trim()) start++;
+    while (end > start && !lines[end].trim()) end--;
+    const closing = lines[end].match(/^([ \t]*)\$\$[ \t]*$/);
+    if (start === end || !closing || !/^[ \t]*\$\$[ \t]*$/.test(lines[start])) return source;
+    const indent = closing[1];
+    if (!keepBoundaryBreaks) lines[start] = lines[start].trimStart();
+    for (let index = start; index <= end; index++) {
+      if (lines[index].startsWith(indent)) lines[index] = lines[index].slice(indent.length);
+    }
+    return (keepBoundaryBreaks ? lines : lines.slice(start, end + 1)).join("\n");
+  }
+  function serializeBlockNode(node, { opaqueSources = {}, protect = null, insideContainer = false, orderedDelimiter = node.attrs.mdOrderedDelimiter || ".", bulletMarker = node.attrs.mdBulletMarker || "-" } = {}) {
     switch (node.type.name) {
       case "blank_line":
         return node.content.size > 0 ? serializeInline(node.content, { opaqueSources, protect }) : "  ";
@@ -14195,14 +14225,14 @@ ${blanks}` : blanks;
           if (!items.length && trailingBreaks === 0) {
             return insideContainer === "blockquote" || insideContainer === "list_item_multi" ? "  " : "";
           }
-          const mainText = items.length ? serializeInline({ forEach: (fn) => items.forEach((n, i) => fn(n, i)) }, { opaqueSources, protect }) : "";
+          const mainText = items.length ? serializeInline({ forEach: (fn) => items.forEach((n, i) => fn(n, i)) }, { opaqueSources, protect, insideContainer }) : "";
           return trailingBreaks > 0 ? `${mainText}${"<br>".repeat(trailingBreaks)}` : mainText;
         }
         return items.length ? serializeInline({ forEach: (fn) => items.forEach((n, i) => fn(n, i)) }, { opaqueSources, protect }) : "";
       }
       case "heading": {
         const hashes = "#".repeat(Math.min(6, Math.max(1, node.attrs.level || 1)));
-        const text = serializeInline(node.content, { opaqueSources, protect, inHeading: true }).replace(/(^|[ \t])(#+)(?=[ \t]*$)/, "$1\\$2");
+        const text = serializeInline(node.content, { opaqueSources, protect, inHeading: true, insideContainer }).replace(/(^|[ \t])(#+)(?=[ \t]*$)/, "$1\\$2");
         return text ? `${hashes} ${text}` : `${hashes} `;
       }
       case "horizontal_rule":
@@ -14219,8 +14249,8 @@ ${fence}`;
       case "blockquote": {
         const childStrings = [];
         const childListState = { kind: null, orderedDelimiter: ".", bulletMarker: "-" };
-        node.content.forEach((child) => {
-          const listStyle = chooseListFormatting(childListState, child);
+        node.content.forEach((child, _, index) => {
+          const listStyle = chooseListFormatting(childListState, child, node.maybeChild(index + 1));
           childStrings.push(serializeBlockNode(child, { opaqueSources, protect, insideContainer: "blockquote", ...listStyle }));
         });
         const joined = childStrings.join("\n\n");
@@ -14246,7 +14276,7 @@ ${fence}`;
           const childParts = [];
           const childListState = { kind: null, orderedDelimiter: ".", bulletMarker: "-" };
           item.content.forEach((child, _cOffset, cIdx) => {
-            const listStyle = chooseListFormatting(childListState, child);
+            const listStyle = chooseListFormatting(childListState, child, item.maybeChild(cIdx + 1));
             const text = serializeBlockNode(child, {
               opaqueSources,
               protect,
@@ -14268,7 +14298,7 @@ ${fence}`;
         return serializeTable(node, opaqueSources, protect);
       case "math_block": {
         if (node.attrs.mathSourceKey && typeof opaqueSources[node.attrs.mathSourceKey] === "string") {
-          const src = opaqueSources[node.attrs.mathSourceKey];
+          const src = relativeMathBlock(opaqueSources[node.attrs.mathSourceKey], insideContainer);
           return protect ? protect(src) : src;
         }
         return `$$
@@ -14277,7 +14307,7 @@ $$`;
       }
       case "opaque_block": {
         if (node.attrs.mathSourceKey && typeof opaqueSources[node.attrs.mathSourceKey] === "string") {
-          const src2 = opaqueSources[node.attrs.mathSourceKey];
+          const src2 = relativeMathBlock(opaqueSources[node.attrs.mathSourceKey], insideContainer);
           return protect ? protect(src2) : src2;
         }
         const src = opaqueSources[node.attrs.opaqueKey] || "";
@@ -14301,8 +14331,7 @@ $$`;
   function serializeDocument(doc3, {
     contexts,
     originals,
-    opaqueSources = {},
-    lastInputType = ""
+    opaqueSources = {}
   } = {}) {
     const isSingleEmptyParagraph = doc3.childCount === 1 && doc3.firstChild.type.name === "paragraph" && doc3.firstChild.content.size === 0;
     const emptyDocPlaceholder = isSingleEmptyParagraph && !!doc3.firstChild.attrs.mdEmpty;
@@ -14379,6 +14408,12 @@ $$`;
       });
       return out;
     }
+    function adjacentNode(nextIndex) {
+      const next = topNodes[nextIndex];
+      if (!next) return null;
+      const hasSeparator = collectBlockOrigins(next).some((id) => !emittedHidden.has(id) && ctx.hiddenPrefixes?.get(id)?.some((h) => h.source.trim()));
+      return hasSeparator ? null : next;
+    }
     const docEnding = (ctx.blocks || []).some((b) => b.source?.includes("\r\n")) ? "\r\n" : (ctx.blocks || []).some((b) => b.source?.includes("\r")) ? "\r" : "\n";
     const firstVisible = ctx.blocks?.find((block) => !block.hidden);
     if (firstVisible) {
@@ -14440,9 +14475,9 @@ $$`;
           (cand, k) => (cand.attrs?.mdContext || "") === mdCtx && cand.attrs?.mdBlockId === mdBlockId && Number(cand.attrs?.mdBlockSub || 0) === k && Number(cand.attrs?.mdBlockTotal || 1) === total
         );
         if (sameGroup) {
-          const rendered2 = group.map((n) => {
+          const rendered2 = group.map((n, k) => {
             if (n.type.name === "paragraph" && n.content.size === 0) return "  ";
-            const listStyle2 = chooseListFormatting(listState, n);
+            const listStyle2 = chooseListFormatting(listState, n, adjacentNode(idx + k + 1));
             return serializeBlockNode(n, { opaqueSources, protect: protector.protect, ...listStyle2 });
           }).join("\n\n");
           let text2 = ending !== "\n" ? rendered2.replace(/\r\n?|\n/g, ending) : rendered2;
@@ -14470,7 +14505,7 @@ $$`;
         idx += 1;
         continue;
       }
-      const listStyle = chooseListFormatting(listState, node);
+      const listStyle = chooseListFormatting(listState, node, adjacentNode(idx + 1));
       const rendered = serializeBlockNode(node, { opaqueSources, protect: protector.protect, ...listStyle });
       let text = ending !== "\n" ? rendered.replace(/\r\n?|\n/g, ending) : rendered;
       text = protector.restore(text);
@@ -14497,7 +14532,7 @@ $$`;
     return output;
   }
 
-  // src/nodeviews.js
+  // editor-vendor/prosemirror/src/nodeviews.js
   function applyImageNodeAttrs(img, node, imageUrlOverrides) {
     const mdSrc = node.attrs.mdSrc;
     const resolvedSrc = node.attrs.src && imageUrlOverrides.get(node.attrs.src) || node.attrs.src || mdSrc && imageUrlOverrides.get(mdSrc) || "";
@@ -14693,7 +14728,7 @@ $$`;
     };
   }
 
-  // node_modules/prosemirror-commands/dist/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-commands/dist/index.js
   var deleteSelection = (state, dispatch) => {
     if (state.selection.empty)
       return false;
@@ -15187,7 +15222,7 @@ $$`;
   var mac4 = typeof navigator != "undefined" ? /Mac|iP(hone|[oa]d)/.test(navigator.platform) : typeof os != "undefined" && os.platform ? os.platform() == "darwin" : false;
   var baseKeymap = mac4 ? macBaseKeymap : pcBaseKeymap;
 
-  // node_modules/prosemirror-schema-list/dist/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-schema-list/dist/index.js
   function wrapInList(listType, attrs = null) {
     return function(state, dispatch) {
       let { $from, $to } = state.selection;
@@ -15361,7 +15396,7 @@ $$`;
     };
   }
 
-  // node_modules/prosemirror-inputrules/dist/index.js
+  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-inputrules/dist/index.js
   var InputRule = class {
     /**
     Create an input rule. The rule applies when the user typed
@@ -15484,7 +15519,7 @@ $$`;
   var openSingleQuote = new InputRule(/(?:^|[\s\{\[\(\<'"\u2018\u201C])(')$/, "\u2018", { inCodeMark: false });
   var closeSingleQuote = new InputRule(/'$/, "\u2019", { inCodeMark: false });
 
-  // src/commands.js
+  // editor-vendor/prosemirror/src/commands.js
   function isMarkActive(state, markType) {
     const { from: from2, $from, to, empty: empty2 } = state.selection;
     if (empty2) {
@@ -16759,7 +16794,7 @@ $$`;
     };
   }
 
-  // src/diagnostics.js
+  // editor-vendor/prosemirror/src/diagnostics.js
   var DIAGNOSTIC_MAX_EVENTS = 200;
   var DIAGNOSTIC_MAX_BYTES = 262144;
   var ALLOWED_ANOMALY_FIELDS = /* @__PURE__ */ new Set([
@@ -17375,7 +17410,7 @@ $$`;
     };
   }
 
-  // src/tables.js
+  // editor-vendor/prosemirror/src/tables.js
   var maxRows = 1e3;
   var maxColumns = 100;
   var maxCells = 1e4;
@@ -17938,7 +17973,7 @@ $$`;
     }
   }
 
-  // src/bridge.js
+  // editor-vendor/prosemirror/src/bridge.js
   var MAX_SOURCE_CONTEXT_BYTES = 33554432;
   function postVisualMessage(payload) {
     try {
@@ -18054,8 +18089,7 @@ $$`;
       return serializeDocument(view.state.doc, {
         contexts,
         originals,
-        opaqueSources,
-        lastInputType
+        opaqueSources
       });
     }
     const diagnostics = createDiagnosticsController({
@@ -18342,8 +18376,7 @@ $$`;
             source: block.source,
             list: parsed.nodes.length === 1 && parsed.nodes[0].type === schema.nodes.bullet_list ? parsed.nodes[0] : null,
             canonicalSnapshot: parsed.canonicalSnapshot,
-            context,
-            ignoredHeadings: parsed.ignoredHeadings
+            context
           });
         }
       }
@@ -18384,6 +18417,7 @@ $$`;
         markdown: current,
         revision,
         imageTransactions: currentImageTx,
+        imageFenceRevision,
         inputType: emittedInputType,
         viewport: viewportPosition(),
         historyState: hist,
@@ -19790,6 +19824,6 @@ $$`;
     return window.fastraVisual;
   }
 
-  // src/index.js
+  // editor-vendor/prosemirror/src/index.js
   installFastraVisualBridge();
 })();

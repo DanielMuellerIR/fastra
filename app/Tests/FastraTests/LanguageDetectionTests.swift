@@ -85,6 +85,74 @@ func detect_markdown() {
     #expect(Detection.detect(in: text) == .markdown)
 }
 
+@Test("Markdown-Tabelle genügt, mehrdeutige Tabellen und Codeblöcke bleiben reiner Text")
+func detect_markdownTable() {
+    #expect(Detection.detect(in: "| Taste | Funktion |\r\n| :--- | ---: |\r\n| ⌘ | Befehl |") == .markdown)
+    #expect(Detection.detect(in: "Taste | Funktion\n--- | ---\n⌘ | Befehl") == .markdown)
+    #expect(Detection.detectsPastedMarkdown("| A\\|B | C |\n| --- | --- |"))
+    #expect(Detection.detectsPastedMarkdown("# Titel\n\n[Link](https://example.org)"))
+    for text in [
+        "Taste\tFunktion\n⌘\tBefehl",
+        "# Maintainer: Max <max@example.org>",
+        "> Siehe <https://example.org>",
+        "Taste | Funktion\n- | frei",
+        "Taste | Funktion\n--- | --- | ---",
+        "Taste | Funktion\n- | -",
+        "#!/bin/sh\ncat <<'EOF'\nTaste | Funktion\n--- | ---\nEOF",
+        "```text\nTaste | Funktion\n--- | ---\n```",
+    ] {
+        #expect(Detection.detect(in: text) == nil)
+        #expect(!Detection.detectsPastedMarkdown(text))
+    }
+    let tableWithCode = "| API | Aufruf |\n| --- | --- |\n| `const x` | `console.log(x)` |"
+    let indentedHeading = "  # Titel\n\n[Link](https://example.org)"
+    let script = "export const t = `\n\n| A | B |\n| --- | --- |\n| a | b |\n\n`;"
+    #expect(Detection.detect(in: tableWithCode) == .markdown)
+    #expect(Detection.detectsPastedMarkdown(tableWithCode))
+    #expect(Detection.detect(in: indentedHeading) == .markdown)
+    #expect(Detection.detectsPastedMarkdown(indentedHeading))
+    #expect(Detection.detect(in: script) == .javascript)
+    #expect(!Detection.detectsPastedMarkdown(script))
+    let html = "<html>\n\nA | B\n--- | ---\n\n</html>"
+    #expect(Detection.detect(in: html) == .html)
+    #expect(!Detection.detectsPastedMarkdown(html))
+}
+
+@Test("Markdown-Codebeispiele bleiben bei der Spracherkennung vom umgebenden Text getrennt")
+func detect_markdownAndScriptExamples() {
+    let table = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+    for markdown in [
+        "Beispiel:\n\n```js\nimport { x } from './a';\nconst y = x;\n```\n\n" + table,
+        "Vergleiche `const x` und `console.log(x)`:\n\n" + table,
+        "```x``` | Wert\n--- | ---\n1 | 2",
+        "Übersicht:\n" + table,
+        "# Titel\n\nSiehe\n  [Doku](https://example.org)",
+        "Overview\n========\n\nRead the document.\n\n- First item\n- Second item",
+        "Vergleiche `const x = 1;\nlet y = 2;\nconsole.log(x);`:\n\n" + table,
+    ] {
+        #expect(Detection.detect(in: markdown) == .markdown)
+        #expect(Detection.detectsPastedMarkdown(markdown))
+    }
+    let script = "const t = `\n\n" + table + "\n\n`;\nconsole.log(t);"
+    let template = "export const t = `\n\n# Titel\n[Doku](https://example.org)\n\n`;"
+    let stylesheet = "/*\n" + table + "\n*/\nbody { color: #000; }\n.card { margin: 0; }"
+    #expect(Detection.detect(in: script) == .javascript)
+    #expect(Detection.detect(in: template) == .javascript)
+    #expect(Detection.detect(in: stylesheet) == .css)
+    for program in [
+        script, template, stylesheet,
+        "import { format } from './fmt';\nconst t = `\n\n" + table + "\n\n`;",
+        "export function render() { return `\n\n" + table + "\n\n`; }",
+        "export const t = `\n" + table + "\n\n# Titel\n[Doku](https://example.org)\n`;",
+        "const t = `\n\n" + table + "\n\n`; console.log(t); const msg = `ok`;",
+        "class Report {\n    render() { return `\n\n" + table + "\n\n`; }\n}",
+        "@media screen {\n\n    body { color: #000; }\n}\n\n/*\n" + table + "\n*/",
+        "body { color: #000; }\n.card { margin: 0; }\n/*\n" + table + "\n*/",
+    ] {
+        #expect(!Detection.detectsPastedMarkdown(program))
+    }
+}
+
 @Test("CSS: mehrere Regelblöcke werden erkannt")
 func detect_css() {
     let text = """

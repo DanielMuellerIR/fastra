@@ -18,13 +18,31 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
+#[derive(Debug, Clone, Copy)]
+pub enum Capacity {
+    ExclusionRules,
+    ExclusionBytes,
+    Seconds,
+    CheckedFiles,
+    WorkflowFiles,
+    WorkflowSourceBytes,
+    WorkflowOutputBytes,
+    WorkflowPreviewBytes,
+    WorkflowReadBytes,
+    Matches,
+    Captures,
+    Depth,
+    Directories,
+    Entries,
+}
+
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
     Core(fastra_core::Error),
     File(fastra_io::Error),
     Stale,
-    Limit,
+    Limit { resource: Capacity, maximum: usize },
     InvalidRoots,
     SavedFolder {
         path: PathBuf,
@@ -54,6 +72,10 @@ pub enum Error {
         message: String,
     },
 }
+fn capacity(resource: Capacity, maximum: usize) -> Error {
+    Error::Limit { resource, maximum }
+}
+
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {
         Self::Io(e)
@@ -294,19 +316,30 @@ impl FolderPreview {
         approved: &[Vec<usize>],
         cancel: &Cancellation,
     ) -> Result<Vec<PathBuf>> {
-        cancel.check()?;
+        self.changed_paths_checked(generation, approved, cancel, |_| Ok(()))
+    }
+
+    pub fn changed_paths_checked<E: From<Error>>(
+        &self,
+        generation: u64,
+        approved: &[Vec<usize>],
+        cancel: &Cancellation,
+        mut validate: impl FnMut(&str) -> std::result::Result<(), E>,
+    ) -> std::result::Result<Vec<PathBuf>, E> {
+        cancel.check().map_err(Error::from)?;
         if generation != self.generation {
-            return Err(Error::Stale);
+            return Err(Error::Stale.into());
         }
         if !self.is_complete() {
-            return Err(Error::Incomplete);
+            return Err(Error::Incomplete.into());
         }
         if approved.len() != self.files.len() {
-            return Err(Error::InvalidApproval);
+            return Err(Error::InvalidApproval.into());
         }
         let mut paths = Vec::new();
         for (file, indices) in self.files.iter().zip(approved) {
             let after = file.after(indices, cancel)?;
+            validate(&after)?;
             if after != file.preview.source() {
                 paths.push(file.path());
             }
@@ -396,7 +429,7 @@ pub struct Exclusions(Vec<Rule>);
 impl Exclusions {
     pub fn new(patterns: &[String], cancel: &Cancellation) -> Result<Self> {
         if patterns.len() > 256 {
-            return Err(Error::Limit);
+            return Err(capacity(Capacity::ExclusionRules, 256));
         }
         let mut rules = Vec::new();
         for raw in patterns {
@@ -405,7 +438,7 @@ impl Exclusions {
                 continue;
             }
             if raw.len() > 4096 {
-                return Err(Error::Limit);
+                return Err(capacity(Capacity::ExclusionBytes, 4096));
             }
             let mut pattern: String = raw.nfc().collect();
             if pattern.starts_with('.') && pattern.len() > 1 && !pattern.contains(['/', '*', '?']) {
@@ -492,7 +525,7 @@ impl Walker<'_> {
     fn check(&self) -> Result<()> {
         self.cancel.check()?;
         if self.start.elapsed() > Duration::from_secs(30) {
-            return Err(Error::Limit);
+            return Err(capacity(Capacity::Seconds, 30));
         }
         Ok(())
     }
@@ -533,7 +566,7 @@ impl Walker<'_> {
         let basis = snapshot.into_file_basis();
         self.account_preview_bytes(basis.retained_bytes())?;
         if self.result.checked_file_count() >= MAX_READ_BASIS_FILES {
-            return Err(Error::Limit);
+            return Err(capacity(Capacity::CheckedFiles, MAX_READ_BASIS_FILES));
         }
         self.result.read_basis.push(basis);
         Ok(())
@@ -596,7 +629,7 @@ impl Walker<'_> {
         }
         let (preview, workflow) = if let Some(context) = &self.workflow {
             if self.result.files.len() >= 32 {
-                return Err(Error::Limit);
+                return Err(capacity(Capacity::WorkflowFiles, 32));
             }
             let flow = fastra_workflow::preview_with_locale(
                 &context.definition,
@@ -623,17 +656,18 @@ impl Walker<'_> {
                     message: "NotWritable".into(),
                 });
             }
+            const WORKFLOW_TEXT_BYTES: usize = 16 * 1024 * 1024;
+            const WORKFLOW_PREVIEW_BYTES: usize = 32 * 1024 * 1024;
             self.source_bytes = self
                 .source_bytes
                 .checked_add(snapshot.bytes().len().max(decoded.text().len()))
-                .ok_or(Error::Limit)?;
+                .filter(|total| *total <= WORKFLOW_TEXT_BYTES)
+                .ok_or_else(|| capacity(Capacity::WorkflowSourceBytes, WORKFLOW_TEXT_BYTES))?;
             self.output_bytes = self
                 .output_bytes
                 .checked_add(encoded.len().max(flow.output().len()))
-                .ok_or(Error::Limit)?;
-            if self.source_bytes > 16 * 1024 * 1024 || self.output_bytes > 16 * 1024 * 1024 {
-                return Err(Error::Limit);
-            }
+                .filter(|total| *total <= WORKFLOW_TEXT_BYTES)
+                .ok_or_else(|| capacity(Capacity::WorkflowOutputBytes, WORKFLOW_TEXT_BYTES))?;
             let mut seen = HashSet::new();
             for step in &flow.steps {
                 for text in [&step.before, &step.after] {
@@ -650,12 +684,11 @@ impl Walker<'_> {
                     }
                     if seen.insert((text.as_ptr() as usize, text.len())) {
                         self.retained =
-                            self.retained.checked_add(text.len()).ok_or(Error::Limit)?;
+                            self.retained.checked_add(text.len())
+                                .filter(|total| *total <= WORKFLOW_PREVIEW_BYTES)
+                                .ok_or_else(|| capacity(Capacity::WorkflowPreviewBytes, WORKFLOW_PREVIEW_BYTES))?;
                     }
                 }
-            }
-            if self.retained > 32 * 1024 * 1024 {
-                return Err(Error::Limit);
             }
             let batch = fastra_core::batch::BatchPreview::from_replacements(
                 vec![fastra_core::batch::DocumentSnapshot {
@@ -695,8 +728,11 @@ impl Walker<'_> {
             .iter()
             .map(|m| m.captures.len())
             .sum::<usize>();
-        if self.result.matches > 10_000 || self.captures > 1_000_000 {
-            return Err(Error::Limit);
+        if self.result.matches > 10_000 {
+            return Err(capacity(Capacity::Matches, 10_000));
+        }
+        if self.captures > 1_000_000 {
+            return Err(capacity(Capacity::Captures, 1_000_000));
         }
         let replacements = preview
             .matches()
@@ -708,10 +744,10 @@ impl Walker<'_> {
             .sum::<usize>();
         self.account_preview_bytes(replacements)?;
         if self.result.checked_file_count() >= MAX_READ_BASIS_FILES {
-            return Err(Error::Limit);
+            return Err(capacity(Capacity::CheckedFiles, MAX_READ_BASIS_FILES));
         }
         if self.workflow.is_some() && self.bytes > 32 * 1024 * 1024 {
-            return Err(Error::Limit);
+            return Err(capacity(Capacity::WorkflowReadBytes, 32 * 1024 * 1024));
         }
         self.result.files.push(FilePreview {
             snapshot,
@@ -725,8 +761,11 @@ impl Walker<'_> {
         self.check()?;
         fastra_io::check_runtime_path(path)?;
         fastra_io::check_runtime_file(&handle)?;
-        if depth > 128 || self.result.directories.len() >= 10_000 {
-            return Err(Error::Limit);
+        if depth > 128 {
+            return Err(capacity(Capacity::Depth, 128));
+        }
+        if self.result.directories.len() >= 10_000 {
+            return Err(capacity(Capacity::Directories, 10_000));
         }
         let before = stamp(&handle.metadata()?);
         let mut children = Vec::new();
@@ -738,7 +777,7 @@ impl Walker<'_> {
             self.check()?;
             self.entries += 1;
             if self.entries > 100_000 {
-                return Err(Error::Limit);
+                return Err(capacity(Capacity::Entries, 100_000));
             }
             match child {
                 Ok(child) => children.push(child),
@@ -1019,6 +1058,10 @@ fn preview_inner(
     for path in files {
         walker.check()?;
         fastra_io::check_runtime_path(path)?;
+        if walker.workflow.is_none() && path.to_str().is_none() && !walker.exclude.0.is_empty() {
+            walker.skip(path.clone(), SkipReason::NonUnicodePath)?;
+            continue;
+        }
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
             Err(_) if walker.workflow.is_none() => return Err(Error::SavedFile(path.clone())),

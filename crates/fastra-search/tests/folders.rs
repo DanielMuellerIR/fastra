@@ -96,6 +96,11 @@ fn raw_filenames_work_without_unicode_exclusions_and_are_explicit_with_them() {
     assert!(p.files().is_empty());
     assert_eq!(p.skipped()[0].path, path);
     assert_eq!(p.skipped()[0].reason, SkipReason::NonUnicodePath);
+    r.roots.clear();
+    let saved = fastra_search::preview_saved_files(&r, std::slice::from_ref(&path), 3, &c).unwrap();
+    assert!(saved.files().is_empty());
+    assert_eq!(saved.skipped()[0].path, path);
+    assert_eq!(saved.skipped()[0].reason, SkipReason::NonUnicodePath);
     assert_eq!(std::fs::read(&path).unwrap(), b"cat");
 }
 #[test]

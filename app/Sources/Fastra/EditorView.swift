@@ -249,8 +249,7 @@ struct EditorView: View {
         // Erstes Öffnen einer 4D-Datei → tool4d-Erst-Kontakt-Hinweis.
         .onChange(of: workspace.activeTabID) { checkTool4DFirstContact() }
         .onAppear { checkTool4DFirstContact(); checkMarkdownEditingMode() }
-        .onChange(of: workspace.activeTabIsMarkdown) { checkMarkdownEditingMode() }
-        .onChange(of: workspace.activeTab?.isLoading) { checkMarkdownEditingMode() }
+        .onChange(of: canAskMarkdownEditingMode) { checkMarkdownEditingMode() }
         .onChange(of: markdownVisualDefault) {
             if AppDefaults.store.object(forKey: MarkdownEditingMode.defaultsKey) != nil { asksMarkdownEditingMode = false }
         }
@@ -274,16 +273,25 @@ struct EditorView: View {
         .background(MarkdownVisualDiagnosticPresentation(workspace: workspace, controller: workspace.markdownVisualDiagnostics))
     }
 
+    private var canAskMarkdownEditingMode: Bool {
+        workspace.activeTabIsMarkdown
+            && workspace.activeTab?.isLoading == false
+            && workspace.activeTab?.markdownVisualOverride == nil
+    }
+
     private func checkMarkdownEditingMode() {
         let owner = ObjectIdentifier(workspace)
-        let eligible = workspace.activeTabIsMarkdown
-            && workspace.activeTab?.isLoading == false
-            && (AppDefaults.launch.requestedSelfTest == nil || AppDefaults.launch.requestedSelfTest == "mdvisual")
-            && AppDefaults.store.object(forKey: MarkdownEditingMode.defaultsKey) == nil
-        if eligible, MarkdownEditingMode.choiceOwner == nil || MarkdownEditingMode.choiceOwner == owner {
+        let selfTest = AppDefaults.launch.requestedSelfTest
+        if canAskMarkdownEditingMode,
+           selfTest == nil || selfTest == "mdvisual" || selfTest == "markdownfirstsave",
+           AppDefaults.store.object(forKey: MarkdownEditingMode.defaultsKey) == nil,
+           MarkdownEditingMode.choiceOwner == nil || MarkdownEditingMode.choiceOwner == owner {
             MarkdownEditingMode.choiceOwner = owner
             asksMarkdownEditingMode = true
-        } else { asksMarkdownEditingMode = false }
+        } else {
+            if MarkdownEditingMode.choiceOwner == owner { MarkdownEditingMode.choiceOwner = nil }
+            asksMarkdownEditingMode = false
+        }
     }
 
     /// Zeigt den tool4d-Hinweis, sobald der aktive Tab eine `.4dm`- oder

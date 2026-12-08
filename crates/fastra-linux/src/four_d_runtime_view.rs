@@ -29,6 +29,16 @@ struct State {
     process_cancel: RefCell<fastra_process::Cancellation>,
     diagnostics: RefCell<Vec<Diagnostic>>,
     index: RefCell<Option<SourceIndex>>,
+    signals: RefCell<Vec<(glib::WeakRef<glib::Object>, glib::SignalHandlerId)>>,
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        for (weak, id) in self.signals.get_mut().drain(..) {
+            if let Some(object) = weak.upgrade() {
+                object.disconnect(id);
+            }
+        }
+    }
 }
 fn visible(text: &str) -> String {
     text.chars()
@@ -589,6 +599,7 @@ fn open_for(ui: &Rc<Ui>, doc: &Rc<Document>) -> Rc<State> {
         process_cancel: RefCell::new(fastra_process::Cancellation::default()),
         diagnostics: RefCell::new(Vec::new()),
         index: RefCell::new(None),
+        signals: RefCell::new(Vec::new()),
     });
     for (button, operation) in [
         (diagnose, Operation::Diagnostics),
@@ -624,7 +635,8 @@ fn open_for(ui: &Rc<Ui>, doc: &Rc<Document>) -> Rc<State> {
         if let Some(s) = weak.upgrade() {
             if !s.setting_path.get() {
                 s.stop();
-                *s.path.borrow_mut() = Some(PathBuf::from(entry.text().as_str()));
+                let text = entry.text();
+                *s.path.borrow_mut() = (!text.is_empty()).then(|| PathBuf::from(text.as_str()));
                 s.status.set_text(s.lang().text(
                     "Runtimepfad geändert. Abfrage erneut starten.",
                     "Runtime path changed. Start a new query.",
@@ -664,14 +676,14 @@ fn open_for(ui: &Rc<Ui>, doc: &Rc<Document>) -> Rc<State> {
         dialog.show();
     });
     let weak = Rc::downgrade(&state);
-    doc.buffer.connect_changed(move |_| {
+    let buffer_changed = doc.buffer.connect_changed(move |_| {
         if let Some(s) = weak.upgrade() {
             s.stop();
             s.stale();
         }
     });
     let weak = Rc::downgrade(&state);
-    ui.tabs.connect_switch_page(move |_, _, _| {
+    let tab_changed = ui.tabs.connect_switch_page(move |_, _, _| {
         if let Some(s) = weak.upgrade() {
             s.stop();
             s.stale();
@@ -693,7 +705,7 @@ fn open_for(ui: &Rc<Ui>, doc: &Rc<Document>) -> Rc<State> {
         }
     });
     let weak = Rc::downgrade(&state);
-    ui.window.connect_visible_notify(move |w| {
+    let parent_visibility = ui.window.connect_visible_notify(move |w| {
         if !w.is_visible() {
             if let Some(s) = weak.upgrade() {
                 s.stop();
@@ -701,6 +713,11 @@ fn open_for(ui: &Rc<Ui>, doc: &Rc<Document>) -> Rc<State> {
             }
         }
     });
+    state.signals.borrow_mut().extend([
+        (doc.buffer.upcast_ref::<glib::Object>().downgrade(), buffer_changed),
+        (ui.tabs.upcast_ref::<glib::Object>().downgrade(), tab_changed),
+        (ui.window.upcast_ref::<glib::Object>().downgrade(), parent_visibility),
+    ]);
     let weak = Rc::downgrade(&state);
     glib::timeout_add_local(Duration::from_millis(100), move || {
         let Some(s) = weak.upgrade() else {

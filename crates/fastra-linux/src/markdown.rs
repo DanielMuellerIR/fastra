@@ -5,6 +5,7 @@ pub(super) mod parser_view;
 pub(super) mod syntax;
 pub(super) mod visible_blank_lines;
 pub(super) mod code_copy;
+pub(super) mod detection;
 pub(super) mod positions;
 pub(super) mod external_links;
 pub(super) mod export;

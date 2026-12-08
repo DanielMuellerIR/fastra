@@ -2092,7 +2092,11 @@
 "Anwenden schreibt auf die Platte: atomar pro Datei, mit geschütztem Backup. Eine fehlgeschlagene Mehrdateiänderung kann teilweise erfolgt sein." = "Apply writes to disk: atomic per file, with a protected backup. A failed change across several files may have partially completed.";
 "Anwenden ändert nur offene Dokumente im Speicher. Speichern erfolgt wie gewohnt separat; jede Dokumentänderung besitzt natives Undo." = "Apply changes open documents in memory only. Save them separately as usual; each document change supports native Undo.";
 "Der Vergleich konnte nicht vollständig berechnet werden. Verfeinere die Suche; es wurde nichts angewendet." = "The comparison could not be completed. Refine the search; nothing was applied.";
-"Die Freigabevorschau ist unvollständig: höchstens je 64 MiB Original-, Ausgabe- und Vorschautext, 32 MiB pro Datei sowie 100.000 Vorschauzeilen. Verfeinere die Suche." = "The approval preview is incomplete: at most 64 MiB each of original, output and preview text, 32 MiB per file, and 100,000 preview rows. Refine the search.";
+"Die Originaltexte der Freigabe überschreiten zusammen %@. Schränke den Suchbereich ein." = "The original texts exceed a combined limit of %@. Narrow the search scope.";
+"Die Ergebnistexte der Freigabe überschreiten zusammen %@. Gib weniger Treffer frei." = "The replacement texts exceed a combined limit of %@. Approve fewer matches.";
+"Die Freigabe überschreitet %ld Vorschauzeilen. Schränke den Suchbereich ein." = "The approval exceeds %ld preview rows. Narrow the search scope.";
+"Eine Textfassung von „%@“ enthält %ld Byte. Die Freigabe unterstützt %@ je Datei." = "One text version of “%@” contains %ld bytes. Approval supports %@ per file.";
+"Der Ergebnistext für „%@“ überschreitet %@. Gib weniger Treffer frei." = "The replacement text for “%@” exceeds %@. Approve fewer matches.";
 "%ld Byte" = "%ld bytes";
 "Die gemeinsame Vorschau überschreitet %@ für die angezeigten Vorher- und Nachher-Texte. Schränke den Suchbereich ein oder gib weniger Treffer frei." = "The complete preview exceeds %@ of displayed before and after text. Narrow the scope or approve fewer matches.";
 "Erste %ld von %ld Treffern gelistet — Suchbegriff verfeinern. Anwenden bleibt gesperrt, bis alle Treffer sichtbar sind." = "First %ld of %ld matches listed — refine the search. Apply remains disabled until all matches are visible.";
@@ -2566,7 +2570,6 @@
 "Git-Block bereitstellen" = "Stage Git Block";
 "Block für gemeinsame Git-Prüfung vormerken" = "Mark Block for Joint Git Review";
 "Vormerkung entfernen" = "Clear Mark";
-"Block %lld vorgemerkt" = "Block %lld marked";
 "Beide Blöcke für Git prüfen" = "Review Both Blocks for Git";
 "Drei Blöcke für Git prüfen" = "Review Three Blocks for Git";
 "Bis zu drei Blöcke aus höchstens drei Dateien." = "Up to three blocks from at most three files.";

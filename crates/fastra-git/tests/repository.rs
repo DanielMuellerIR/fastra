@@ -126,6 +126,38 @@ fn porcelain_preserves_staged_unstaged_rename_and_raw_names() {
     assert!(String::from_utf8_lossy(&unstaged.stdout).contains("+modified"));
 }
 #[test]
+fn nested_repository_keeps_status_and_staging_of_other_files_available() {
+    let directory = fixture();
+    let nested = directory.path().join("nested repo");
+    fs::create_dir(&nested).unwrap();
+    cli(&nested, &["init", "-q", "-b", "main"]);
+    fs::write(directory.path().join("tracked"), "modified\n").unwrap();
+
+    let repository = discover(directory.path());
+    let policy = Policy::default();
+    let cancel = Cancellation::default();
+    let status = repository.status(policy, &cancel).unwrap().value;
+    assert_eq!(status.branch.as_deref(), Some(&b"main"[..]));
+    assert!(status.changes.iter().any(|change| {
+        change.kind == ChangeKind::UntrackedDirectory
+            && change.path.bytes() == b"nested repo"
+            && change.raw_record == b"? nested repo/"
+    }));
+    let nested_path = RepoPath::new(b"nested repo".to_vec()).unwrap();
+    assert!(matches!(
+        repository.prepare_index(IndexAction::Stage, &[nested_path], policy, &cancel),
+        Err(Error::InvalidInput("untracked directories are not stageable here"))
+    ));
+    let tracked = RepoPath::new(b"tracked".to_vec()).unwrap();
+    assert!(repository.prepare_index(IndexAction::Stage, &[tracked], policy, &cancel).is_ok());
+    let ignored = parse_status(b"! ignored/\0").unwrap();
+    assert_eq!(ignored.changes[0].path.bytes(), b"ignored");
+    assert_eq!(ignored.changes[0].kind, ChangeKind::Ignored);
+    assert!(parse_status(b"? nested//repo/\0").is_err());
+    assert!(RepoPath::new(b"nested repo/".to_vec()).is_err());
+}
+
+#[test]
 fn raw_non_utf8_paths_are_actionable_as_exact_cli_arguments() {
     let directory = fixture();
     let raw = OsString::from_vec(b"bad\xfe.txt".to_vec());

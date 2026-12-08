@@ -66,6 +66,33 @@ fn script(p: &Path, text: &str) {
     fs::set_permissions(p, fs::Permissions::from_mode(0o700)).unwrap();
 }
 #[test]
+fn nested_repository_survives_unrelated_switch_and_blocks_overlap() {
+    for nested_name in ["nested", "added"] {
+        let d = fixture("sha1");
+        let p = d.path();
+        let nested = p.join(nested_name);
+        fs::create_dir(&nested).unwrap();
+        git(&nested, &["init", "-q", "-b", "main"]);
+        fs::write(nested.join("work"), "keep\n").unwrap();
+
+        let r = repo(p);
+        let preview = r.prepare_switch(
+            b"refs/heads/target".to_vec(),
+            Policy::default(),
+            &Cancellation::default(),
+        );
+        if nested_name == "added" {
+            assert!(matches!(preview,
+                Err(Error::InvalidInput("Git operation overlaps an untracked directory"))));
+            assert_eq!(git(p, &["branch", "--show-current"]), b"main\n");
+        } else {
+            let report = execute(preview.unwrap());
+            assert!(report.target_reached(), "{report:?}");
+        }
+        assert_eq!(fs::read(nested.join("work")).unwrap(), b"keep\n");
+    }
+}
+#[test]
 fn complete_preview_and_success_preserve_nonconflicting_dirty_and_untracked() {
     let d = fixture("sha1");
     let p = d.path();

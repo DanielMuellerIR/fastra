@@ -168,22 +168,28 @@ const nodes = {
     attrs: {
       ...blockOriginAttrs(),
       order: { default: 1 },
-      tight: { default: true }
+      tight: { default: true },
+      mdOrderedDelimiter: { default: null }
     },
     parseDOM: [{
       tag: 'ol',
       getAttrs(dom) {
+        const delimiter = dom.getAttribute('data-md-ordered-delimiter');
         const start = dom.getAttribute('start')?.trim();
         const order = start && /^[+-]?\d+$/.test(start) ? Number(start) : 1;
         return {
           ...readBlockOrigin(dom),
           order: Number.isSafeInteger(order) ? Math.max(0, order) : 1,
-          tight: !dom.querySelector(':scope > li > p')
+          tight: !dom.querySelector(':scope > li > p'),
+          mdOrderedDelimiter: ['.', ')'].includes(delimiter) ? delimiter : null
         };
       }
     }],
     toDOM(node) {
-      return node.attrs.order === 1 ? ['ol', 0] : ['ol', { start: String(node.attrs.order) }, 0];
+      const attrs = {};
+      if (node.attrs.order !== 1) attrs.start = String(node.attrs.order);
+      if (node.attrs.mdOrderedDelimiter) attrs['data-md-ordered-delimiter'] = node.attrs.mdOrderedDelimiter;
+      return ['ol', attrs, 0];
     }
   },
   list_item: {

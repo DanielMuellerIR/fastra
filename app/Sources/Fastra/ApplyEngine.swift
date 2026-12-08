@@ -7,7 +7,7 @@
 // Wichtige Entscheidungen:
 //
 // * **BOM vor Binär-Heuristik.** UTF-16/UTF-32-Text enthält Null-Bytes und
-//   würde von `FileScanner.isBinary` fälschlich als binär gemeldet.
+//   würde bei einer reinen Null-Byte-Prüfung fälschlich als binär gelten.
 //   Deshalb wird zuerst nach einer BOM gesucht; nur UTF-16-/UTF-32-BOMs
 //   erlauben Nullbytes. Die Klassifikation entspricht dem Datei-Editor.
 // * **Encoding bleibt erhalten.** Wir dekodieren die Datei in einen Swift-
@@ -906,7 +906,8 @@ extension ApplyEngine {
         beforeAtomicReplace: ((URL) throws -> Void)? = nil,
         afterCleanupClaim: ((URL) throws -> Void)? = nil,
         atomicReplace: ((Data, URL, URL) throws -> Void)? = nil,
-        manifestWriter: ((ApplySession) throws -> Void)? = nil
+        manifestWriter: ((ApplySession) throws -> Void)? = nil,
+        finishBackupDirectories: (ApplyPersistenceBarriers) throws -> Void = { try $0.finish() }
     ) throws -> ApplySession {
         guard !transaction.inputs.isEmpty, !transaction.options.isEmpty else {
             throw ApplyError.planNotApplyable(L10n.string("Der Apply-Auftrag ist leer."))
@@ -930,7 +931,8 @@ extension ApplyEngine {
             }, backupRoot: backupRoot, cleanupOlderThan: cleanupOlderThan,
             shouldCancel: shouldCancel, progress: progress, beforePreflight: beforePreflight, folderSourceBasis: transaction.folderSourceBasis,
             beforeAtomicReplace: beforeAtomicReplace, afterCleanupClaim: afterCleanupClaim,
-            atomicReplace: atomicReplace, manifestWriter: manifestWriter)
+            atomicReplace: atomicReplace, manifestWriter: manifestWriter,
+            finishBackupDirectories: finishBackupDirectories)
     }
 
     /// Der Ablaufplan trägt seine vollständigen Original-/Nachherbytes selbst.
@@ -1288,7 +1290,8 @@ extension ApplyEngine {
         beforePreflight: (() throws -> Void)?, folderSourceBasis: FolderSearch.SourceBasis? = nil,
         beforeAtomicReplace: ((URL) throws -> Void)?,
         afterCleanupClaim: ((URL) throws -> Void)?,
-        atomicReplace: ((Data, URL, URL) throws -> Void)?, manifestWriter: ((ApplySession) throws -> Void)?
+        atomicReplace: ((Data, URL, URL) throws -> Void)?, manifestWriter: ((ApplySession) throws -> Void)?,
+        finishBackupDirectories: (ApplyPersistenceBarriers) throws -> Void = { try $0.finish() }
     ) throws -> ApplySession {
         // Testhaken wie beim Undo: `manifestWriter` ersetzt das Schreiben des
         // Journals, `atomicReplace` den atomaren Austausch. Das Produkt
@@ -1520,7 +1523,7 @@ extension ApplyEngine {
                     ApplyPersistenceBarriers.Failure(primary: error, closeErrors: []).localizedDescription))
             }
             try barriers.validateDirectories()
-            try barriers.finish()
+            try finishBackupDirectories(barriers)
             return session
         } catch {
             if barriers.isFinished {
@@ -1604,8 +1607,12 @@ extension ApplyEngine {
                 }
                 if !artifactsWereReported { appendRetainedArtifacts() }
             }
-            do { try barriers.finish() }
-            catch { message += "\n" + error.localizedDescription }
+            var closeFailed = false
+            do { try finishBackupDirectories(barriers) }
+            catch {
+                closeFailed = true
+                message += "\n" + error.localizedDescription
+            }
             if let partial {
                 let applied = partial.entries.filter { $0.state == .applied }.map(\.originalPath)
                 let pending = partial.entries.filter { $0.state == .pending }.map(\.originalPath)
@@ -1623,6 +1630,13 @@ extension ApplyEngine {
                 throw ApplyError.writeFailed(partial: partial, message: message)
             }
             if bindingFailure || preserveArtifacts { throw ApplyError.backupFailed(message) }
+            if closeFailed {
+                switch error {
+                case ApplyError.conflict: throw ApplyError.conflict(message)
+                case ApplyError.planNotApplyable: throw ApplyError.planNotApplyable(message)
+                default: throw ApplyError.backupFailed(message)
+                }
+            }
             throw error
         }
     }

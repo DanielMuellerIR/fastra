@@ -12,12 +12,15 @@ pub(super) fn enhance<'a>(
     let mut events = events.peekable();
     let mut serial = 0;
     while let Some(event) = events.next() {
-        let diagram = matches!(&event, Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(info)))
-            if info.split_whitespace().next() == Some("mermaid"));
-        if !diagram {
+        let info = match &event {
+            Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(info)))
+                if info.split_whitespace().next() == Some("mermaid") => Some(info.to_string()),
+            _ => None,
+        };
+        let Some(info) = info else {
             result.push(event);
             continue;
-        }
+        };
         let top_level = result.is_empty();
         let mut code = vec![event];
         let mut text = String::new();
@@ -38,7 +41,11 @@ pub(super) fn enhance<'a>(
         let source = if top_level && events.peek().is_none() {
             original.to_owned()
         } else {
-            format!("\n\n```mermaid\n{text}```\n\n")
+            let marker = if info.contains('`') { '~' } else { '`' };
+            let fence_width = text.split(|c| c != marker).map(str::len).max().unwrap_or(0) + 1;
+            let fence = marker.to_string().repeat(fence_width.max(3));
+            let code = text.strip_suffix('\n').unwrap_or(&text);
+            format!("{fence}{info}\n{code}\n{fence}")
         };
         opaque.insert(key.clone(), json!(source));
         result.push(Event::Html(
@@ -53,6 +60,23 @@ pub(super) fn enhance<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nested_mermaid_fence_accepts_backticks_in_the_info_string() {
+        let source = "- item\n\n  ~~~~mermaid `label`\n  ~~~\n  graph LR; A-->B\n  ~~~~\n";
+        let rendered = page(source, "tilde-info", false, false).unwrap();
+        let opaque = rendered.configuration["opaqueSources"].as_object().unwrap();
+        let diagram = opaque.values().find_map(Value::as_str).unwrap();
+        let mut events = Parser::new(diagram);
+        assert!(matches!(
+            events.next(),
+            Some(Event::Start(Tag::CodeBlock(pulldown_cmark::CodeBlockKind::Fenced(info))))
+                if info.as_ref() == "mermaid `label`"
+        ));
+        assert!(events.collect::<Vec<_>>().iter().any(|event| matches!(
+            event, Event::Text(text) if text.contains("~~~")
+        )));
+    }
+
     #[test]
     fn code_remains_editable_and_diagram_sources_survive_both_parser_paths() {
         for prefix in ["", "$x$\n\n"] {

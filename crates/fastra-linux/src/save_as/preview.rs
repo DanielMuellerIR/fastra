@@ -462,6 +462,9 @@ fn adopt(flow: Rc<Flow>, snapshot: fastra_io::Snapshot, content: String, reset_u
     if reset_undo {
         doc.buffer.set_enable_undo(true);
     }
+    if path_changed {
+        retain_source_for_markdown_target(&doc, &target);
+    }
     *doc.snapshot.borrow_mut() = Some(snapshot);
     *doc.original.borrow_mut() = content.clone();
     doc.line_endings.accept(flow.lease.chosen_ending);

@@ -164,6 +164,9 @@ impl Binding {
             target.insert(&mut a, &value);
             if primary_at.is_none() { target.place_cursor(&a); }
             target.end_user_action();
+            if source.is_empty() && binding.owner(index).is_some() {
+                super::editor_options::detect_pasted_markdown(&doc, &value);
+            }
             if primary_at.is_none() && binding.owner(index).is_some() {
                 // GTK aktualisiert die Scrollgrenzen nach der neuen Zeilenhöhe.
                 let revision=doc.revision.get();

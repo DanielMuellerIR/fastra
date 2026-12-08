@@ -7,6 +7,50 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.69] — 2026-12-08
+
+### Behoben
+
+- Markdown-Tabellen mit Code in den Zellen werden beim Einfügen erkannt. Unter Linux gilt die Erkennung auch für die Zwischenablage des Mittelklicks.
+- Beim Speichern unter einem neuen Markdown-Namen bleibt unter Linux der Quelltexteditor aktiv. Unter macOS erscheint die erste Moduswahl auch beim Wechsel von automatisch erkanntem Markdown zu einem vorhandenen Markdown-Tab.
+
+## [v1.243.68] — 2026-12-08
+
+### Behoben
+
+- Beim Einfügen in einen leeren unbenannten Tab erkennt Fastra eindeutige Markdown-Tabellen, behält den Quelltext bei und schlägt `.md` vor. Beim ersten Speichern als Markdown bleibt der Quelltexteditor auch dann aktiv, wenn Rich Markdown als Standard eingestellt ist.
+
+## [v1.243.67] — 2026-12-08
+
+### Behoben
+
+- Linux: Eingebettete unversionierte Git-Repositories blockieren die Git-Ansicht und die Auswahl anderer Dateien nicht mehr. macOS zeigt Fehler von Git bei der Indexprüfung mit der ursprünglichen Diagnose.
+- Linux: Nach einer zu großen Ersetzungsvorschau lassen sich Freigaben ändern. Fehlgeschlagene Startbedingungen werden direkt im Prüfdialog angezeigt. Gleiche Fassungen ohne Zeilenzuordnung bleiben ohne Diff-Markierung.
+- macOS: Die Ersetzungsvorschau nennt bei offenen Dokumenten die erreichte Einzeldatei- oder Gesamtgrenze.
+- Im visuellen Markdown-Editor behalten durch Linkdefinitionen getrennte Listen ihre Marker. Linux erhält auch eingerückte Listenmarker, geschützte Formeln im Listenabsatz und verschachtelte Mermaid-Blöcke mit Backticks in der Info-Zeile.
+
+## [v1.243.66] — 2026-12-07
+
+### Behoben
+
+- macOS: Scheitert beim Abbruch einer Ersetzung zusätzlich das Schließen der Sicherungsablage, zeigt Fastra beide Ursachen. Die Zieldateien bleiben unverändert.
+
+## [v1.243.65] — 2026-12-04
+
+### Behoben
+
+- Linux: Nach einem behebbaren Fehler lässt sich eine geprüfte Ersetzung erneut anwenden. Die Ursache bleibt im Freigabedialog sichtbar.
+
+## [v1.243.64] — 2026-12-04
+
+### Behoben
+
+- Git-Vorschauen halten neue Objekte bis zur Freigabe privat. Linux behält die geprüfte Auswahl bei einer vorübergehenden Indexsperre.
+- Im visuellen Markdown-Editor behalten nummerierte Listen ihren Trenner. Verschachtelte Diagramme behalten beim Bearbeiten des umgebenden Texts ihre Zeileneinrückung und bleiben renderbar.
+- Linux zeigt Fehler beim Anwenden direkt im Freigabedialog. Die Trefferliste bleibt beim Auswählen mit geschlossenem Dialog bedienbar.
+- Die Git-Historie öffnet auch neue Repositories ohne Commits. Such- und Vergleichsansichten nennen die jeweils erreichte Grenze.
+- Die Linux-4D-Werkzeuge behandeln einen geleerten Runtimepfad als fehlende Auswahl und lösen geschlossene Ansichten von den übrigen Fenstern.
+
 ## [v1.243.63] — 2026-12-03
 
 ### Behoben

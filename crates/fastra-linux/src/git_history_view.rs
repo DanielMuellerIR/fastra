@@ -145,6 +145,18 @@ fn comparison_failure(error: fastra_diff::Error, lang: Language) -> String {
             "Die beiden Dateifassungen liegen innerhalb der Größenbeschränkung. Ihre Textdifferenz überschreitet das Rechenbudget des historischen Vergleichs.",
             "Both file versions are within the size limit. Their text difference exceeds the historical comparison's processing budget.",
         ).into(),
+        fastra_diff::Error::Limit("line count") => lang.text(
+            "Der historische Vergleich unterstützt höchstens 50.000 Zeilen je Dateifassung.",
+            "History comparison supports up to 50,000 lines per file version.",
+        ).into(),
+        fastra_diff::Error::Limit("diff report bytes") => lang.text(
+            "Der Differenzbericht überschreitet die Grenze von 2 MiB.",
+            "The difference report exceeds the 2 MiB limit.",
+        ).into(),
+        fastra_diff::Error::Limit(_) => lang.text(
+            "Der historische Vergleich hat seine Darstellungsgrenze erreicht.",
+            "The historical comparison reached its display limit.",
+        ).into(),
         other => other.to_string(),
     }
 }

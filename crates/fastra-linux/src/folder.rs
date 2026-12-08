@@ -7,6 +7,7 @@ use std::{path::PathBuf, sync::Arc};
 enum WorkError {
     ProjectUnavailable,
     Search(fastra_search::Error),
+    Display(String),
 }
 
 impl From<fastra_search::Error> for WorkError {
@@ -27,6 +28,29 @@ fn check_project(
     }
     Ok(())
 }
+fn capacity_message(lang: Language, resource: fastra_search::Capacity, maximum: usize) -> String {
+    use fastra_search::Capacity::*;
+    let (label, amount) = match resource {
+        ExclusionRules => (lang.text("Ausschlussregeln", "Exclusion rules"), maximum.to_string()),
+        ExclusionBytes => (lang.text("Eine Ausschlussregel", "One exclusion rule"), format!("{maximum} Byte")),
+        Seconds => (lang.text("Laufzeit der Suche", "Search time"), format!("{maximum} s")),
+        CheckedFiles => (lang.text("Geprüfte Dateien", "Checked files"), maximum.to_string()),
+        WorkflowFiles => (lang.text("Dateien im Textablauf", "Files in the text workflow"), maximum.to_string()),
+        WorkflowSourceBytes => (lang.text("Originaltexte im Textablauf", "Original text in the workflow"), format!("{} MiB", maximum / (1024 * 1024))),
+        WorkflowOutputBytes => (lang.text("Ergebnistexte im Textablauf", "Output text in the workflow"), format!("{} MiB", maximum / (1024 * 1024))),
+        WorkflowPreviewBytes => (lang.text("Vorschautexte im Textablauf", "Preview text in the workflow"), format!("{} MiB", maximum / (1024 * 1024))),
+        WorkflowReadBytes => (lang.text("Eingelesene Dateien im Textablauf", "Files read in the workflow"), format!("{} MiB", maximum / (1024 * 1024))),
+        Matches => (lang.text("Treffer", "Matches"), maximum.to_string()),
+        Captures => (lang.text("Erfasste Regex-Gruppen", "Captured regular expression groups"), maximum.to_string()),
+        Depth => (lang.text("Ordnerebenen", "Folder levels"), maximum.to_string()),
+        Directories => (lang.text("Geprüfte Ordner", "Checked folders"), maximum.to_string()),
+        Entries => (lang.text("Gelesene Verzeichniseinträge", "Directory entries read"), maximum.to_string()),
+    };
+    lang.text("Die Grenze für „{label}“ liegt bei {amount}. Schränke den Suchbereich ein und versuche es erneut.",
+        "The limit for “{label}” is {amount}. Narrow the scope and try again.")
+        .replace("{label}", label).replace("{amount}", &amount)
+}
+
 #[derive(Clone)]
 pub(super) struct SearchConfiguration {
     path: Option<PathBuf>,
@@ -474,10 +498,6 @@ impl FolderWindow {
                         state.project_stale();
                         return glib::ControlFlow::Break;
                     }
-                    if !state.visible() {
-                        state.close_hidden();
-                        return glib::ControlFlow::Break;
-                    }
                     if generation != state.generation.get() {
                         return glib::ControlFlow::Break;
                     }
@@ -608,6 +628,7 @@ impl FolderWindow {
                         }
                         Ok(Err(WorkError::ProjectUnavailable)) => state.project_stale(),
                         Ok(Err(WorkError::Search(error))) => state.error(&error),
+                        Ok(Err(WorkError::Display(message))) => state.status.set_text(&message),
                         Err(_) => state.status.set_text("Search worker stopped"),
                     };
                     glib::ControlFlow::Break
@@ -633,7 +654,7 @@ impl FolderWindow {
             Error::File(error)=>io_error_text(lang,error),
             Error::Core(error)=>error_text(lang,error),
             Error::Stale=>lang.text("Die Ordnerbasis wurde geändert. Bitte eine neue Vorschau erstellen; kein Apply ausgeführt.","The folder basis changed. Create a new preview; Apply was not performed.").into(),
-            Error::Limit=>lang.text("Die Ordnersuche hat eine Grenze erreicht: 20.000 geprüfte Dateien, 10.000 Treffer, 10.000 Ordner, 100.000 Einträge, 128 Ordnerebenen oder 30 Sekunden. Schränke den Suchbereich ein und suche erneut.","The folder search reached a limit: 20,000 checked files, 10,000 matches, 10,000 folders, 100,000 entries, 128 folder levels or 30 seconds. Narrow the scope and search again.").into(),
+            Error::Limit { resource, maximum } => capacity_message(lang, *resource, *maximum),
             Error::PreviewBudget { checked_files, maximum_bytes } => lang.text(
                 "Die gemeinsame Vorschau überschreitet {limit} MiB für Treffer- und Prüfdaten. Vollständig geprüfte Dateien vor dem Abbruch: {count}. Schränke den Suchbereich ein und suche erneut.",
                 "The complete preview exceeds {limit} MiB of match and verification data. Files fully checked before stopping: {count}. Narrow the scope and search again.",
@@ -663,10 +684,7 @@ impl FolderWindow {
     fn apply_error(&self, error: &fastra_search::Error) {
         if !self.invalidate_apply_preview(error) {
             self.error(error);
-            if matches!(error, fastra_search::Error::OutputLimit { .. }) {
-                self.pane.report_apply_problem(self.status.text().as_str());
-            }
-            self.status.set_visible(true);
+            self.pane.report_apply_problem(self.status.text().as_str());
         }
     }
     fn invalidate_apply_preview(&self, error: &fastra_search::Error) -> bool {
@@ -719,8 +737,15 @@ impl FolderWindow {
             })
         })
     }
+    fn report_apply_problem(&self, message: &str) {
+        self.status.set_text(message);
+        self.pane.report_apply_problem(message);
+    }
     fn apply(self: &Rc<Self>) {
-        if !super::git_pull::write_allowed(&self.host) {self.status.set_text(&self.host.status.text());return;}
+        if !super::git_pull::write_allowed(&self.host) {
+            self.report_apply_problem(&self.host.status.text());
+            return;
+        }
         if !self.project_current() {
             self.project_stale();
             return;
@@ -755,7 +780,13 @@ impl FolderWindow {
             Ok(value) => value,
             Err(error) => {
                 self.set_busy(false);
-                self.status.set_text(&format!("{} {error}",self.host.lang.text("Projektauftrag nicht gestartet. Projekt prüfen oder laufende Aufträge abwarten.","Project operation not started. Review the project or wait for active operations.")));
+                self.report_apply_problem(&format!(
+                    "{} {error}",
+                    self.host.lang.text(
+                        "Projektauftrag nicht gestartet. Projekt prüfen oder laufende Aufträge abwarten.",
+                        "Project operation not started. Review the project or wait for active operations.",
+                    )
+                ));
                 return;
             }
         };
@@ -773,19 +804,11 @@ impl FolderWindow {
                 if std::env::var_os("FASTRA_FOLDER_PARENT_HIDE_DELAY").is_some() {
                     std::thread::sleep(Duration::from_millis(250));
                 }
-                let paths =
-                    match planning.changed_paths(generation, &planning_approvals, &planning_cancel)
-                    {
-                        Ok(paths) => paths,
-                        Err(error) => return Ok(Err(error.into())),
-                    };
-                for (file, indices) in planning.files().iter().zip(&planning_approvals) {
-                    let output = match file.after(indices, &planning_cancel) {
-                        Ok(text) => text,
-                        Err(error) => return Ok(Err(error.into())),
-                    };
-                    crate::text_limits::validate(&output, lang)?;
-                }
+                let paths = match planning.changed_paths_checked(generation, &planning_approvals, &planning_cancel,
+                    |text| crate::text_limits::validate(text, lang).map_err(WorkError::Display)) {
+                    Ok(paths) => paths,
+                    Err(error) => return Ok(Err(error)),
+                };
                 if let Err(error) = check_project(planning_project.as_ref(), &planning_cancel) {
                     return Ok(Err(error));
                 }
@@ -824,7 +847,7 @@ impl FolderWindow {
                     Ok(value) => value,
                     Err(error) => {
                         state.set_busy(false);
-                        state.status.set_text(&error);
+                        state.report_apply_problem(&error);
                         return;
                     }
                 };
@@ -847,7 +870,7 @@ impl FolderWindow {
                         }
                         if state.overlaps_dirty(&guarded, &paths) {
                             state.set_busy(false);
-                            state.status.set_text(state.host.lang.text("Betroffene offene Dateien zuerst speichern; ungesicherte Editoränderungen werden nicht überschrieben.","Save affected open files first; unsaved editor changes will not be overwritten."));
+                            state.report_apply_problem(state.host.lang.text("Betroffene offene Dateien zuerst speichern; ungesicherte Editoränderungen werden nicht überschrieben.","Save affected open files first; unsaved editor changes will not be overwritten."));
                             return;
                         }
                         *state.transaction_paths.borrow_mut() = paths;
@@ -860,6 +883,10 @@ impl FolderWindow {
                     Err(WorkError::Search(error)) => {
                         state.set_busy(false);
                         state.apply_error(&error);
+                    }
+                    Err(WorkError::Display(message)) => {
+                        state.set_busy(false);
+                        state.report_apply_problem(&message);
                     }
                 }
             },
@@ -892,7 +919,13 @@ impl FolderWindow {
             Ok(value) => value,
             Err(error) => {
                 self.set_busy(false);
-                self.status.set_text(&format!("{} {error}",self.host.lang.text("Projektauftrag nicht gestartet. Projekt prüfen oder laufende Aufträge abwarten.","Project operation not started. Review the project or wait for active operations.")));
+                self.report_apply_problem(&format!(
+                    "{} {error}",
+                    self.host.lang.text(
+                        "Projektauftrag nicht gestartet. Projekt prüfen oder laufende Aufträge abwarten.",
+                        "Project operation not started. Review the project or wait for active operations.",
+                    )
+                ));
                 return;
             }
         };
@@ -929,7 +962,6 @@ impl FolderWindow {
             match rx.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
                 result => {
-                    state.set_busy(false);
                     match result {
                         Ok(Ok((transaction, snapshots))) => {
                             if let Some(tx) = transaction.as_ref() {
@@ -956,6 +988,8 @@ impl FolderWindow {
                             state
                                 .undo
                                 .set_sensitive(state.transaction.borrow().is_some());
+                            state.pending.borrow_mut().take();
+                            state.set_busy(false);
                             if state.workflow.is_none() {
                                 // Die verbrauchte Freigabe darf die Rücknahme nicht modal verdecken.
                                 state.pane.clear();
@@ -969,18 +1003,19 @@ impl FolderWindow {
                                 }
                             }
                             state.status.set_text(&if changed {format!("{}{}",state.host.lang.text("Dateien geändert. Rückgängig bleibt verfügbar. Sicherung: ","Files changed. Undo remains available. Recovery: "),journal.unwrap_or_default())}else{state.host.lang.text("Keine wirksame Ersetzung; keine Datei geschrieben.","No effective replacement; no file written.").into()});
-                            state
-                                .search
-                                .set_sensitive(state.transaction.borrow().is_none());
-                            state.pending.borrow_mut().take();
+                        }
+                        Ok(Err(error)) => {
                             state.set_busy(false);
+                            match error {
+                                WorkError::ProjectUnavailable => state.project_stale(),
+                                WorkError::Search(error) => state.apply_error(&error),
+                                WorkError::Display(message) => state.report_apply_problem(&message),
+                            }
                         }
-                        Ok(Err(WorkError::ProjectUnavailable)) => state.project_stale(),
-                        Ok(Err(WorkError::Search(error))) => {
-                            state.apply_error(&error);
-                            state.search.set_sensitive(true)
+                        Err(_) => {
+                            state.set_busy(false);
+                            state.report_apply_problem(state.host.lang.text("Ersetzungsvorgang beendet.", "The replacement operation ended."));
                         }
-                        Err(_) => state.status.set_text("Apply worker stopped"),
                     };
                     if !state.host.window.is_visible() {
                         if let Some(window) = state.window.upgrade() {
@@ -1692,7 +1727,8 @@ fn run_selftest(state: Rc<FolderWindow>) {
             "Folder window test timed out at {}",
             stage.get()
         );
-        if state.pending.borrow().is_some()
+        if stage.get() < 9
+            && state.pending.borrow().is_some()
             && !state.pane.test_approve_initial()
             && state.transaction.borrow().is_none()
         {
@@ -1716,6 +1752,10 @@ fn run_selftest(state: Rc<FolderWindow>) {
                 assert_eq!(p.as_ref().unwrap().matches(), 3);
                 drop(p);
                 state.pane.test_approve_hit(0,0,false);
+                if !state.pane.review_test_visible() && state.pane.is_ready() {
+                    assert!(!state.apply.is_sensitive());
+                    state.pane.test_review_button().emit_clicked();
+                }
                 if !state.pane.is_ready() {
                     return glib::ControlFlow::Continue;
                 }
@@ -1780,6 +1820,10 @@ fn run_selftest(state: Rc<FolderWindow>) {
                 }
                 assert!(state.transaction.borrow().is_none());
                 assert_eq!(std::fs::read(&a).unwrap(), original);
+                if !state.pane.is_ready() {
+                    return glib::ControlFlow::Continue;
+                }
+                assert!(state.apply.is_sensitive());
                 doc.buffer.undo();
                 doc.buffer.set_modified(false);
                 assert_eq!(buffer_text(&doc.buffer), "cat cat\r\n");
@@ -1943,7 +1987,51 @@ fn run_selftest(state: Rc<FolderWindow>) {
                 }
                 assert!(state.pending.borrow().is_some());
                 assert!(state.apply.is_sensitive());
-                eprintln!("FASTRA_FOLDER_SELFTEST_OK complete-preview/selective-apply/controls-frozen/codec-bom/open-editor-refresh/disk-undo/nonmatching-input-stale/apply-limit-new-preview/cancel-keeps-approval/recovery-handoff-path-index-real-journal");
+                // Die Ersetzungen allein passen in 8 MiB. Erst die erhaltenen
+                // Zeilenenden bringen den vollständigen Nachher-Text über die Grenze.
+                std::fs::write(dir.join("limit.txt"), "budget-hit\n".repeat(256)).unwrap();
+                state.host.find.set_text("budget-hit");
+                state.host.replace.set_text(&"x".repeat(32 * 1024));
+                state.search.emit_clicked();
+                stage.set(9);
+            }
+            9 => {
+                if state.busy.get() || !state.pane.is_ready() {
+                    return glib::ControlFlow::Continue;
+                }
+                assert_eq!(state.pending.borrow().as_ref().unwrap().matches(), 256);
+                assert!(!state.pane.test_approve_initial());
+                if state.pane.has_approvals() {
+                    stage.set(11);
+                }
+            }
+            11 => {
+                let review = state.pane.test_review_button();
+                if !review.is_sensitive() {
+                    return glib::ControlFlow::Continue;
+                }
+                assert!(state.pane.approvals().is_none());
+                assert!(!state.apply.is_sensitive());
+                let window = state.window.upgrade().unwrap();
+                let none = test_label_button(
+                    window.upcast_ref(),
+                    state.host.lang.text("Keine", "None"),
+                ).unwrap();
+                assert!(none.is_sensitive());
+                none.emit_clicked();
+                assert!(!state.pane.has_approvals());
+                state.pane.test_approve_hit(0, 0, true);
+                review.emit_clicked();
+                stage.set(12);
+            }
+            12 => {
+                if !state.pane.is_ready() {
+                    return glib::ControlFlow::Continue;
+                }
+                assert_eq!(state.pane.approvals(), Some(vec![vec![0]]));
+                assert!(state.apply.is_sensitive());
+                assert_eq!(std::fs::read_to_string(dir.join("limit.txt")).unwrap(), "budget-hit\n".repeat(256));
+                eprintln!("FASTRA_FOLDER_SELFTEST_OK complete-preview/selective-apply/controls-frozen/codec-bom/open-editor-refresh/disk-undo/nonmatching-input-stale/apply-limit-new-preview/cancel-keeps-approval/recovery-handoff-path-index-real-journal/approval-output-limit-retry");
                 std::fs::remove_dir_all(&dir).unwrap();
                 state.host.window.application().unwrap().quit();
                 return glib::ControlFlow::Break;

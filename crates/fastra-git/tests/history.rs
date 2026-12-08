@@ -35,6 +35,14 @@ fn repo(root: &Path) -> Repository {
         .unwrap()
 }
 #[test]
+fn newly_initialized_repositories_have_an_empty_history_graph() {
+    let t = setup();
+    let history = repo(t.path()).history(10, Policy::default(), &Cancellation::default()).unwrap();
+    assert!(history.commits.is_empty());
+    assert!(history.graph.unwrap().stdout.is_empty());
+}
+
+#[test]
 fn roots_renames_raw_paths_and_immutable_unicode_crlf_pairs() {
     let t = setup();
     let r = t.path();

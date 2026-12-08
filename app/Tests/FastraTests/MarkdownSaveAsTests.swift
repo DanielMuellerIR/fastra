@@ -5,6 +5,38 @@ import Testing
 
 @Suite("Markdown-Speichern-unter")
 struct MarkdownSaveAsTests {
+    @Test("Erstes Speichern als Markdown erhält Quelltext und Ansicht bei WYSIWYG-Vorgabe", arguments: [false, true])
+    @MainActor
+    func firstMarkdownSavePreservesSource(recognized: Bool) throws {
+        let (root, _, target) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "fastra-tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: MarkdownEditingMode.defaultsKey)
+        let workspace = Workspace(defaults: defaults)
+        let tab = EditorTab(title: "Unbenannt", path: "—")
+        workspace.tabs = [tab]
+        workspace.activeTabID = tab.id
+        let text = recognized
+            ? "| Taste | Funktion |\r\n| :--- | ---: |\r\n| ⌘ | `cmd` |\n\n**Hinweis** und [Link](https://example.org)"
+            : "Hinweis\r\n\r\n[Link](https://example.org)"
+        workspace.activeTabContent.wrappedValue = text
+        let format = DocumentFormatResolver.resolve(tab: workspace.activeTab)
+        let choice = SavePanelFormatSupport.choice(for: format.id)
+        #expect(SavePanelFormatSupport.initialFileName(tab.title, choice: choice)
+            == (recognized ? "Unbenannt.md" : "Unbenannt.txt"))
+        #expect(!workspace.activeMarkdownIsVisual)
+
+        var saved: Bool?
+        workspace.saveTabAs(id: tab.id, to: target, expectedTargetState: .absent, isMarkdown: recognized) { saved = $0 }
+        #expect(saved == true)
+        #expect(workspace.activeTabIsMarkdown)
+        #expect(!workspace.activeMarkdownIsVisual)
+        #expect(workspace.activeTab?.content.utf8.elementsEqual(text.utf8) == true)
+        #expect(try Data(contentsOf: target) == Data(text.utf8))
+    }
+
     @Test("Abgebrochene Bildkopien melden entfernte Bilder, private Reste und den ursprünglichen Fehler")
     @MainActor
     func rollbackReportsPartialRemoval() async throws {

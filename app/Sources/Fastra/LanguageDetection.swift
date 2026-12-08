@@ -9,6 +9,8 @@
 // damit direkt unit-testbar.
 
 import Foundation
+import cmark_gfm
+import cmark_gfm_extensions
 
 enum ContentLanguageDetection {
 
@@ -120,6 +122,7 @@ enum ContentLanguageDetection {
                                              isComplete: sample.isComplete) {
             return structured
         }
+        if detectsMarkdown(sample) { return .markdown }
 
         // CSS und JavaScript können sich oberflächlich ähneln — sind beide
         // Heuristiken überzeugt, ist gar nichts sicher (konservativ).
@@ -131,8 +134,13 @@ enum ContentLanguageDetection {
         default: break
         }
 
-        if looksLikeMarkdown(trimmed) { return .markdown }
         return nil
+    }
+
+    /// Für den ersten eingefügten Block steht Markdown schon vor dem
+    /// Speichern-Dialog fest. XML/HTML und Code behalten ihre normale Priorität.
+    static func detectsPastedMarkdown(_ text: String) -> Bool {
+        detectsMarkdown(analysisSample(from: text))
     }
 
     /// JSON/XML/HTML: Formate mit eindeutigem Anfang bzw. echtem Parser.
@@ -194,17 +202,103 @@ enum ContentLanguageDetection {
         return hits >= 2
     }
 
-    /// Markdown: mindestens zwei verschiedene Marker-Arten. Eine einzelne
-    /// `#`-Zeile könnte auch ein Shell-Kommentar sein — erst die Kombination
-    /// (Überschrift + Link, Überschrift + Codezaun, …) ist hohe Konfidenz.
-    private static func looksLikeMarkdown(_ text: String) -> Bool {
-        var kinds = 0
-        if countMatches(of: #"(?m)^#{1,6} \S"#, in: text) >= 1 { kinds += 1 }
-        if countMatches(of: #"(?m)^```"#, in: text) >= 2 { kinds += 1 }
-        if countMatches(of: #"\[[^\]\n]+\]\([^)\n]+\)"#, in: text) >= 1 { kinds += 1 }
-        if countMatches(of: #"(?m)^[-*] \S[^\n]*\n[-*] \S"#, in: text) >= 1 { kinds += 1 }
-        if countMatches(of: #"(?m)^> \S"#, in: text) >= 1 { kinds += 1 }
-        return kinds >= 2
+    /// Starke Tabellen oder zwei verschiedene Markdown-Merkmale genügen.
+    private static func detectsMarkdown(_ sample: AnalysisSample) -> Bool {
+        let start = sample.text.drop(while: \.isWhitespace)
+        guard !["<", "{", "#!", "/*", "//"].contains(where: start.hasPrefix),
+              !startsWithProgramDeclaration(start.prefix(while: { !$0.isNewline })),
+              sample.text.utf8.contains(where: { "|#`~[>-*+.)=".utf8.contains($0) }) else { return false }
+
+        var lines = sample.text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        if !sample.isComplete { lines.removeLast() }
+        let normalized = lines.joined(separator: "\n")
+        // Die gepinnte cmark-Version registriert die Erweiterungen mit einem Once-Guard.
+        cmark_gfm_core_extensions_ensure_registered()
+        guard let parser = cmark_parser_new(CMARK_OPT_SOURCEPOS) else { return false }
+        defer { cmark_parser_free(parser) }
+        if let table = cmark_find_syntax_extension("table") {
+            cmark_parser_attach_syntax_extension(parser, table)
+        }
+        normalized.withCString { cmark_parser_feed(parser, $0, normalized.utf8.count) }
+        guard let document = cmark_parser_finish(parser) else { return false }
+        defer { cmark_node_free(document) }
+        guard let iterator = cmark_iter_new(document) else { return false }
+        defer { cmark_iter_free(iterator) }
+
+        var markers: UInt8 = 0
+        var listItems = 0
+        while cmark_iter_next(iterator) != CMARK_EVENT_DONE {
+            guard cmark_iter_get_event_type(iterator) == CMARK_EVENT_ENTER,
+                  let node = cmark_iter_get_node(iterator) else { continue }
+            let columns = Int(cmark_gfm_extensions_get_table_columns(node))
+            if columns >= 2 {
+                // cmark kann eine Absatzzeile vor der Tabelle in den Bereich aufnehmen.
+                let first = max(0, Int(cmark_node_get_start_line(node)) - 1)
+                let firstBodyRow = cmark_node_next(cmark_node_first_child(node))
+                let delimiterEnd = firstBodyRow.map { Int(cmark_node_get_start_line($0)) - 1 }
+                    ?? Int(cmark_node_get_end_line(node))
+                let end = min(lines.count, delimiterEnd)
+                if first < end, lines[first..<end].contains(where: { isStrongTableDelimiter($0, columns: columns) }) {
+                    return true
+                }
+            }
+            switch cmark_node_get_type(node) {
+            case CMARK_NODE_HEADING: markers |= 1
+            case CMARK_NODE_CODE_BLOCK:
+                var length: Int32 = 0
+                var offset: Int32 = 0
+                var marker: CChar = 0
+                if cmark_node_get_fenced(node, &length, &offset, &marker) != 0 { markers |= 2 }
+            case CMARK_NODE_LINK:
+                let line = Int(cmark_node_get_start_line(node)) - 1
+                if lines.indices.contains(line),
+                   lines[line].range(of: #"\[[^\]\n]+\]\([^)\n]+\)"#, options: .regularExpression) != nil {
+                    markers |= 4
+                }
+            case CMARK_NODE_BLOCK_QUOTE: markers |= 8
+            case CMARK_NODE_ITEM:
+                listItems += 1
+                if listItems >= 2 { markers |= 16 }
+            default: break
+            }
+            if markers.nonzeroBitCount >= 2 { return true }
+        }
+        return false
+    }
+
+    /// Eindeutige Programmanfänge abweisen, auch wenn sie später Markdown enthalten.
+    /// Entspricht der Erkennung für den ersten Paste unter Linux.
+    private static func startsWithProgramDeclaration(_ firstLine: Substring) -> Bool {
+        if firstLine.hasPrefix("import ") {
+            let rest = firstLine.dropFirst("import ".count).drop(while: \.isWhitespace)
+            if rest.hasPrefix("\"") || rest.hasPrefix("'")
+                || (rest.contains(" from ") && (rest.contains("\"") || rest.contains("'"))) {
+                return true
+            }
+        }
+        let line = ["export default ", "export "].first(where: firstLine.hasPrefix)
+            .map { firstLine.dropFirst($0.count) } ?? firstLine
+        if ["const ", "let ", "var "].contains(where: line.hasPrefix), line.contains("=") {
+            return true
+        }
+        guard let brace = line.firstIndex(of: "{"), brace != line.startIndex else { return false }
+        let head = line[..<brace].trimmingCharacters(in: .whitespaces)
+        let body = line[line.index(after: brace)...].trimmingCharacters(in: .whitespaces)
+        if ["class ", "function ", "async function ", "@media ", "@supports "].contains(where: head.hasPrefix) {
+            return true
+        }
+        return !head.isEmpty && !head.contains(where: \.isWhitespace) && body.contains(":") && body.contains(";")
+    }
+
+    private static func isStrongTableDelimiter(_ line: Substring, columns: Int) -> Bool {
+        var cells = line.split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        if cells.first == "" { cells.removeFirst() }
+        if cells.last == "" { cells.removeLast() }
+        return cells.count == columns && cells.allSatisfy {
+            let dashes = $0.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+            return dashes.count >= 3 && dashes.allSatisfy { $0 == "-" }
+        }
     }
 
     private static func countMatches(of pattern: String, in text: String) -> Int {

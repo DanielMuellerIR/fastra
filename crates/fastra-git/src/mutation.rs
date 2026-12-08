@@ -37,39 +37,25 @@ pub struct IndexPreview {
     after_tree: String,
     external_attributes: Option<Vec<Vec<u8>>>,
     external_texts: Vec<[Vec<u8>; 2]>,
-    external_objects: Option<ExternalObjects>,
+    objects: PreviewObjects,
 }
 
-struct ExternalObjects {
+struct PreviewObjects {
     temporary: tempfile::TempDir,
     repository_objects: PathBuf,
     identity: (u64, u64),
     expected_blobs: Vec<Vec<u8>>,
 }
 
-fn external_object_environment(
+fn preview_object_environment(
     temporary: &Path,
     repository_objects: &Path,
-) -> [(OsString, OsString); 2] {
+) -> [(OsString, OsString); 3] {
     [
         ("GIT_OBJECT_DIRECTORY".into(), temporary.join("objects").into_os_string()),
-        ("GIT_ALTERNATE_OBJECT_DIRECTORIES".into(), git_object_alternate(repository_objects)),
+        ("GIT_ALTERNATE_OBJECT_DIRECTORIES".into(), crate::commit::object_alternate(repository_objects)),
+        ("GIT_NO_REPLACE_OBJECTS".into(), "1".into()),
     ]
-}
-
-fn git_object_alternate(path: &Path) -> OsString {
-    // Git trennt Alternates mit Doppelpunkten. C-Quotes erhalten den Rohpfad.
-    let mut quoted = vec![b'"'];
-    for &byte in path.as_os_str().as_bytes() {
-        match byte {
-            b'"' | b'\\' => quoted.extend_from_slice(&[b'\\', byte]),
-            b'\n' => quoted.extend_from_slice(b"\\n"),
-            b'\r' => quoted.extend_from_slice(b"\\r"),
-            _ => quoted.push(byte),
-        }
-    }
-    quoted.push(b'"');
-    OsString::from_vec(quoted)
 }
 
 pub struct ExternalIndexEdit<'a> {
@@ -234,6 +220,7 @@ fn hold_directory(file: File, cache: &mut AncestryCache) -> Result<Ancestor, Err
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FileState {
     Missing,
+    Directory(Stamp),
     Regular(Blob),
     Symlink { stamp: Stamp, target: Vec<u8> },
 }
@@ -290,6 +277,7 @@ fn observe(
     path: &RepoPath,
     cancellation: &Cancellation,
     cache: &mut AncestryCache,
+    allow_directory: bool,
 ) -> Result<ObservedFile, Error> {
     cancelled(cancellation)?;
     let relative = PathBuf::from(path.argument());
@@ -386,6 +374,9 @@ fn observe(
                 return Err(Error::StalePreview);
             }
             FileState::Regular(blob)
+        }
+        Some(stamp) if allow_directory && stamp.mode & libc::S_IFMT as u32 == libc::S_IFDIR as u32 => {
+            FileState::Directory(stamp.clone())
         }
         Some(_) => {
             return Err(Error::InvalidInput(
@@ -875,8 +866,14 @@ impl Repository {
             let mut selected = Vec::new();
             for path in paths {
                 let change = status.changes.iter().find(|x| x.path == *path).ok_or(Error::StalePreview)?;
-                if matches!(change.kind, ChangeKind::Ignored) {
-                    return Err(Error::InvalidInput("ignored paths are not stageable here"));
+                match change.kind {
+                    ChangeKind::UntrackedDirectory => {
+                        return Err(Error::InvalidInput("untracked directories are not stageable here"));
+                    }
+                    ChangeKind::Ignored => {
+                        return Err(Error::InvalidInput("ignored paths are not stageable here"));
+                    }
+                    _ => {}
                 }
                 if !selected.contains(path) {
                     selected.push(path.clone());
@@ -898,7 +895,7 @@ impl Repository {
         let mut ancestry_cache = AncestryCache::default();
         let mut total = 0usize;
         for (number, path) in selected.iter().enumerate() {
-            let observed = observe(self, path, cancellation, &mut ancestry_cache)?;
+            let observed = observe(self, path, cancellation, &mut ancestry_cache, false)?;
             if let Some(edits) = external {
                 if !matches!(&observed.state, FileState::Regular(blob) if blob.bytes == edits[number].expected_working) {
                     return Err(Error::StalePreview);
@@ -914,25 +911,16 @@ impl Repository {
         }
         let mut builder = tempfile::Builder::new();
         builder.prefix("fastra-index-");
-        let temporary = if external.is_some() {
-            builder.tempdir()
-        } else {
-            builder.tempdir_in(&self.git_dir)
-        }.map_err(io)?;
+        let temporary = builder.tempdir().map_err(io)?;
         let private = temporary.path().join("index");
         if let Some(blob) = &original {
             fs::write(&private, &blob.bytes).map_err(io)?;
         }
-        let mut env = vec![(OsString::from("GIT_INDEX_FILE"), private.into_os_string())];
-        let repository_objects = if external.is_some() {
-            let path = self.object_directory(policy, cancellation)?;
-            let identity = identity(&path)?;
-            fs::create_dir(temporary.path().join("objects")).map_err(io)?;
-            env.extend(external_object_environment(temporary.path(), &path));
-            Some((path, identity))
-        } else {
-            None
-        };
+        let mut env = vec![(OsString::from("GIT_INDEX_FILE"), private.clone().into_os_string())];
+        let repository_objects = self.object_directory(policy, cancellation)?;
+        let object_identity = identity(&repository_objects)?;
+        fs::create_dir(temporary.path().join("objects")).map_err(io)?;
+        env.extend(preview_object_environment(temporary.path(), &repository_objects));
         let run = |args: &[OsString]| {
             self.git
                 .checked_env(&self.root, args, policy, cancellation, &env)
@@ -940,7 +928,16 @@ impl Repository {
         if original.is_none() {
             run(&["read-tree".into(), "--empty".into()])?;
         }
-        let before = run(&["write-tree".into()])?.stdout;
+        // write-tree aktualisiert den Baumcache im Index. Nur die Kopie darf
+        // Verweise auf private Baumobjekte erhalten.
+        let tree_index = temporary.path().join("tree-index");
+        let mut tree_env = env.clone();
+        tree_env[0].1 = tree_index.clone().into_os_string();
+        let write_tree = || {
+            fs::copy(&private, &tree_index).map_err(io)?;
+            self.git.checked_env(&self.root, &["write-tree".into()], policy, cancellation, &tree_env)
+        };
+        let before = write_tree()?.stdout;
         let before = std::str::from_utf8(&before)
             .map_err(|_| Error::MalformedOutput("invalid tree ID"))?
             .trim()
@@ -982,7 +979,29 @@ impl Repository {
             }
             output.expect("validated nonempty external selection")
         } else {
-            run(&arguments)?
+            let output = run(&arguments)?;
+            if action == IndexAction::Stage {
+                let mut entries = vec!["ls-files".into(), "--stage".into(), "-z".into(), "--".into()];
+                entries.extend(selected.iter().map(RepoPath::argument));
+                for record in run(&entries)?.stdout.split(|&byte| byte == 0).filter(|r| !r.is_empty()) {
+                    let tab = record.iter().position(|&byte| byte == b'\t')
+                        .ok_or(Error::MalformedOutput("staged index entry"))?;
+                    let fields: Vec<_> = record[..tab].split(|&byte| byte == b' ').collect();
+                    if fields.len() != 3 || fields[2] != b"0" {
+                        return Err(Error::MalformedOutput("staged index entry"));
+                    }
+                    if matches!(fields[0], b"100644" | b"100755" | b"120000") {
+                        let oid = fields[1];
+                        check_oid(oid)?;
+                        let oid = std::str::from_utf8(oid).map_err(|_| Error::MalformedOutput("staged blob ID"))?;
+                        let loose = temporary.path().join("objects").join(&oid[..2]).join(&oid[2..]);
+                        if loose.is_file() && !expected_blobs.iter().any(|existing| existing == oid.as_bytes()) {
+                            expected_blobs.push(oid.as_bytes().to_vec());
+                        }
+                    }
+                }
+            }
+            output
         };
         for file in &files {
             file.verify_ancestry(cancellation)?;
@@ -993,7 +1012,7 @@ impl Repository {
             "--no-split-index".into(),
             "--no-untracked-cache".into(),
         ])?;
-        let after = run(&["write-tree".into()])?.stdout;
+        let after = write_tree()?.stdout;
         let after = std::str::from_utf8(&after)
             .map_err(|_| Error::MalformedOutput("invalid tree ID"))?
             .trim()
@@ -1004,7 +1023,7 @@ impl Repository {
         }
         let diff = run(&index_diff_arguments(&before, &after, external.is_some()))?;
         let prepared = regular(
-            File::open(temporary.path().join("index")).map_err(io)?,
+            File::open(private).map_err(io)?,
             MAX_INDEX,
             cancellation,
         )?
@@ -1017,13 +1036,13 @@ impl Repository {
         }
         for (path, file) in selected.iter().zip(&files) {
             file.verify_ancestry(cancellation)?;
-            if &observe(self, path, cancellation, &mut AncestryCache::default())? != file {
+            if &observe(self, path, cancellation, &mut AncestryCache::default(), false)? != file {
                 return Err(Error::StalePreview);
             }
         }
-        let external_objects = repository_objects.map(|(repository_objects, identity)| ExternalObjects {
-            temporary, repository_objects, identity, expected_blobs,
-        });
+        let objects = PreviewObjects {
+            temporary, repository_objects, identity: object_identity, expected_blobs,
+        };
         Ok(IndexPreview {
             action,
             repository: self.clone(),
@@ -1038,7 +1057,7 @@ impl Repository {
             after_tree: after,
             external_attributes,
             external_texts,
-            external_objects,
+            objects,
         })
     }
     fn verify_preview(
@@ -1055,17 +1074,17 @@ impl Repository {
         }
         for (path, file) in preview.paths.iter().zip(&preview.files) {
             file.verify_ancestry(cancellation)?;
-            if &observe(self, path, cancellation, &mut AncestryCache::default())? != file {
+            if &observe(self, path, cancellation, &mut AncestryCache::default(), false)? != file {
                 return Err(Error::StalePreview);
             }
         }
         self.verify(policy, cancellation)?;
+        let objects = &preview.objects;
+        if self.object_directory(policy, cancellation)? != objects.repository_objects
+            || identity(&objects.repository_objects)? != objects.identity {
+            return Err(Error::StalePreview);
+        }
         if let Some(expected) = &preview.external_attributes {
-            let objects = preview.external_objects.as_ref().ok_or(Error::StalePreview)?;
-            if self.object_directory(policy, cancellation)? != objects.repository_objects
-                || identity(&objects.repository_objects)? != objects.identity {
-                return Err(Error::StalePreview);
-            }
             self.check_index_hook(policy, cancellation)?;
             for (path, attributes) in preview.paths.iter().zip(expected) {
                 if self.external_attributes(path, policy, cancellation)? != *attributes {
@@ -1087,20 +1106,20 @@ impl Repository {
     }
 
     pub fn apply_external_index(
-        &self, preview: IndexPreview, policy: Policy, cancellation: &Cancellation,
+        &self, preview: &IndexPreview, policy: Policy, cancellation: &Cancellation,
     ) -> Result<ExternalIndexUndo, Error> {
         if preview.external_attributes.is_none() || preview.index.is_none() {
             return Err(Error::InvalidInput("expected an external index preview"));
         }
-        self.publish_index(&preview, policy, cancellation)?;
+        self.publish_index(preview, policy, cancellation)?;
         Ok(ExternalIndexUndo {
-            repository: preview.repository,
-            paths: preview.paths,
-            head: preview.head,
-            original: preview.index.expect("validated external index"),
-            prepared: preview.prepared,
-            files: preview.files,
-            attributes: preview.external_attributes.expect("validated external attributes"),
+            repository: preview.repository.clone(),
+            paths: preview.paths.clone(),
+            head: preview.head.clone(),
+            original: preview.index.clone().expect("validated external index"),
+            prepared: preview.prepared.clone(),
+            files: preview.files.clone(),
+            attributes: preview.external_attributes.clone().expect("validated external attributes"),
         })
     }
 
@@ -1122,7 +1141,7 @@ impl Repository {
             for ((path, file), attributes) in undo.paths.iter().zip(&undo.files).zip(&undo.attributes) {
                 file.verify_ancestry(cancellation)?;
                 if self.external_attributes(path, policy, cancellation)? != *attributes
-                    || observe(self, path, cancellation, &mut ancestry_cache)? != *file {
+                    || observe(self, path, cancellation, &mut ancestry_cache, false)? != *file {
                     return Err(Error::StalePreview);
                 }
             }
@@ -1155,31 +1174,26 @@ impl Repository {
         self.verify_preview(preview, &lock.directory, policy, cancellation)?;
         // Fremde GC oder ein geänderter privater Objektbestand entwerten die Vorschau.
         let arguments = index_diff_arguments(&preview.before_tree, &preview.after_tree, preview.external_attributes.is_some());
-        let verified_diff = if let Some(objects) = &preview.external_objects {
-            let env = external_object_environment(objects.temporary.path(), &objects.repository_objects);
-            self.git.checked_env(&self.root, &arguments, policy, cancellation, &env)?
-        } else {
-            self.read(&arguments, policy, cancellation)?
-        };
+        let objects = &preview.objects;
+        let private_env = preview_object_environment(objects.temporary.path(), &objects.repository_objects);
+        let verified_diff = self.git.checked_env(&self.root, &arguments, policy, cancellation, &private_env)?;
         if verified_diff.stdout != preview.diff.stdout {
             return Err(Error::StalePreview);
         }
-        cancelled(cancellation)?;
-        if let Some(objects) = &preview.external_objects {
-            if preview.external_texts.len() != objects.expected_blobs.len() {
+        let input = objects.temporary.path().join("approved-blob");
+        let public_env = [("GIT_OBJECT_DIRECTORY".into(), objects.repository_objects.clone().into_os_string())];
+        for expected in &objects.expected_blobs {
+            cancelled(cancellation)?;
+            // Die private Indexfassung enthält bereits die von Git normalisierten Bytes.
+            let blob = self.git.checked_env(&self.root, &[
+                "cat-file".into(), "blob".into(), OsString::from_vec(expected.clone()),
+            ], Policy { stdout_bytes: MAX_FILE, ..policy }, cancellation, &private_env)?;
+            fs::write(&input, &blob.stdout).map_err(io)?;
+            let output = self.git.checked_env(&self.root, &[
+                "hash-object".into(), "-w".into(), "--no-filters".into(), "--".into(), input.as_os_str().to_owned(),
+            ], policy, cancellation, &public_env)?;
+            if output.stdout.strip_suffix(b"\n") != Some(expected.as_slice()) {
                 return Err(Error::StalePreview);
-            }
-            let input = objects.temporary.path().join("external-blob");
-            let env = [("GIT_OBJECT_DIRECTORY".into(), objects.repository_objects.clone().into_os_string())];
-            for ([_, projected], expected) in preview.external_texts.iter().zip(&objects.expected_blobs) {
-                cancelled(cancellation)?;
-                fs::write(&input, projected).map_err(io)?;
-                let output = self.git.checked_env(&self.root, &[
-                    "hash-object".into(), "-w".into(), "--no-filters".into(), "--".into(), input.as_os_str().to_owned(),
-                ], policy, cancellation, &env)?;
-                if output.stdout.strip_suffix(b"\n") != Some(expected.as_slice()) {
-                    return Err(Error::StalePreview);
-                }
             }
         }
         lock.publish(
@@ -1207,28 +1221,59 @@ impl SwitchBindings {
     pub(crate) fn capture(
         repo: &Repository,
         paths: Vec<RepoPath>,
+        untracked_directories: Vec<RepoPath>,
         cancel: &Cancellation,
     ) -> Result<Self, Error> {
-        if paths.len() > MAX_FILES {
+        if paths.len() + untracked_directories.len() > MAX_FILES {
             return Err(Error::InvalidInput("switch preview limit: 128 paths"));
         }
-        Self::capture_files(repo,paths,cancel,"switch preview limit: 64 MiB working files")
+        Self::capture_files(repo, paths, untracked_directories, cancel, "switch preview limit: 64 MiB working files")
     }
-    pub(crate) fn capture_pull(repo:&Repository,paths:Vec<RepoPath>,cancel:&Cancellation)->Result<Self,Error>{
-        if paths.len()>MAX_PULL_PATHS{return Err(Error::InvalidInput("pull preview limit: 65536 paths"));}
-        Self::capture_files(repo,paths,cancel,"pull preview limit: 64 MiB working files")
+    pub(crate) fn capture_pull(
+        repo: &Repository,
+        paths: Vec<RepoPath>,
+        untracked_directories: Vec<RepoPath>,
+        cancel: &Cancellation,
+    ) -> Result<Self, Error> {
+        if paths.len() + untracked_directories.len() > MAX_PULL_PATHS {
+            return Err(Error::InvalidInput("pull preview limit: 65536 paths"));
+        }
+        Self::capture_files(repo, paths, untracked_directories, cancel, "pull preview limit: 64 MiB working files")
     }
-    fn capture_files(repo:&Repository,paths:Vec<RepoPath>,cancel:&Cancellation,total_error:&'static str)->Result<Self,Error>{
+    fn capture_files(
+        repo: &Repository,
+        paths: Vec<RepoPath>,
+        untracked_directories: Vec<RepoPath>,
+        cancel: &Cancellation,
+        total_error: &'static str,
+    ) -> Result<Self, Error> {
+        if !untracked_directories.is_empty() {
+            let tracked = paths.iter().map(RepoPath::bytes).collect::<std::collections::BTreeSet<_>>();
+            // Git meldet eingebettete Repositories als einzelnen Eintrag.
+            // Keine Operation vorbereiten, die an oder unter diesem Pfad schreibt.
+            for path in &untracked_directories {
+                let name = path.bytes();
+                let prefix = [name, b"/"].concat();
+                if tracked.contains(name)
+                    || name.iter().enumerate().any(|(i, b)| *b == b'/' && tracked.contains(&name[..i]))
+                    || tracked.range(prefix.as_slice()..).next().is_some_and(|p| p.starts_with(&prefix))
+                {
+                    return Err(Error::InvalidInput("Git operation overlaps an untracked directory"));
+                }
+            }
+        }
         let index = index(&directory(repo)?, cancel)?;
         let mut cache = AncestryCache::default();
         let mut total = 0;
         let mut files = Vec::new();
-        for path in paths {
-            let file = observe(repo, &path, cancel, &mut cache)?;
+        let expected = paths.into_iter().map(|p| (p, false))
+            .chain(untracked_directories.into_iter().map(|p| (p, true)));
+        for (path, directory) in expected {
+            let file = observe(repo, &path, cancel, &mut cache, directory)?;
             total += match &file.state {
                 FileState::Regular(b) => b.bytes.len(),
                 FileState::Symlink { target, .. } => target.len(),
-                FileState::Missing => 0,
+                FileState::Directory(_) | FileState::Missing => 0,
             };
             if total > MAX_TOTAL {
                 return Err(Error::InvalidInput(total_error));
@@ -1244,7 +1289,8 @@ impl SwitchBindings {
         let mut cache = AncestryCache::default();
         for (path, file) in &self.files {
             file.verify_ancestry(cancel)?;
-            if observe(repo, path, cancel, &mut cache)? != *file {
+            let directory = matches!(file.state, FileState::Directory(_));
+            if observe(repo, path, cancel, &mut cache, directory)? != *file {
                 return Err(Error::StalePreview);
             }
         }
