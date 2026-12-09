@@ -42,7 +42,6 @@ struct FastraApp: App {
     @AppStorage(UIZoom.defaultsKey, store: AppDefaults.store) private var uiZoomLevel = 0
     @AppStorage(DocumentZoom.defaultsKey, store: AppDefaults.store) private var documentZoomLevel = 0
     @AppStorage("markdown.integratedPreview", store: AppDefaults.store) private var showMarkdownPreview = true
-    @AppStorage("editor.sidebarVisible", store: AppDefaults.store) private var showSidebar = true
 
     init() {
         FastraProcessGroupLauncher.runIfRequested()
@@ -319,10 +318,12 @@ struct FastraApp: App {
                 .disabled(activeDocumentContext.workspace?.activeTab == nil)
             Button("Alle Bereiche ausklappen") { CodeFoldingCommands.expandAll() }
                 .disabled(activeDocumentContext.workspace?.activeTab == nil)
-            Toggle("Seitenleiste anzeigen", isOn: $showSidebar)
-                .disabled(activeDocumentContext.workspace == nil)
             if let workspace = commandWorkspace {
+                SidebarVisibilityMenuItem(workspace: workspace)
                 HiddenProjectFilesMenuItem(workspace: workspace)
+            } else {
+                Toggle("Seitenleiste anzeigen", isOn: .constant(false))
+                    .disabled(true)
             }
             Toggle("Markdown-Vorschau rechts anzeigen", isOn: $showMarkdownPreview)
             .keyboardShortcut("m", modifiers: [.command, .shift])
@@ -834,6 +835,14 @@ private struct PrintMenuItems: View {
 
     private var defaultTarget: PrintTarget? {
         document.flatMap { PrintRouting.defaultTarget($0) }
+    }
+}
+
+private struct SidebarVisibilityMenuItem: View {
+    @ObservedObject var workspace: Workspace
+
+    var body: some View {
+        Toggle("Seitenleiste anzeigen", isOn: $workspace.showSidebar)
     }
 }
 

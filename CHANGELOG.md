@@ -7,6 +7,12 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.70] — 2026-12-09
+
+### Behoben
+
+- macOS: Der Seitenleisten-Schalter oben links und der Menüpunkt „Seitenleiste anzeigen“ gelten pro Fenster statt für alle offenen Fenster zugleich. Neue Fenster erben den Zustand des zuletzt benutzten Fensters, und die Sitzungswiederherstellung behält die Einstellung je Fenster bei.
+
 ## [v1.243.69] — 2026-12-08
 
 ### Behoben

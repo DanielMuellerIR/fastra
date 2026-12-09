@@ -80,6 +80,21 @@ struct RestorableWindowState: Codable, Equatable {
     let documentPaths: [String]
     let activeDocumentPath: String?
     let frame: RestorableWindowFrame?
+    /// Pro-Fenster-Zustand der Projekt-Seitenleiste. Optional für ältere
+    /// v1-Snapshots, die dieses Feld noch nicht enthielten.
+    let showSidebar: Bool?
+
+    init(projectPath: String?,
+         documentPaths: [String],
+         activeDocumentPath: String?,
+         frame: RestorableWindowFrame?,
+         showSidebar: Bool? = nil) {
+        self.projectPath = projectPath
+        self.documentPaths = documentPaths
+        self.activeDocumentPath = activeDocumentPath
+        self.frame = frame
+        self.showSidebar = showSidebar
+    }
 
     /// Ein Fenster ist nur wiederherstellenswert, wenn es mindestens eine
     /// gespeicherte Datei zeigt. Ein reines Projekt-/Repo-Fenster ohne offene
@@ -127,7 +142,8 @@ struct RestorableWindowState: Codable, Equatable {
             documentPaths: availableDocuments,
             activeDocumentPath:
                 availableDocuments.contains(activePath ?? "") ? activePath : nil,
-            frame: frame
+            frame: frame,
+            showSidebar: showSidebar
         )
         return available.hasRestorableContent ? available : nil
     }
@@ -189,7 +205,8 @@ extension Workspace {
             projectPath: projectURL?.canonicalFileURL.path,
             documentPaths: paths,
             activeDocumentPath: paths.contains(activePath ?? "") ? activePath : nil,
-            frame: frame.map(RestorableWindowFrame.init)
+            frame: frame.map(RestorableWindowFrame.init),
+            showSidebar: showSidebar
         )
         return state.hasRestorableContent ? state : nil
     }
@@ -230,6 +247,10 @@ extension Workspace {
         // keinen langlebigen asynchronen Zustand eröffnet.
         sessionRestoreGeneration &+= 1
         let restoreGeneration = sessionRestoreGeneration
+
+        if let restoredShowSidebar = state.showSidebar {
+            applyRestoredSidebarVisibility(restoredShowSidebar)
+        }
 
         if let projectPath = state.projectPath {
             let projectURL = URL(fileURLWithPath: projectPath).canonicalFileURL
@@ -488,6 +509,7 @@ enum SessionRestorationCoordinator {
         }
         primaryWindow.makeKeyAndOrderFront(nil)
         Workspace.shared = primaryWorkspace
+        primaryWorkspace.rememberSidebarVisibilityAsLastUsed()
     }
 
 }

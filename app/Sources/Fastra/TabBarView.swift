@@ -11,7 +11,6 @@ struct TabBarView: View {
     @EnvironmentObject var workspace: Workspace
     @Environment(\.uiScale) private var uiScale
 
-    @AppStorage("editor.sidebarVisible", store: AppDefaults.store) private var showSidebar = true
     @AppStorage("markdown.integratedPreview", store: AppDefaults.store) private var showPreview = true
 
     private let sidebarMinWidth = SidebarLayout.minimumSidebarWidth
@@ -28,7 +27,7 @@ struct TabBarView: View {
     /// also auch kein Vorlauf in Seitenleistenbreite und kein Umschalter.
     private var hasProject: Bool { workspace.projectURL != nil }
     private var sidebarVisible: Bool {
-        SidebarVisibility.isVisible(userWantsSidebar: showSidebar, hasProject: hasProject)
+        SidebarVisibility.isVisible(userWantsSidebar: workspace.showSidebar, hasProject: hasProject)
     }
 
     // Die Seitenleisten-Breite liegt pro Fenster auf dem `workspace`, damit der
@@ -98,11 +97,13 @@ struct TabBarView: View {
             .accessibilityLabel("Zum Willkommensbildschirm")
             .accessibilityHint("Schließt den aktuellen Arbeitsbereich sicher und zeigt Willkommen.")
             if SidebarVisibility.offersToggle(hasProject: hasProject) {
-                Button { showSidebar.toggle() } label: {
-                    titlebarIcon("sidebar.left", active: !showSidebar)
+                Button { workspace.showSidebar.toggle() } label: {
+                    titlebarIcon("sidebar.left", active: !workspace.showSidebar)
                 }
                 .buttonStyle(.plain)
-                .help(showSidebar ? "Seitenleiste ausblenden" : "Seitenleiste einblenden")
+                .help(workspace.showSidebar ? "Seitenleiste ausblenden" : "Seitenleiste einblenden")
+                .accessibilityLabel(workspace.showSidebar ? "Seitenleiste ausblenden" : "Seitenleiste einblenden")
+                .accessibilityIdentifier("sidebarToggleButton")
                 .padding(.trailing, 8)
             } else {
                 Spacer(minLength: 8)

@@ -108,15 +108,11 @@ struct EditorView: View {
     private var markdownVisualDefault = false
     @State private var asksMarkdownEditingMode = false
 
-    /// Direkter Seitenleisten-Schalter im Fenster-Chrome, wie in Codex.
-    /// AppStorage hält alle Dokumentfenster und den Menüpunkt synchron.
-    @AppStorage("editor.sidebarVisible", store: AppDefaults.store) private var showSidebar = true
-
-    // Die Breite der linken Seitenleiste und der rechten Markdown-Vorschau
-    // liegen jetzt pro Fenster auf dem `workspace` (siehe
-    // `Workspace.sidebarWidth`/`markdownPreviewWidth`). Vorher teilte ein
-    // prozessweiter `@AppStorage`-Wert den Splitter über alle Fenster.
-    // Geklemmt wird weiterhin hier in der Ansicht.
+    // Sichtbarkeit sowie Breite der linken Seitenleiste und der rechten
+    // Markdown-Vorschau liegen pro Fenster auf dem `workspace` (siehe
+    // `Workspace.showSidebar`/`sidebarWidth`/`markdownPreviewWidth`). Vorher
+    // teilten prozessweite `@AppStorage`-Werte diese Einstellungen über alle
+    // offenen Fenster. Geklemmt wird weiterhin hier in der Ansicht.
 
     /// Grenzen der Seitenleisten-Breite beim Ziehen des Splitters.
     private let sidebarMinWidth = CGFloat(SidebarLayout.minimumSidebarWidth)
@@ -131,9 +127,9 @@ struct EditorView: View {
     /// Ein Ordner oder Repo ist offen — nur dann gibt es die Seitenleiste.
     private var hasProject: Bool { workspace.projectURL != nil }
 
-    /// Sichtbar = Projekt offen und Nutzerschalter an.
+    /// Sichtbar = Projekt offen und Nutzerschalter dieses Fensters an.
     private var sidebarVisible: Bool {
-        SidebarVisibility.isVisible(userWantsSidebar: showSidebar, hasProject: hasProject)
+        SidebarVisibility.isVisible(userWantsSidebar: workspace.showSidebar, hasProject: hasProject)
     }
 
     /// Gemessene Breite des gesamten Editor-Fensterinhalts (Seitenleiste,

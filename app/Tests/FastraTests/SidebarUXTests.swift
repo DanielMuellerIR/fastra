@@ -733,3 +733,99 @@ func splitterWidths_arePerWindowButSeedNewWindows() {
     second.sidebarWidth = 400
     #expect(first.sidebarWidth == 250, "Kein Fenster darf ein anderes mitziehen")
 }
+
+// MARK: - Seitenleisten-Sichtbarkeit ist pro Fenster und erbt vom zuletzt benutzten
+
+@Test("Seitenleisten-Sichtbarkeit: Umschalten wirkt nur pro Fenster und neue Fenster erben vom zuletzt benutzten")
+@MainActor
+func sidebarVisibility_isPerWindowAndInheritsFromLastUsedWindow() {
+    let (defaults, suite) = makeFreshDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    // Erstes Fenster bei leerer Suite startet mit sichtbarer Seitenleiste,
+    // ohne die Defaults-Suite grundlos zu beschreiben.
+    let first = Workspace(defaults: defaults)
+    #expect(first.showSidebar == true)
+    #expect(defaults.object(forKey: SidebarLayout.sidebarVisibleKey) == nil)
+
+    // Zweites Fenster erbt zunächst true.
+    let second = Workspace(defaults: defaults)
+    #expect(second.showSidebar == true)
+
+    // Umschalten im zweiten Fenster darf das erste nicht mit umschalten.
+    second.showSidebar = false
+    #expect(first.showSidebar == true,
+            "Der Seitenleisten-Schalter darf nur das eigene Fenster umschalten")
+    #expect(second.showSidebar == false)
+
+    // Ein danach geöffnetes drittes Fenster erbt false vom zuletzt benutzten
+    // (und zuletzt umgeschalteten) zweiten Fenster.
+    let third = Workspace(defaults: defaults)
+    #expect(third.showSidebar == false)
+
+    // Wechselt der Nutzer zurück zum ersten Fenster (dort ist die Seitenleiste
+    // offen), übernimmt das nächste neue Fenster dessen Zustand (true) — nicht
+    // den des früher umgeschalteten zweiten Fensters.
+    first.rememberSidebarVisibilityAsLastUsed()
+    let fourth = Workspace(defaults: defaults)
+    #expect(fourth.showSidebar == true,
+            "Neue Fenster sollen die Einstellung des zuletzt benutzten Fensters erben")
+    #expect(second.showSidebar == false,
+            "Bestehende andere Fenster bleiben dabei unverändert")
+    #expect(third.showSidebar == false)
+}
+
+@Test("Seitenleisten-Sichtbarkeit: Sitzungswiederherstellung erhält getrennte Fensterzustände")
+@MainActor
+func sidebarVisibility_sessionRestorationPreservesPerWindowState() throws {
+    let (defaults, suite) = makeFreshDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let tempDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("fastra-sidebar-restore-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+    let fileURL = tempDir.appendingPathComponent("a.txt")
+    try "hallo\n".write(to: fileURL, atomically: true, encoding: .utf8)
+
+    let openSidebar = Workspace(defaults: defaults)
+    openSidebar.showSidebar = true
+    openSidebar.tabs = [EditorTab(title: "a.txt", path: fileURL.path, url: fileURL, content: "hallo\n")]
+    openSidebar.activeTabID = openSidebar.tabs[0].id
+
+    let closedSidebar = Workspace(defaults: defaults)
+    closedSidebar.showSidebar = false
+    closedSidebar.tabs = [EditorTab(title: "a.txt", path: fileURL.path, url: fileURL, content: "hallo\n")]
+    closedSidebar.activeTabID = closedSidebar.tabs[0].id
+
+    let openState = try #require(openSidebar.restorableWindowState(frame: nil))
+    let closedState = try #require(closedSidebar.restorableWindowState(frame: nil))
+    #expect(openState.showSidebar == true)
+    #expect(closedState.showSidebar == false)
+
+    // Roundtrip über Codable (auch ältere v1-Snapshots ohne showSidebar bleiben dekodierbar).
+    let encoded = try JSONEncoder().encode(RestorableSessionState(windows: [openState, closedState]))
+    let decoded = try JSONDecoder().decode(RestorableSessionState.self, from: encoded)
+    #expect(decoded.windows.map(\.showSidebar) == [true, false])
+
+    let legacyJSON = Data("""
+    {"version":1,"windows":[{"documentPaths":["\(fileURL.path)"]}]}
+    """.utf8)
+    let legacyDecoded = try JSONDecoder().decode(RestorableSessionState.self, from: legacyJSON)
+    #expect(legacyDecoded.windows.first?.showSidebar == nil)
+
+    // Hintergrund-Restore überschreibt nicht den gespeicherten Startwert.
+    openSidebar.rememberSidebarVisibilityAsLastUsed()
+    #expect(defaults.object(forKey: SidebarLayout.sidebarVisibleKey) as? Bool == true)
+    let restoredBackground = Workspace(defaults: defaults, initialShowSidebar: closedState.showSidebar)
+    #expect(restoredBackground.showSidebar == false)
+    #expect(defaults.object(forKey: SidebarLayout.sidebarVisibleKey) as? Bool == true)
+
+    // Primärfenster-Restore wendet die gespeicherte Sichtbarkeit tatsächlich an,
+    // ohne den gespeicherten Startwert dabei zu überschreiben.
+    let restoredPrimary = Workspace(defaults: defaults)
+    #expect(restoredPrimary.showSidebar == true)
+    restoredPrimary.restore(closedState)
+    #expect(restoredPrimary.showSidebar == false)
+    #expect(defaults.object(forKey: SidebarLayout.sidebarVisibleKey) as? Bool == true)
+}

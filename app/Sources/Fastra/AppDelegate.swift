@@ -312,6 +312,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // jedem Fokuswechsel in das richtige Dokument.
                 if let workspace = WorkspaceWindowRegistry.workspace(for: window) {
                     Workspace.shared = workspace
+                    if !SearchWindow.isSearchWindow(window) && !HelpWindow.isHelpWindow(window) {
+                        workspace.rememberSidebarVisibilityAsLastUsed()
+                    }
                 } else {
                     ActiveDocumentContext.shared.commandTargetDidChange()
                 }

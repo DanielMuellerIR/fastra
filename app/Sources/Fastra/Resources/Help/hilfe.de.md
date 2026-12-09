@@ -1717,7 +1717,9 @@ Quellpositionen keinen Sprung auslösen.
 Ohne geöffneten Ordner oder Repo gibt es keine Seitenleiste — weder auf dem
 Willkommensbildschirm noch bei weiteren Tabs. Sie erscheint, sobald ein
 Projekt offen ist; der Umschalter im Fenster-Chrome und „Seitenleiste
-anzeigen“ blenden sie dann aus und ein, ohne den Dateibaum neu aufzubauen.
+anzeigen“ blenden sie dann pro Fenster aus und ein, ohne den Dateibaum neu
+aufzubauen. Neu geöffnete Fenster übernehmen die Einstellung des zuletzt
+benutzten Fensters.
 
 Beim Öffnen einer Einzeldatei zeigt die Seitenleiste automatisch den
 passenden Ordner — liegt die Datei in einem Git-Repository, dessen
