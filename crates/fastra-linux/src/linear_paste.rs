@@ -1,6 +1,7 @@
 //! Lineare Clipboardpaste prüft den vollständigen Ersatz vor der nativen Auswahl-Löschung.
 use super::{buffer_text, rectangle, text_limits, Document, Ui};
 use gtk::{glib, prelude::*};
+use sourceview5::prelude::BufferExt;
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -92,6 +93,22 @@ impl Binding {
         let selection = selection(&target);
         let ticket = ui.close_ticket.borrow().clone();
         let origin = Rc::downgrade(&ui);
+        let initial_source = buffer_text(&doc.buffer);
+        let is_empty_untitled_auto = primary_at.is_none()
+            && initial_source.is_empty()
+            && super::editor_options::is_auto_untitled(&doc);
+        let is_markdown_source = primary_at.is_none()
+            && (doc
+                .buffer
+                .language()
+                .is_some_and(|language| language.id() == "markdown")
+                || doc.markdown_detected.get());
+        let wants_fastra_markdown = (is_empty_untitled_auto || is_markdown_source)
+            && view
+                .clipboard()
+                .formats()
+                .contain_mime_type(crate::rich_editor::clipboard::MIME);
+        let markdown_clipboard = wants_fastra_markdown.then(|| view.clipboard());
         let request = rectangle::clipboard::Request::bounded(
             if primary_at.is_some() {
                 view.primary_clipboard()
@@ -101,7 +118,8 @@ impl Binding {
             view,
             fastra_document::EDITABLE_BYTES,
         );
-        *self.pending.borrow_mut() = Some(request.cancellation());
+        let cancel = request.cancellation();
+        *self.pending.borrow_mut() = Some(cancel.clone());
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             #[cfg(debug_assertions)]
@@ -111,7 +129,29 @@ impl Binding {
                 assert!(delay <= 1500);
                 glib::timeout_future(std::time::Duration::from_millis(delay)).await;
             }
-            let result = request.read().await;
+            let (result, from_fastra_markdown) = if let Some(clipboard) = markdown_clipboard {
+                match crate::rich_editor::clipboard::read_fastra_markdown(clipboard, cancel).await {
+                    crate::rich_editor::clipboard::FastraMarkdownRead::Found(markdown) => {
+                        (Ok(markdown), true)
+                    }
+                    crate::rich_editor::clipboard::FastraMarkdownRead::Absent => {
+                        (request.read().await, false)
+                    }
+                    crate::rich_editor::clipboard::FastraMarkdownRead::Aborted => {
+                        #[cfg(debug_assertions)]
+                        TEST_COUNTS.with(|counts| {
+                            let (started, ended) = counts.get();
+                            counts.set((started, ended + 1));
+                        });
+                        if let Some(binding) = weak.upgrade().filter(|b| b.serial.get() == serial) {
+                            binding.pending.borrow_mut().take();
+                        }
+                        return;
+                    }
+                }
+            } else {
+                (request.read().await, false)
+            };
             #[cfg(debug_assertions)]
             TEST_COUNTS.with(|counts| {
                 let (started, ended) = counts.get();
@@ -165,7 +205,11 @@ impl Binding {
             if primary_at.is_none() { target.place_cursor(&a); }
             target.end_user_action();
             if source.is_empty() && binding.owner(index).is_some() {
-                super::editor_options::detect_pasted_markdown(&doc, &value);
+                if from_fastra_markdown {
+                    super::editor_options::adopt_pasted_fastra_markdown(&doc);
+                } else {
+                    super::editor_options::detect_pasted_markdown(&doc, &value);
+                }
             }
             if primary_at.is_none() && binding.owner(index).is_some() {
                 // GTK aktualisiert die Scrollgrenzen nach der neuen Zeilenhöhe.

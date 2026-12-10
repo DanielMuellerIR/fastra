@@ -1005,7 +1005,10 @@ werden. Unveränderte offene Dokumente benötigen diese erneute Suche nicht.
 
 Fügst du eine eindeutige Markdown-Tabelle in einen leeren unbenannten Tab mit
 automatischer Formatwahl ein, lässt Fastra den eingefügten Text im Quellmodus
-stehen und schlägt beim Speichern `.md` vor. Einfache Listen, Text mit einzelnen
+stehen und schlägt beim Speichern `.md` vor. Aus Fastras WYSIWYG-Ansicht kopierte
+Inhalte behalten beim Einfügen in einen leeren unbenannten Tab oder einen
+Markdown-Quelltext-Tab ihr echtes Markdown; ein leerer Tab erkennt Markdown sofort
+und nutzt deinen eingestellten Standardmodus. Einfache Listen, Text mit einzelnen
 senkrechten Strichen und TSV-Tabellen reichen für die Markdown-Erkennung nicht
 aus. Du kannst im Speichern-Dialog selbst `.md` wählen. Der Quelltext bleibt
 erhalten und du kannst danach zur visuellen Bearbeitung wechseln. Unter Linux

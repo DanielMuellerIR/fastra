@@ -118,6 +118,12 @@ final class SourcePaneCoordinator: ObservableObject, @preconcurrency TextViewCoo
         controller.view.clipsToBounds = true
         guard let workspace, let view = controller.textView else { return }
         EditorView.installMarkdownSourceClickRelay(on: view, workspace: workspace)
+        view.fastraBeforePaste = { [weak workspace, weak view] pasteboard in
+            guard let workspace, let view else { return false }
+            return MainActor.assumeIsolated {
+                workspace.pasteFastraMarkdownIfEligible(from: pasteboard, into: view)
+            }
+        }
         if workspace.activeTabIsMarkdown { MarkdownAssist.configureExternalDrop(on: view, workspace: workspace) }
         else { view.fastraClearExternalDrop() }
     }

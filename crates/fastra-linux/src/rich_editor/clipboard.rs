@@ -1,5 +1,5 @@
 use super::*;
-pub(super) const MIME: &str = "application/x-fastra-markdown";
+pub(crate) const MIME: &str = "application/x-fastra-markdown";
 pub(super) enum Incoming {
     Text(String),
     Html(String),
@@ -83,6 +83,54 @@ pub(super) async fn read(
         Err("changed")
     } else {
         result
+    }
+}
+pub(crate) enum FastraMarkdownRead {
+    Found(String),
+    Absent,
+    Aborted,
+}
+
+/// Liest ausschließlich Fastras eigene Markdown-Zwischenablage (`application/x-fastra-markdown`)
+/// mit 5-Sekunden-Frist, Änderungsprüfung und Abbruchflag für leere unbenannte Tabs
+/// sowie Markdown-Quelltext-Tabs.
+pub(crate) async fn read_fastra_markdown(
+    clipboard: gtk::gdk::Clipboard,
+    cancel: Rc<Cell<bool>>,
+) -> FastraMarkdownRead {
+    if cancel.get() || !clipboard.formats().contain_mime_type(MIME) {
+        return if cancel.get() {
+            FastraMarkdownRead::Aborted
+        } else {
+            FastraMarkdownRead::Absent
+        };
+    }
+    let changed = Rc::new(Cell::new(false));
+    let observed = changed.clone();
+    let handler = clipboard.connect_changed(move |_| observed.set(true));
+    let input = clipboard.clone();
+    let job = async move {
+        let (stream, mime) = input
+            .read_future(&[MIME], glib::Priority::DEFAULT)
+            .await
+            .ok()?;
+        if mime != MIME {
+            return None;
+        }
+        match transfer::stream(stream, &mime).await.ok()? {
+            transfer::Transfer::Markdown { source, .. } if !source.is_empty() => Some(source),
+            _ => None,
+        }
+    };
+    let timed = glib::future_with_timeout(std::time::Duration::from_secs(5), job).await;
+    clipboard.disconnect(handler);
+    if cancel.get() || changed.get() {
+        return FastraMarkdownRead::Aborted;
+    }
+    match timed {
+        Ok(Some(source)) => FastraMarkdownRead::Found(source),
+        Ok(None) => FastraMarkdownRead::Absent,
+        Err(_) => FastraMarkdownRead::Aborted,
     }
 }
 #[cfg(test)]

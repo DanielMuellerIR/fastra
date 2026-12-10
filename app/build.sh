@@ -729,7 +729,9 @@ if ! grep -q 'Fastra-Patch: Rechteck-Copy' "$CETV_COPY_PASTE" 2>/dev/null \
    || ! grep -q 'Fastra-Patch: Doppelklick auf Symbole' "$CETV_SELECT" 2>/dev/null \
    || ! grep -q 'Fastra-Patch: einzelnes Symbol' "$CETV_SELECT" 2>/dev/null \
    || ! grep -q 'fastraColumnSelectionTabWidth = tabWidth' "$CESE_APPEARANCE" 2>/dev/null \
-   || ! grep -q 'fastraColumnIndentationUnit' "$CESE_BEHAVIOR" 2>/dev/null; then
+   || ! grep -q 'fastraColumnIndentationUnit' "$CESE_BEHAVIOR" 2>/dev/null \
+   || ! grep -q 'fastraBeforePaste?(fastraPasteboard)' "$CETV_COPY_PASTE" 2>/dev/null \
+   || ! grep -q 'public var fastraBeforePaste:' "$CETV_CLIPBOARD_VIEW" 2>/dev/null; then
   echo "→ Verdrahte Rechteckauswahl mit Copy/Paste, Undo und Editorprofil"
   chmod u+w "$CETV_COPY_PASTE" "$CETV_DELETE" "$CETV_REPLACE" "$CETV_SELECT" \
     "$CESE_APPEARANCE" "$CESE_BEHAVIOR" "$CETV_CLIPBOARD_VIEW"
@@ -743,7 +745,9 @@ if ! grep -q 'FastraColumnSelectionSnapshot' "$CETV_COLUMN" \
    || ! grep -q 'Fastra-Patch: Rechteck-Paste' "$CETV_COPY_PASTE" \
    || ! grep -q 'let pasteboard = fastraPasteboard' "$CETV_COPY_PASTE" \
    || ! grep -q 'stringContents = fastraPasteboard.string' "$CETV_COPY_PASTE" \
+   || ! grep -q 'fastraBeforePaste?(fastraPasteboard)' "$CETV_COPY_PASTE" \
    || ! grep -q 'fastraPasteboardOverride ?? .general' "$CETV_CLIPBOARD_VIEW" \
+   || ! grep -q 'public var fastraBeforePaste:' "$CETV_CLIPBOARD_VIEW" \
    || ! grep -q 'Fastra-Patch: Rechteck-Delete' "$CETV_DELETE" \
    || ! grep -q 'Fastra-Patch: eine Undo-Gruppe fuer Mehrfachbereiche' "$CETV_REPLACE" \
    || ! grep -q 'Fastra-Patch: kein Scrollen waehrend gebuendeltem Undo/Redo' "$CETV_REPLACE" \

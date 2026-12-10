@@ -7,6 +7,14 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.72] — 2026-12-10
+
+### Behoben
+
+- Aus Fremdanwendungen (etwa Browsern oder Chat-Apps) in den visuellen Markdown-Editor eingefügte HTML-Tabellen werden automatisch als bearbeitbare GFM-Markdown-Tabellen inklusive Spaltenausrichtung übernommen; komplexe Tabellen mit verbundenen oder verschachtelten Zellen werden direkt als geschützter Block gekapselt. Damit stimmen Live-Ansicht und gespeichertes Markdown von Beginn an ohne Fehlwarnung überein.
+- Beim Ziehen einer Mausauswahl über den oberen oder unteren Rand des visuellen Markdown-Editors bricht das Verlassen des Fensterbereichs bei gedrückter Maustaste die Auswahl nicht mehr ab; ein gleichmäßiges Auto-Scrollen führt die Auswahl ruckelfrei bis ganz an den Dokumentanfang oder das Dokumentende (ohne Hängenbleiben an Codeblöcken oder halb abgeschnittener erster Zeile).
+- macOS und Linux: Inhalte, die aus Fastras visuellem Markdown-Editor kopiert wurden, bleiben beim Einfügen in einen leeren unbenannten Tab oder einen Markdown-Quelltext-Tab als echtes Markdown erhalten; ein leerer unbenannter Tab erkennt Markdown sofort und übernimmt den eingestellten Standardmodus (bei WYSIWYG-Vorgabe also direkt wieder WYSIWYG).
+
 ## [v1.243.71] — 2026-12-10
 
 ### Behoben

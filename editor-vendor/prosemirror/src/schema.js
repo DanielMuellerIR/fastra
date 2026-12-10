@@ -268,7 +268,11 @@ const nodes = {
     parseDOM: [{
       tag: 'table',
       getAttrs(dom) {
-        const hasMerged = !!dom.querySelector('[colspan],[rowspan],table');
+        const hasMerged = !!dom.querySelector('table') || Array.from(dom.querySelectorAll('[colspan],[rowspan]')).some(el => {
+          const cs = el.getAttribute('colspan');
+          const rs = el.getAttribute('rowspan');
+          return (cs !== null && (Number(cs) === 0 || Number(cs) > 1)) || (rs !== null && (Number(rs) === 0 || Number(rs) > 1));
+        });
         const gfm = dom.getAttribute('data-md-table') === 'gfm' && !hasMerged;
         return {
           ...readBlockOrigin(dom),

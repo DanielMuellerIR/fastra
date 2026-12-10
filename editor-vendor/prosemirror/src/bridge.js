@@ -81,8 +81,12 @@ export function installFastraVisualBridge() {
   let selectingWithMouse = false;
   let mouseDragAnchor = null;
   let mouseDragStart = null;
+  let mouseDragLast = null;
   let mouseDragMoved = false;
   let mouseDragHadButtons = false;
+  let mouseDragDidEdgeScroll = false;
+  let dragAutoScrollFrame = null;
+  let dragAutoScrollLastTime = 0;
   let lastPointerDown = null;
   let lastTrWasPointerOnly = false;
   let sourceReplacementEnabled = false;
@@ -714,7 +718,10 @@ export function installFastraVisualBridge() {
     lastReportedTableKey = null;
     mouseDragAnchor = null;
     mouseDragStart = null;
+    mouseDragLast = null;
     mouseDragMoved = false;
+    mouseDragDidEdgeScroll = false;
+    stopDragAutoScroll();
     if (view) {
       tables?.destroy?.();
       view.destroy();
@@ -768,8 +775,9 @@ export function installFastraVisualBridge() {
         return false;
       },
       handleScrollToSelection() {
-        // Ein Mausklick auf bereits sichtbaren Text darf den Viewport nicht
-        // verspringen lassen; Ziehen über den Fensterrand, Befehle und Tastatur bleiben aktiv.
+        // Mausklicks auf sichtbaren Text sollen den Ausschnitt nicht verspringen
+        // lassen; beim Ziehen über den Rand steuert die eigene Auto-Scroll-Schleife.
+        if (selectingWithMouse) return true;
         if (lastTrWasPointerOnly && lastPointerDown && !lastPointerDown.draggingOutside) {
           return true;
         }
@@ -842,7 +850,7 @@ export function installFastraVisualBridge() {
               insertPlainText(view.state.selection, plain || clipboardPlainText(html));
               return true;
             }
-            const cleaned = sanitizePasteHTML(html, root.ownerDocument);
+            const cleaned = sanitizePasteHTML(html, root.ownerDocument, { opaqueSources });
             const slice = buildPasteSlice(cleaned);
             if (slice) {
               applyTransaction(closeHistory(view.state.tr).replaceSelection(slice).scrollIntoView(), { inputType: 'insertFromPaste' });
@@ -1165,7 +1173,7 @@ export function installFastraVisualBridge() {
     const doc = root?.ownerDocument || document;
     const tpl = doc.createElement('template');
     tpl.innerHTML = htmlString || '';
-    const hasBlocks = !!tpl.content.querySelector('h1,h2,h3,h4,h5,h6,ul,ol,li,blockquote,pre,hr,table,div');
+    const hasBlocks = !!tpl.content.querySelector('h1,h2,h3,h4,h5,h6,ul,ol,li,blockquote,pre,hr,table,div,section[data-md-opaque]');
     const pCount = tpl.content.querySelectorAll('p').length;
     const onlyMultiBreakParagraph = pCount === 1 && (() => {
       const p = tpl.content.querySelector('p');
@@ -1238,6 +1246,134 @@ export function installFastraVisualBridge() {
     return ok;
   }
 
+  function stopDragAutoScroll() {
+    if (dragAutoScrollFrame !== null) {
+      cancelAnimationFrame(dragAutoScrollFrame);
+      dragAutoScrollFrame = null;
+    }
+    dragAutoScrollLastTime = 0;
+  }
+
+  function contentColumnX(rawX) {
+    const vw = window.innerWidth || 0;
+    const rootRect = root?.getBoundingClientRect?.();
+    if (!rootRect || rootRect.width <= 0) return Math.max(8, Math.min(Math.max(8, vw - 8), rawX));
+    // Der Fließtext ist zentriert bis max. 650 px; Klicks im weißen Rand landen
+    // dadurch verlässlich in der Inhaltsspalte statt zwischen Blöcken.
+    const colWidth = Math.min(rootRect.width, 650);
+    const colLeft = rootRect.left + (rootRect.width - colWidth) / 2;
+    const minX = Math.max(8, colLeft + 12);
+    const maxX = Math.max(minX, Math.min(vw - 8, colLeft + colWidth - 12));
+    return Math.max(minX, Math.min(maxX, rawX));
+  }
+
+  function extendDragSelectionAtEdge(direction, scrollY, maxScroll) {
+    if (!view || !root || !mouseDragLast) return;
+    const doc = view.state.doc;
+    const vh = window.innerHeight || 0;
+    const anchorPos = typeof view.state.selection?.anchor === 'number'
+      ? view.state.selection.anchor
+      : mouseDragAnchor;
+    if (typeof anchorPos !== 'number') return;
+
+    let headPos = null;
+    if (direction < 0 && scrollY <= 0 && mouseDragLast.y <= 0) {
+      headPos = Selection.atStart(doc).head;
+    } else if (direction > 0 && scrollY >= maxScroll && mouseDragLast.y >= vh) {
+      headPos = Selection.atEnd(doc).head;
+    } else {
+      const safeX = contentColumnX(mouseDragLast.x);
+      const probes = direction < 0
+        ? [12, 26, 42]
+        : [Math.max(8, vh - 12), Math.max(8, vh - 26), Math.max(8, vh - 42)];
+      for (const probeY of probes) {
+        try {
+          const hit = view.posAtCoords({ left: safeX, top: probeY });
+          if (hit && typeof hit.pos === 'number') {
+            headPos = hit.pos;
+            break;
+          }
+        } catch (_) {}
+      }
+      if (headPos === null) {
+        if (direction < 0 && scrollY <= 0) headPos = Selection.atStart(doc).head;
+        else if (direction > 0 && scrollY >= maxScroll) headPos = Selection.atEnd(doc).head;
+        else return;
+      }
+    }
+
+    // Bei Zeiger strikt außerhalb des Fensters niemals rückwärts springen
+    // (etwa über Codeblock-Padding oder Blockabstände).
+    const currentHead = view.state.selection.head;
+    if (direction < 0 && mouseDragLast.y <= 0 && headPos > currentHead) return;
+    if (direction > 0 && mouseDragLast.y >= vh && headPos < currentHead) return;
+
+    try {
+      const $anchor = doc.resolve(Math.max(0, Math.min(anchorPos, doc.content.size)));
+      const $head = doc.resolve(Math.max(0, Math.min(headPos, doc.content.size)));
+      const sel = TextSelection.between($anchor, $head);
+      if (!view.state.selection.eq(sel)) {
+        mouseDragDidEdgeScroll = true;
+        view.dispatch(view.state.tr.setSelection(sel).setMeta('pointer', true).setMeta('addToHistory', false));
+        syncProseMirrorSelectionToDOM({ force: true });
+      }
+    } catch (_) {}
+  }
+
+  function startDragAutoScroll() {
+    if (dragAutoScrollFrame !== null) return;
+    dragAutoScrollLastTime = 0;
+    const EDGE_ZONE = 44;
+    const step = now => {
+      dragAutoScrollFrame = null;
+      if (!selectingWithMouse || !mouseDragLast || !view || !root || fenced || composing || domObserverPausedForOversizedTable) {
+        dragAutoScrollLastTime = 0;
+        return;
+      }
+      const vh = window.innerHeight || 0;
+      if (vh <= EDGE_ZONE * 2) {
+        dragAutoScrollLastTime = 0;
+        return;
+      }
+      const y = mouseDragLast.y;
+      let direction = 0;
+      let overshoot = 0;
+      if (y < EDGE_ZONE) {
+        direction = -1;
+        overshoot = EDGE_ZONE - y;
+      } else if (y > vh - EDGE_ZONE) {
+        direction = 1;
+        overshoot = y - (vh - EDGE_ZONE);
+      } else {
+        dragAutoScrollLastTime = 0;
+        return;
+      }
+      const dt = dragAutoScrollLastTime ? Math.min(0.05, Math.max(0.004, (now - dragAutoScrollLastTime) / 1000)) : (1 / 60);
+      dragAutoScrollLastTime = now;
+      const speedPxPerSec = Math.min(1800, 200 + overshoot * 14);
+      const scrollHeight = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
+      const maxScroll = Math.max(0, scrollHeight - vh);
+      const currentY = window.scrollY || 0;
+      let nextY = currentY + direction * speedPxPerSec * dt;
+      if (direction < 0) {
+        nextY = nextY <= 2 ? 0 : Math.max(0, nextY);
+      } else {
+        nextY = nextY >= maxScroll - 2 ? maxScroll : Math.min(maxScroll, nextY);
+      }
+      if (Math.abs(nextY - currentY) >= 0.5) {
+        window.scrollTo(window.scrollX || 0, nextY);
+      }
+      extendDragSelectionAtEdge(direction, nextY, maxScroll);
+      const atLimit = (direction < 0 && nextY <= 0) || (direction > 0 && nextY >= maxScroll);
+      if (!atLimit) {
+        dragAutoScrollFrame = requestAnimationFrame(step);
+      } else {
+        dragAutoScrollLastTime = 0;
+      }
+    };
+    dragAutoScrollFrame = requestAnimationFrame(step);
+  }
+
   function installDOMListeners(targetRoot) {
     if (!listenersInstalledOnRoot.has(targetRoot)) {
       listenersInstalledOnRoot.add(targetRoot);
@@ -1288,8 +1424,11 @@ export function installFastraVisualBridge() {
         if (e.button === 0) {
           selectingWithMouse = true;
           mouseDragStart = { x: e.clientX, y: e.clientY };
+          mouseDragLast = { x: e.clientX, y: e.clientY };
           mouseDragMoved = false;
           mouseDragHadButtons = false;
+          mouseDragDidEdgeScroll = false;
+          stopDragAutoScroll();
           try {
             const coords = view?.posAtCoords?.({ left: e.clientX, top: e.clientY });
             mouseDragAnchor = coords && typeof coords.pos === 'number' ? coords.pos : null;
@@ -1318,6 +1457,7 @@ export function installFastraVisualBridge() {
         }
         if (!['Shift', 'Alt', 'Control', 'Meta'].includes(event.key)) {
           lastPointerDown = null;
+          stopDragAutoScroll();
           if (selectingWithMouse) {
             selectingWithMouse = false;
             reportTableContext();
@@ -1331,23 +1471,47 @@ export function installFastraVisualBridge() {
       window.addEventListener('pagehide', event => {
         if (event.persisted) return;
         clearPendingEmitTimer();
+        stopDragAutoScroll();
         tables?.destroy();
         view?.destroy();
         tables = null;
         view = null;
       });
       // Synthetische AppKit-Drag-Events kommen in WebKit oft mit `buttons === 0` an;
-      // ProseMirror bricht `MouseDown.move` dann sofort ab, deshalb hier nachführen.
-      document.addEventListener(
+      // ProseMirror bricht `MouseDown.move` dann sofort ab. Gleichzeitig steuert
+      // dieser Capture-Handler am oberen/unteren Rand ein ruhiges Auto-Scrollen,
+      // damit `posAtCoords` bei negativen/Rand-Koordinaten nicht springt oder stoppt.
+      window.addEventListener(
         'mousemove',
         e => {
-          if (!selectingWithMouse || fenced || composing || domObserverPausedForOversizedTable || !view || !root) return;
+          if (!selectingWithMouse || fenced || composing || domObserverPausedForOversizedTable || !view || !root) {
+            stopDragAutoScroll();
+            return;
+          }
+          mouseDragLast = { x: e.clientX, y: e.clientY };
           const vh = window.innerHeight || 0;
-          if (lastPointerDown && vh > 48 && (e.clientY < 24 || e.clientY > vh - 24)) {
+          const EDGE_ZONE = 44;
+          const inEdgeZone = vh > EDGE_ZONE * 2 && (e.clientY < EDGE_ZONE || e.clientY > vh - EDGE_ZONE);
+          if (lastPointerDown && inEdgeZone) {
             lastPointerDown.draggingOutside = true;
           }
           if (e.buttons !== 0) {
             mouseDragHadButtons = true;
+            if (!mouseDragMoved && mouseDragStart && Math.hypot(e.clientX - mouseDragStart.x, e.clientY - mouseDragStart.y) >= 4) {
+              mouseDragMoved = true;
+            }
+            if (mouseDragMoved && inEdgeZone) {
+              startDragAutoScroll();
+              if (e.clientY < 8 || e.clientY > vh - 8) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                const scrollHeight = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
+                const maxScroll = Math.max(0, scrollHeight - vh);
+                extendDragSelectionAtEdge(e.clientY < 8 ? -1 : 1, window.scrollY || 0, maxScroll);
+              }
+            } else {
+              stopDragAutoScroll();
+            }
             return;
           }
           if (mouseDragHadButtons) {
@@ -1357,6 +1521,17 @@ export function installFastraVisualBridge() {
           if (mouseDragAnchor === null || !mouseDragStart) return;
           if (!mouseDragMoved && Math.hypot(e.clientX - mouseDragStart.x, e.clientY - mouseDragStart.y) < 4) return;
           mouseDragMoved = true;
+          if (inEdgeZone) {
+            startDragAutoScroll();
+            if (e.clientY < 8 || e.clientY > vh - 8) {
+              const scrollHeight = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
+              const maxScroll = Math.max(0, scrollHeight - vh);
+              extendDragSelectionAtEdge(e.clientY < 8 ? -1 : 1, window.scrollY || 0, maxScroll);
+              return;
+            }
+          } else {
+            stopDragAutoScroll();
+          }
           try {
             const head = view.posAtCoords({ left: e.clientX, top: e.clientY });
             if (!head || typeof head.pos !== 'number') return;
@@ -1374,14 +1549,22 @@ export function installFastraVisualBridge() {
         true
       );
       const finishMouseSelection = () => {
+        stopDragAutoScroll();
         if (selectingWithMouse) {
-          const didSyntheticDrag = mouseDragMoved;
+          const didSyntheticDrag = mouseDragMoved && !mouseDragHadButtons;
+          const didEdgeScroll = mouseDragDidEdgeScroll;
           selectingWithMouse = false;
           mouseDragAnchor = null;
           mouseDragStart = null;
+          mouseDragLast = null;
           mouseDragMoved = false;
+          mouseDragHadButtons = false;
+          mouseDragDidEdgeScroll = false;
+          if (didEdgeScroll) {
+            try { view?.input?.mouseDown?.done?.(); } catch (_) {}
+          }
           if (tables) tables.selectingWithMouse = false;
-          if (didSyntheticDrag) {
+          if (didSyntheticDrag || didEdgeScroll) {
             syncProseMirrorSelectionToDOM({ force: true });
           } else if (!(view?.state?.selection instanceof NodeSelection)) {
             syncDOMSelectionToProseMirror();
@@ -1389,7 +1572,7 @@ export function installFastraVisualBridge() {
           reportTableContext();
           requestAnimationFrame(() => {
             if (!selectingWithMouse && !fenced && !composing && !domObserverPausedForOversizedTable) {
-              if (didSyntheticDrag) {
+              if (didSyntheticDrag || didEdgeScroll) {
                 syncProseMirrorSelectionToDOM({ force: true });
               } else if (!(view?.state?.selection instanceof NodeSelection)) {
                 syncDOMSelectionToProseMirror();
@@ -1399,9 +1582,17 @@ export function installFastraVisualBridge() {
           });
         }
       };
+      window.addEventListener('mouseup', finishMouseSelection, true);
       document.addEventListener('mouseup', finishMouseSelection, true);
       document.addEventListener('pointercancel', finishMouseSelection, true);
-      document.documentElement.addEventListener('mouseleave', finishMouseSelection);
+      document.documentElement.addEventListener('mouseleave', e => {
+        if (!selectingWithMouse) return;
+        // Ziehen über den oberen/unteren Fensterrand bei gedrückter Maustaste
+        // darf die laufende Auswahl und das Auto-Scrollen nicht abbrechen.
+        if (e.buttons === 0 && mouseDragHadButtons) {
+          finishMouseSelection();
+        }
+      });
       document.addEventListener('selectionchange', () => {
         if (initializing || fenced || composing || selectingWithMouse || domObserverPausedForOversizedTable || !view || !root) return;
         if (view.state.selection instanceof NodeSelection) return;
@@ -1937,11 +2128,12 @@ export function installFastraVisualBridge() {
       }
     },
     inspectClipboardHTML(html) {
-      const cleaned = inspectAndCleanClipboardHTML(html, true, document);
+      const tempOpaque = Object.create(null);
+      const cleaned = inspectAndCleanClipboardHTML(html, true, document, { opaqueSources: tempOpaque });
       if (cleaned.ok && cleaned.images.length) {
         const nodes = parseHTMLToNodes(cleaned.html, { schema, ownerDocument: document });
         const doc = schema.nodes.doc.create(null, nodes.length ? nodes : undefined);
-        const markdown = serializeDocument(doc, { contexts: new Map(), originals: new Map(), opaqueSources });
+        const markdown = serializeDocument(doc, { contexts: new Map(), originals: new Map(), opaqueSources: { ...opaqueSources, ...tempOpaque } });
         return {
           ok: true,
           markdown,
@@ -1952,13 +2144,14 @@ export function installFastraVisualBridge() {
       return cleaned;
     },
     insertClipboardHTML(key, html) {
-      const cleaned = inspectAndCleanClipboardHTML(html, false, document);
+      const pastedOpaque = Object.create(null);
+      const cleaned = inspectAndCleanClipboardHTML(html, false, document, { opaqueSources: pastedOpaque });
       if (!cleaned.ok) {
         bookmarks.delete(key);
         return cleaned;
       }
       return {
-        ok: window.fastraVisual.insertBookmarked(key, cleaned.html, {}, null, [], false),
+        ok: window.fastraVisual.insertBookmarked(key, cleaned.html, pastedOpaque, null, [], false),
         reason: 'stale'
       };
     },

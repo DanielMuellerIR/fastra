@@ -7094,4 +7094,101 @@ extension MarkdownVisualTests {
             #expect(checked == true)
         }
     }
+
+    @Test("Eingefügte HTML-Tabelle aus Fremd-App wird als GFM-Tabelle ohne Speicherwarnung gespeichert")
+    @MainActor
+    func pastedExternalHTMLTableBecomesGFMWithoutSaveWarning() async throws {
+        let directory = testTemporaryDirectory().appendingPathComponent("visual-paste-table-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("labor.md")
+        let source = "## Beispiel-Testwerte\n\nEinleitung\n"
+        try source.write(to: file, atomically: true, encoding: .utf8)
+
+        let (workspace, coordinator, web, window) = try await editor(source, documentURL: file)
+        defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close(); withExtendedLifetime(coordinator) {} }
+
+        let pastedHTML = """
+        <p>Diese <strong>fiktiven Testwerte</strong> wurden akzeptiert:</p>
+        <table><thead><tr><th>Analyt</th><th align="right">Result A</th><th>Einheit</th></tr></thead><tbody><tr><td>Kreatinin</td><td align="right"><code>72.3</code></td><td><code>µmol/L</code></td></tr></tbody></table>
+        """
+        _ = try await web.callAsyncJavaScript(
+            """
+            const root = document.getElementById('fastra-visual');
+            const p = root.querySelector('p');
+            const r = document.createRange();
+            r.selectNodeContents(p);
+            r.collapse(false);
+            getSelection().removeAllRanges();
+            getSelection().addRange(r);
+            const ev = new Event('paste', { bubbles: true, cancelable: true });
+            Object.defineProperty(ev, 'clipboardData', {
+                value: {
+                    getData(type) { return type === 'text/html' ? html : ''; },
+                    files: []
+                }
+            });
+            root.dispatchEvent(ev);
+            window.fastraVisual.flush();
+            """,
+            arguments: ["html": pastedHTML],
+            in: nil, contentWorld: .page
+        )
+        try #require(await waitUntil { workspace.activeTab?.content.contains("| Kreatinin |") == true })
+        let md = try #require(workspace.activeTab?.content)
+        #expect(md.contains("| Analyt | Result A | Einheit |"))
+        #expect(md.contains("| --- | ---: | --- |"))
+        #expect(!md.contains("<table>"))
+
+        let rendered = MarkdownVisualDocument.render(md, documentURL: file).fragment.html
+        let outcome = try await web.callAsyncJavaScript(
+            """
+            window.fastraVisual.flush();
+            const rep = window.fastraVisual.diagnosticReport(false);
+            const res = window.fastraVisual.inspectAppearance(rep.session, rep.revision, html);
+            return res ? res.outcome : 'nil';
+            """,
+            arguments: ["html": rendered],
+            in: nil, contentWorld: .page
+        ) as? String
+        #expect(outcome == "ok")
+    }
+
+    @Test("Einfügen von Fastra-WYSIWYG-Markdown in leeren Tab erhält Markdown-Format und WYSIWYG-Vorgabe")
+    @MainActor
+    func pasteFastraMarkdownIntoEmptyTabPreservesMarkdownAndVisualDefault() throws {
+        let suite = "fastra-tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: MarkdownEditingMode.defaultsKey)
+
+        let workspace = Workspace(defaults: defaults)
+        let tab = EditorTab(title: "Unbenannt", path: "—")
+        workspace.tabs = [tab]
+        workspace.activeTabID = tab.id
+
+        let pasteboard = NSPasteboard(name: .init("fastra-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let markdown = "# Überschrift\n\nText mit **Fett** und `Code`.\n"
+        let payload = try JSONSerialization.data(withJSONObject: ["markdown": markdown])
+        pasteboard.clearContents()
+        pasteboard.declareTypes([.string, MarkdownVisualCoordinator.clipboardType], owner: nil)
+        pasteboard.setString("Überschrift\n\nText mit Fett und Code.", forType: .string)
+        pasteboard.setData(payload, forType: MarkdownVisualCoordinator.clipboardType)
+
+        let textView = TextView(string: "")
+        textView.fastraPasteboardOverride = pasteboard
+        textView.fastraBeforePaste = { [weak workspace, weak textView] pb in
+            guard let workspace, let textView else { return false }
+            return MainActor.assumeIsolated {
+                workspace.pasteFastraMarkdownIfEligible(from: pb, into: textView)
+            }
+        }
+        textView.paste(NSObject())
+
+        #expect(textView.string == markdown)
+        #expect(workspace.activeTab?.content == markdown)
+        #expect(workspace.activeTabIsMarkdown)
+        #expect(workspace.activeMarkdownIsVisual)
+    }
 }

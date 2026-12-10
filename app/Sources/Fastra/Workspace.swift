@@ -4443,6 +4443,43 @@ final class Workspace: ObservableObject {
         tabs[index].contentDetectedFormat = format
     }
 
+    /// Übernimmt beim Einfügen aus Fastras eigenem WYSIWYG-Editor (`application/x-fastra-markdown`)
+    /// das echte Markdown statt des unformatierten Plain-Text-Fallbacks. In einem leeren
+    /// unbenannten Tab wird Markdown sofort erkannt und der konfigurierte Standardmodus
+    /// (bei WYSIWYG-Vorgabe also direkt wieder WYSIWYG) beibehalten.
+    @MainActor
+    func pasteFastraMarkdownIfEligible(from pasteboard: NSPasteboard, into textView: TextView) -> Bool {
+        guard activeViewMode == .text,
+              let idx = activeTabIndex,
+              textView.selectionManager.textSelections.count <= 1,
+              let data = pasteboard.data(forType: MarkdownVisualCoordinator.clipboardType),
+              let package = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+              let markdown = package["markdown"], !markdown.isEmpty else {
+            return false
+        }
+        let tab = tabs[idx]
+        let isEmptyUntitledAuto = tab.url == nil
+            && tab.content.isEmpty
+            && Self.isEligibleForContentDetection(tab)
+            && DocumentFormatResolver.resolve(tab: tab).id == .plainText
+        let isMarkdownSource = activeTabIsMarkdown && !activeMarkdownIsVisual
+        guard isEmptyUntitledAuto || isMarkdownSource else { return false }
+
+        if textView.selectionManager.textSelections.isEmpty {
+            textView.selectionManager.setSelectedRange(NSRange(location: 0, length: 0))
+        }
+        textView.insertText(markdown, replacementRange: NSRange(location: NSNotFound, length: 0))
+        if isEmptyUntitledAuto, let currentIdx = tabs.firstIndex(where: { $0.id == tab.id }) {
+            // Inhalt synchron vor dem Moduswechsel übernehmen, damit eine direkt
+            // aktivierte WYSIWYG-Ansicht sofort das eingefügte Markdown lädt.
+            activeTabContent.wrappedValue = textView.string
+            tabs[currentIdx].contentDetectedLanguage = Self.grammarForDetectedFormat(.markdown)
+            tabs[currentIdx].contentDetectedFormat = .markdown
+            tabs[currentIdx].markdownVisualOverride = nil
+        }
+        return true
+    }
+
     /// Grammatik-Zuordnung der erkannten Formate. XML nutzt bewusst die
     /// HTML-Grammatik — CodeEditLanguages bündelt keine eigene XML-Grammatik
     /// (gleiche Entscheidung wie beim Endungs-Mapping in `EditorView`).

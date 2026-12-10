@@ -13,7 +13,7 @@ mod code_gui_test;
 mod math_gui_test;
 #[cfg(debug_assertions)]
 mod autolink_gui_test;
-mod clipboard;
+pub(crate) mod clipboard;
 mod transfer;
 mod images;
 mod image_watch;

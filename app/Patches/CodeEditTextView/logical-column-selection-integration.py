@@ -93,6 +93,17 @@ replace_once(
 ''',
 )
 replace_once(
+    text_view,
+    'public var fastraBeforePaste:',
+    '    public var fastraPasteboardOverride: NSPasteboard?\n',
+    '''    public var fastraPasteboardOverride: NSPasteboard?
+
+    // Optionaler Hook vor dem Einfügen (z. B. Übernahme von `application/x-fastra-markdown`
+    // aus Fastras WYSIWYG-Ansicht in neue unbenannte oder Markdown-Quelltext-Tabs).
+    public var fastraBeforePaste: ((NSPasteboard) -> Bool)?
+''',
+)
+replace_once(
     copy_paste,
     '        let pasteboard = fastraPasteboard',
     '''        NSPasteboard.general.clearContents()
@@ -106,6 +117,17 @@ replace_once(
     '        guard let stringContents = fastraPasteboard.string(forType: .string)',
     '        guard let stringContents = NSPasteboard.general.string(forType: .string)',
     '        guard let stringContents = fastraPasteboard.string(forType: .string)',
+)
+replace_once(
+    copy_paste,
+    'if fastraBeforePaste?(fastraPasteboard) == true',
+    '''    @objc open func paste(_ sender: AnyObject) {
+        guard let stringContents = fastraPasteboard.string(forType: .string) else { return }''',
+    '''    @objc open func paste(_ sender: AnyObject) {
+        if fastraBeforePaste?(fastraPasteboard) == true {
+            return
+        }
+        guard let stringContents = fastraPasteboard.string(forType: .string) else { return }''',
 )
 replace_once(
     select,

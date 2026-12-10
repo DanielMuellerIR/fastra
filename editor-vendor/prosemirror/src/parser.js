@@ -419,20 +419,151 @@ function replaceStyledInline(node, tags, ownerDocument) {
   node.replaceWith(content);
 }
 
+function normalizedTableAlign(node) {
+  const raw = (node.getAttribute('align') || node.style?.textAlign || '').trim().toLowerCase();
+  if (raw === 'left' || raw === 'center' || raw === 'right') return raw;
+  return null;
+}
+
+function nextOpaquePasteKey(opaqueSources) {
+  let key = '';
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const rand = (typeof crypto !== 'undefined' && crypto.getRandomValues)
+      ? Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(16)).join('')
+      : Math.random().toString(16).slice(2) + Math.random().toString(16).slice(2);
+    key = `paste-table-${rand}`;
+    if (!opaqueSources || !(key in opaqueSources)) return key;
+  }
+  return `paste-table-${Date.now()}`;
+}
+
+const SAFE_OPAQUE_TABLE_TAGS = new Set([
+  'TABLE', 'CAPTION', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'TD', 'COLGROUP', 'COL',
+  'P', 'DIV', 'BR', 'STRONG', 'B', 'EM', 'I', 'MARK', 'DEL', 'S', 'STRIKE',
+  'U', 'INS', 'SMALL', 'SUB', 'SUP', 'KBD', 'SAMP', 'VAR', 'Q', 'CITE',
+  'CODE', 'A', 'SPAN', 'UL', 'OL', 'LI', 'IMG'
+]);
+
+function stripDisallowedTagsInSubtree(rootEl) {
+  for (const el of Array.from(rootEl.querySelectorAll('*'))) {
+    if (!SAFE_OPAQUE_TABLE_TAGS.has(el.tagName)) {
+      el.remove();
+    }
+  }
+}
+
+/**
+ * Überführt eingefügte HTML-Tabellen aus Fremdanwendungen (z. B. Browser, ChatGPT)
+ * in normierte GFM-Tabellen (`data-md-table="gfm"`), sofern sie ohne Zellverbund,
+ * ohne `<caption>` und innerhalb der Tabellengrenzen darstellbar sind. Komplexe
+ * verbundene, betitelte oder verschachtelte HTML-Tabellen werden bereinigt und
+ * direkt als geschützter Block (`data-md-opaque`) gekapselt, damit Anzeige und
+ * gespeichertes Markdown von Beginn an übereinstimmen.
+ */
+function normalizePastedTables(container, ownerDocument, { opaqueSources = null } = {}) {
+  const tables = Array.from(container.querySelectorAll('table')).filter(
+    table => !table.parentElement?.closest('table,[data-md-opaque],[data-tex]')
+  );
+  for (const table of tables) {
+    table.querySelectorAll('th,td').forEach(cell => {
+      if (cell.getAttribute('colspan') === '1') cell.removeAttribute('colspan');
+      if (cell.getAttribute('rowspan') === '1') cell.removeAttribute('rowspan');
+    });
+    const rows = Array.from(table.querySelectorAll('tr')).filter(tr => tr.closest('table') === table);
+    const hasNestedTable = !!table.querySelector('table');
+    const hasCaption = Array.from(table.children).some(
+      child => child.tagName === 'CAPTION' && (child.textContent || '').trim().length > 0
+    );
+    const hasMerged = Array.from(table.querySelectorAll('th,td')).some(cell => {
+      if (cell.closest('table') !== table) return false;
+      const cs = cell.getAttribute('colspan');
+      const rs = cell.getAttribute('rowspan');
+      return (cs !== null && (Number(cs) === 0 || Number(cs) > 1)) || (rs !== null && (Number(rs) === 0 || Number(rs) > 1));
+    });
+    const rowCells = rows.map(tr => Array.from(tr.children).filter(c => c.tagName === 'TH' || c.tagName === 'TD'));
+    const maxCols = rowCells.reduce((m, cells) => Math.max(m, cells.length), 0);
+    const canBeGfm =
+      !hasNestedTable &&
+      !hasCaption &&
+      !hasMerged &&
+      rows.length >= 1 &&
+      rows.length <= 1000 &&
+      maxCols >= 1 &&
+      maxCols <= 100 &&
+      rows.length * maxCols <= 10000;
+
+    if (canBeGfm) {
+      const colAligns = Array.from({ length: maxCols }, (_, col) => {
+        for (let r = 0; r < rowCells.length; r++) {
+          const cell = rowCells[r][col];
+          const align = cell ? normalizedTableAlign(cell) : null;
+          if (align) return align;
+        }
+        return null;
+      });
+      const cleanTable = ownerDocument.createElement('table');
+      cleanTable.setAttribute('data-md-table', 'gfm');
+      const thead = ownerDocument.createElement('thead');
+      const headTr = ownerDocument.createElement('tr');
+      for (let col = 0; col < maxCols; col++) {
+        const th = ownerDocument.createElement('th');
+        const src = rowCells[0][col];
+        if (src) {
+          while (src.firstChild) th.appendChild(src.firstChild);
+        }
+        if (colAligns[col]) th.setAttribute('align', colAligns[col]);
+        headTr.appendChild(th);
+      }
+      thead.appendChild(headTr);
+      cleanTable.appendChild(thead);
+
+      if (rowCells.length > 1) {
+        const tbody = ownerDocument.createElement('tbody');
+        for (let r = 1; r < rowCells.length; r++) {
+          const tr = ownerDocument.createElement('tr');
+          for (let col = 0; col < maxCols; col++) {
+            const td = ownerDocument.createElement('td');
+            const src = rowCells[r][col];
+            if (src) {
+              while (src.firstChild) td.appendChild(src.firstChild);
+            }
+            if (colAligns[col]) td.setAttribute('align', colAligns[col]);
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+        }
+        cleanTable.appendChild(tbody);
+      }
+      table.replaceWith(cleanTable);
+    } else if (opaqueSources) {
+      stripDisallowedTagsInSubtree(table);
+      const key = nextOpaquePasteKey(opaqueSources);
+      opaqueSources[key] = table.outerHTML;
+      const section = ownerDocument.createElement('section');
+      section.setAttribute('data-md-opaque', key);
+      section.setAttribute('contenteditable', 'false');
+      section.appendChild(table.cloneNode(true));
+      table.replaceWith(section);
+    }
+  }
+}
+
 /**
  * Bereinigt eingefügtes HTML aus der System-Zwischenablage (Fremdquellen).
  */
-export function sanitizePasteHTML(html, ownerDocument = document) {
+export function sanitizePasteHTML(html, ownerDocument = document, { opaqueSources = null } = {}) {
   const template = ownerDocument.createElement('template');
   template.innerHTML = html || '';
-  template.content.querySelectorAll('script,style,iframe,object,embed,svg,math,link,meta,template').forEach(n => n.remove());
+  template.content.querySelectorAll('script,style,iframe,object,embed,svg,math,link,meta,template,base,form,input,button,textarea,select,option,audio,video,source,track,picture,noscript,frame,frameset,applet,canvas,dialog').forEach(n => n.remove());
   template.content.querySelectorAll('*').forEach(n => {
     const language = n.tagName === 'CODE' ? n.className.match(/(?:^|\s)language-([\w+-]+)(?=\s|$)/)?.[1] : null;
     const styles = inlineClipboardStyles(n);
+    const cellAlign = (n.tagName === 'TH' || n.tagName === 'TD') ? normalizedTableAlign(n) : null;
 
     for (const a of Array.from(n.attributes)) {
       if (!ALLOWED_PASTE_ATTRS.has(a.name)) n.removeAttribute(a.name);
     }
+    if (cellAlign && !n.hasAttribute('align')) n.setAttribute('align', cellAlign);
     if (language) n.className = 'language-' + language;
     if (n.tagName === 'IMG') {
       const src = clipboardURL(n.getAttribute('src') || '', /^https?:\/\//i, true);
@@ -449,6 +580,7 @@ export function sanitizePasteHTML(html, ownerDocument = document) {
     }
     if (styles.length) replaceStyledInline(n, styles, ownerDocument);
   });
+  normalizePastedTables(template.content, ownerDocument, { opaqueSources });
   return template.innerHTML;
 }
 
@@ -456,7 +588,7 @@ export function sanitizePasteHTML(html, ownerDocument = document) {
  * Prüft und bereinigt HTML für Fastras Linux-/native Clipboard-Brücke
  * inklusive eingebetteter Data-URL-Bilder.
  */
-export function inspectAndCleanClipboardHTML(html, collectImages = false, ownerDocument = document) {
+export function inspectAndCleanClipboardHTML(html, collectImages = false, ownerDocument = document, { opaqueSources = null } = {}) {
   const images = [];
   if (new TextEncoder().encode(html || '').length > 2097152) return { ok: false, reason: 'size' };
   const template = ownerDocument.createElement('template');
@@ -493,6 +625,7 @@ export function inspectAndCleanClipboardHTML(html, collectImages = false, ownerD
       node.setAttribute('href', href);
     }
     const styles = inlineClipboardStyles(node);
+    const cellAlign = (node.tagName === 'TH' || node.tagName === 'TD') ? normalizedTableAlign(node) : null;
 
     for (const attr of Array.from(node.attributes)) {
       const permitted = (node.tagName === 'A' && (attr.name === 'href' || attr.name === 'title'))
@@ -500,11 +633,13 @@ export function inspectAndCleanClipboardHTML(html, collectImages = false, ownerD
         || ((node.tagName === 'TH' || node.tagName === 'TD') && (attr.name === 'align' || attr.name === 'colspan' || attr.name === 'rowspan'));
       if (!permitted) node.removeAttribute(attr.name);
     }
+    if (cellAlign && !node.hasAttribute('align')) node.setAttribute('align', cellAlign);
 
     if (node.tagName === 'SPAN' || node.tagName === 'FONT') {
       replaceStyledInline(node, styles, ownerDocument);
     }
   }
 
+  normalizePastedTables(template.content, ownerDocument, { opaqueSources });
   return { ok: true, html: template.innerHTML, images };
 }

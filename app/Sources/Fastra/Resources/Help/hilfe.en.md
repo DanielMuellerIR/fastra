@@ -944,7 +944,10 @@ this extra search.
 
 When you paste a recognizable Markdown table into an empty untitled tab with
 automatic format selection, Fastra keeps the pasted text in source mode and
-suggests `.md` when you save. Simple lists, isolated pipe characters and
+suggests `.md` when you save. Content copied from Fastra's WYSIWYG view retains
+its real Markdown when pasted into an empty untitled tab or a Markdown source
+tab; an empty tab detects Markdown immediately and uses your configured default
+mode. Simple lists, isolated pipe characters and
 tab-separated tables leave the format as plain text. You can choose `.md` in the
 save dialog yourself. Fastra preserves the source text, and you can switch to
 visual editing afterward. On Linux, Fastra also recognizes tables pasted with a

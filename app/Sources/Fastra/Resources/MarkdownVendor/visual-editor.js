@@ -12875,7 +12875,11 @@
       parseDOM: [{
         tag: "table",
         getAttrs(dom) {
-          const hasMerged = !!dom.querySelector("[colspan],[rowspan],table");
+          const hasMerged = !!dom.querySelector("table") || Array.from(dom.querySelectorAll("[colspan],[rowspan]")).some((el) => {
+            const cs = el.getAttribute("colspan");
+            const rs = el.getAttribute("rowspan");
+            return cs !== null && (Number(cs) === 0 || Number(cs) > 1) || rs !== null && (Number(rs) === 0 || Number(rs) > 1);
+          });
           const gfm = dom.getAttribute("data-md-table") === "gfm" && !hasMerged;
           return {
             ...readBlockOrigin(dom),
@@ -13629,16 +13633,156 @@
     }
     node.replaceWith(content);
   }
-  function sanitizePasteHTML(html, ownerDocument = document) {
+  function normalizedTableAlign(node) {
+    const raw = (node.getAttribute("align") || node.style?.textAlign || "").trim().toLowerCase();
+    if (raw === "left" || raw === "center" || raw === "right") return raw;
+    return null;
+  }
+  function nextOpaquePasteKey(opaqueSources) {
+    let key = "";
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const rand = typeof crypto !== "undefined" && crypto.getRandomValues ? Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(16)).join("") : Math.random().toString(16).slice(2) + Math.random().toString(16).slice(2);
+      key = `paste-table-${rand}`;
+      if (!opaqueSources || !(key in opaqueSources)) return key;
+    }
+    return `paste-table-${Date.now()}`;
+  }
+  var SAFE_OPAQUE_TABLE_TAGS = /* @__PURE__ */ new Set([
+    "TABLE",
+    "CAPTION",
+    "THEAD",
+    "TBODY",
+    "TFOOT",
+    "TR",
+    "TH",
+    "TD",
+    "COLGROUP",
+    "COL",
+    "P",
+    "DIV",
+    "BR",
+    "STRONG",
+    "B",
+    "EM",
+    "I",
+    "MARK",
+    "DEL",
+    "S",
+    "STRIKE",
+    "U",
+    "INS",
+    "SMALL",
+    "SUB",
+    "SUP",
+    "KBD",
+    "SAMP",
+    "VAR",
+    "Q",
+    "CITE",
+    "CODE",
+    "A",
+    "SPAN",
+    "UL",
+    "OL",
+    "LI",
+    "IMG"
+  ]);
+  function stripDisallowedTagsInSubtree(rootEl) {
+    for (const el of Array.from(rootEl.querySelectorAll("*"))) {
+      if (!SAFE_OPAQUE_TABLE_TAGS.has(el.tagName)) {
+        el.remove();
+      }
+    }
+  }
+  function normalizePastedTables(container, ownerDocument, { opaqueSources = null } = {}) {
+    const tables = Array.from(container.querySelectorAll("table")).filter(
+      (table) => !table.parentElement?.closest("table,[data-md-opaque],[data-tex]")
+    );
+    for (const table of tables) {
+      table.querySelectorAll("th,td").forEach((cell) => {
+        if (cell.getAttribute("colspan") === "1") cell.removeAttribute("colspan");
+        if (cell.getAttribute("rowspan") === "1") cell.removeAttribute("rowspan");
+      });
+      const rows = Array.from(table.querySelectorAll("tr")).filter((tr) => tr.closest("table") === table);
+      const hasNestedTable = !!table.querySelector("table");
+      const hasCaption = Array.from(table.children).some(
+        (child) => child.tagName === "CAPTION" && (child.textContent || "").trim().length > 0
+      );
+      const hasMerged = Array.from(table.querySelectorAll("th,td")).some((cell) => {
+        if (cell.closest("table") !== table) return false;
+        const cs = cell.getAttribute("colspan");
+        const rs = cell.getAttribute("rowspan");
+        return cs !== null && (Number(cs) === 0 || Number(cs) > 1) || rs !== null && (Number(rs) === 0 || Number(rs) > 1);
+      });
+      const rowCells = rows.map((tr) => Array.from(tr.children).filter((c) => c.tagName === "TH" || c.tagName === "TD"));
+      const maxCols = rowCells.reduce((m, cells) => Math.max(m, cells.length), 0);
+      const canBeGfm = !hasNestedTable && !hasCaption && !hasMerged && rows.length >= 1 && rows.length <= 1e3 && maxCols >= 1 && maxCols <= 100 && rows.length * maxCols <= 1e4;
+      if (canBeGfm) {
+        const colAligns = Array.from({ length: maxCols }, (_, col) => {
+          for (let r = 0; r < rowCells.length; r++) {
+            const cell = rowCells[r][col];
+            const align = cell ? normalizedTableAlign(cell) : null;
+            if (align) return align;
+          }
+          return null;
+        });
+        const cleanTable = ownerDocument.createElement("table");
+        cleanTable.setAttribute("data-md-table", "gfm");
+        const thead = ownerDocument.createElement("thead");
+        const headTr = ownerDocument.createElement("tr");
+        for (let col = 0; col < maxCols; col++) {
+          const th = ownerDocument.createElement("th");
+          const src = rowCells[0][col];
+          if (src) {
+            while (src.firstChild) th.appendChild(src.firstChild);
+          }
+          if (colAligns[col]) th.setAttribute("align", colAligns[col]);
+          headTr.appendChild(th);
+        }
+        thead.appendChild(headTr);
+        cleanTable.appendChild(thead);
+        if (rowCells.length > 1) {
+          const tbody = ownerDocument.createElement("tbody");
+          for (let r = 1; r < rowCells.length; r++) {
+            const tr = ownerDocument.createElement("tr");
+            for (let col = 0; col < maxCols; col++) {
+              const td = ownerDocument.createElement("td");
+              const src = rowCells[r][col];
+              if (src) {
+                while (src.firstChild) td.appendChild(src.firstChild);
+              }
+              if (colAligns[col]) td.setAttribute("align", colAligns[col]);
+              tr.appendChild(td);
+            }
+            tbody.appendChild(tr);
+          }
+          cleanTable.appendChild(tbody);
+        }
+        table.replaceWith(cleanTable);
+      } else if (opaqueSources) {
+        stripDisallowedTagsInSubtree(table);
+        const key = nextOpaquePasteKey(opaqueSources);
+        opaqueSources[key] = table.outerHTML;
+        const section = ownerDocument.createElement("section");
+        section.setAttribute("data-md-opaque", key);
+        section.setAttribute("contenteditable", "false");
+        section.appendChild(table.cloneNode(true));
+        table.replaceWith(section);
+      }
+    }
+  }
+  function sanitizePasteHTML(html, ownerDocument = document, { opaqueSources = null } = {}) {
     const template = ownerDocument.createElement("template");
     template.innerHTML = html || "";
-    template.content.querySelectorAll("script,style,iframe,object,embed,svg,math,link,meta,template").forEach((n) => n.remove());
+    template.content.querySelectorAll("script,style,iframe,object,embed,svg,math,link,meta,template,base,form,input,button,textarea,select,option,audio,video,source,track,picture,noscript,frame,frameset,applet,canvas,dialog").forEach((n) => n.remove());
     template.content.querySelectorAll("*").forEach((n) => {
       const language = n.tagName === "CODE" ? n.className.match(/(?:^|\s)language-([\w+-]+)(?=\s|$)/)?.[1] : null;
       const styles = inlineClipboardStyles(n);
+      const cellAlign = n.tagName === "TH" || n.tagName === "TD" ? normalizedTableAlign(n) : null;
       for (const a of Array.from(n.attributes)) {
         if (!ALLOWED_PASTE_ATTRS.has(a.name)) n.removeAttribute(a.name);
       }
+      if (cellAlign && !n.hasAttribute("align")) n.setAttribute("align", cellAlign);
       if (language) n.className = "language-" + language;
       if (n.tagName === "IMG") {
         const src = clipboardURL(n.getAttribute("src") || "", /^https?:\/\//i, true);
@@ -13655,9 +13799,10 @@
       }
       if (styles.length) replaceStyledInline(n, styles, ownerDocument);
     });
+    normalizePastedTables(template.content, ownerDocument, { opaqueSources });
     return template.innerHTML;
   }
-  function inspectAndCleanClipboardHTML(html, collectImages = false, ownerDocument = document) {
+  function inspectAndCleanClipboardHTML(html, collectImages = false, ownerDocument = document, { opaqueSources = null } = {}) {
     const images = [];
     if (new TextEncoder().encode(html || "").length > 2097152) return { ok: false, reason: "size" };
     const template = ownerDocument.createElement("template");
@@ -13693,14 +13838,17 @@
         node.setAttribute("href", href);
       }
       const styles = inlineClipboardStyles(node);
+      const cellAlign = node.tagName === "TH" || node.tagName === "TD" ? normalizedTableAlign(node) : null;
       for (const attr of Array.from(node.attributes)) {
         const permitted = node.tagName === "A" && (attr.name === "href" || attr.name === "title") || node.tagName === "OL" && attr.name === "start" || (node.tagName === "TH" || node.tagName === "TD") && (attr.name === "align" || attr.name === "colspan" || attr.name === "rowspan");
         if (!permitted) node.removeAttribute(attr.name);
       }
+      if (cellAlign && !node.hasAttribute("align")) node.setAttribute("align", cellAlign);
       if (node.tagName === "SPAN" || node.tagName === "FONT") {
         replaceStyledInline(node, styles, ownerDocument);
       }
     }
+    normalizePastedTables(template.content, ownerDocument, { opaqueSources });
     return { ok: true, html: template.innerHTML, images };
   }
 
@@ -18127,8 +18275,12 @@ $$`;
     let selectingWithMouse = false;
     let mouseDragAnchor = null;
     let mouseDragStart = null;
+    let mouseDragLast = null;
     let mouseDragMoved = false;
     let mouseDragHadButtons = false;
+    let mouseDragDidEdgeScroll = false;
+    let dragAutoScrollFrame = null;
+    let dragAutoScrollLastTime = 0;
     let lastPointerDown = null;
     let lastTrWasPointerOnly = false;
     let sourceReplacementEnabled = false;
@@ -18647,7 +18799,10 @@ $$`;
       lastReportedTableKey = null;
       mouseDragAnchor = null;
       mouseDragStart = null;
+      mouseDragLast = null;
       mouseDragMoved = false;
+      mouseDragDidEdgeScroll = false;
+      stopDragAutoScroll();
       if (view) {
         tables?.destroy?.();
         view.destroy();
@@ -18695,6 +18850,7 @@ $$`;
           return false;
         },
         handleScrollToSelection() {
+          if (selectingWithMouse) return true;
           if (lastTrWasPointerOnly && lastPointerDown && !lastPointerDown.draggingOutside) {
             return true;
           }
@@ -18767,7 +18923,7 @@ $$`;
                 insertPlainText(view.state.selection, plain || clipboardPlainText(html));
                 return true;
               }
-              const cleaned = sanitizePasteHTML(html, root.ownerDocument);
+              const cleaned = sanitizePasteHTML(html, root.ownerDocument, { opaqueSources });
               const slice2 = buildPasteSlice(cleaned);
               if (slice2) {
                 applyTransaction2(closeHistory(view.state.tr).replaceSelection(slice2).scrollIntoView(), { inputType: "insertFromPaste" });
@@ -19057,7 +19213,7 @@ $$`;
       const doc3 = root?.ownerDocument || document;
       const tpl = doc3.createElement("template");
       tpl.innerHTML = htmlString || "";
-      const hasBlocks = !!tpl.content.querySelector("h1,h2,h3,h4,h5,h6,ul,ol,li,blockquote,pre,hr,table,div");
+      const hasBlocks = !!tpl.content.querySelector("h1,h2,h3,h4,h5,h6,ul,ol,li,blockquote,pre,hr,table,div,section[data-md-opaque]");
       const pCount = tpl.content.querySelectorAll("p").length;
       const onlyMultiBreakParagraph = pCount === 1 && (() => {
         const p = tpl.content.querySelector("p");
@@ -19119,6 +19275,121 @@ $$`;
       else lastInputType = "";
       return ok;
     }
+    function stopDragAutoScroll() {
+      if (dragAutoScrollFrame !== null) {
+        cancelAnimationFrame(dragAutoScrollFrame);
+        dragAutoScrollFrame = null;
+      }
+      dragAutoScrollLastTime = 0;
+    }
+    function contentColumnX(rawX) {
+      const vw = window.innerWidth || 0;
+      const rootRect = root?.getBoundingClientRect?.();
+      if (!rootRect || rootRect.width <= 0) return Math.max(8, Math.min(Math.max(8, vw - 8), rawX));
+      const colWidth = Math.min(rootRect.width, 650);
+      const colLeft = rootRect.left + (rootRect.width - colWidth) / 2;
+      const minX = Math.max(8, colLeft + 12);
+      const maxX = Math.max(minX, Math.min(vw - 8, colLeft + colWidth - 12));
+      return Math.max(minX, Math.min(maxX, rawX));
+    }
+    function extendDragSelectionAtEdge(direction, scrollY, maxScroll) {
+      if (!view || !root || !mouseDragLast) return;
+      const doc3 = view.state.doc;
+      const vh = window.innerHeight || 0;
+      const anchorPos = typeof view.state.selection?.anchor === "number" ? view.state.selection.anchor : mouseDragAnchor;
+      if (typeof anchorPos !== "number") return;
+      let headPos = null;
+      if (direction < 0 && scrollY <= 0 && mouseDragLast.y <= 0) {
+        headPos = Selection.atStart(doc3).head;
+      } else if (direction > 0 && scrollY >= maxScroll && mouseDragLast.y >= vh) {
+        headPos = Selection.atEnd(doc3).head;
+      } else {
+        const safeX = contentColumnX(mouseDragLast.x);
+        const probes = direction < 0 ? [12, 26, 42] : [Math.max(8, vh - 12), Math.max(8, vh - 26), Math.max(8, vh - 42)];
+        for (const probeY of probes) {
+          try {
+            const hit = view.posAtCoords({ left: safeX, top: probeY });
+            if (hit && typeof hit.pos === "number") {
+              headPos = hit.pos;
+              break;
+            }
+          } catch (_) {
+          }
+        }
+        if (headPos === null) {
+          if (direction < 0 && scrollY <= 0) headPos = Selection.atStart(doc3).head;
+          else if (direction > 0 && scrollY >= maxScroll) headPos = Selection.atEnd(doc3).head;
+          else return;
+        }
+      }
+      const currentHead = view.state.selection.head;
+      if (direction < 0 && mouseDragLast.y <= 0 && headPos > currentHead) return;
+      if (direction > 0 && mouseDragLast.y >= vh && headPos < currentHead) return;
+      try {
+        const $anchor = doc3.resolve(Math.max(0, Math.min(anchorPos, doc3.content.size)));
+        const $head = doc3.resolve(Math.max(0, Math.min(headPos, doc3.content.size)));
+        const sel = TextSelection.between($anchor, $head);
+        if (!view.state.selection.eq(sel)) {
+          mouseDragDidEdgeScroll = true;
+          view.dispatch(view.state.tr.setSelection(sel).setMeta("pointer", true).setMeta("addToHistory", false));
+          syncProseMirrorSelectionToDOM({ force: true });
+        }
+      } catch (_) {
+      }
+    }
+    function startDragAutoScroll() {
+      if (dragAutoScrollFrame !== null) return;
+      dragAutoScrollLastTime = 0;
+      const EDGE_ZONE = 44;
+      const step = (now) => {
+        dragAutoScrollFrame = null;
+        if (!selectingWithMouse || !mouseDragLast || !view || !root || fenced || composing || domObserverPausedForOversizedTable) {
+          dragAutoScrollLastTime = 0;
+          return;
+        }
+        const vh = window.innerHeight || 0;
+        if (vh <= EDGE_ZONE * 2) {
+          dragAutoScrollLastTime = 0;
+          return;
+        }
+        const y = mouseDragLast.y;
+        let direction = 0;
+        let overshoot = 0;
+        if (y < EDGE_ZONE) {
+          direction = -1;
+          overshoot = EDGE_ZONE - y;
+        } else if (y > vh - EDGE_ZONE) {
+          direction = 1;
+          overshoot = y - (vh - EDGE_ZONE);
+        } else {
+          dragAutoScrollLastTime = 0;
+          return;
+        }
+        const dt = dragAutoScrollLastTime ? Math.min(0.05, Math.max(4e-3, (now - dragAutoScrollLastTime) / 1e3)) : 1 / 60;
+        dragAutoScrollLastTime = now;
+        const speedPxPerSec = Math.min(1800, 200 + overshoot * 14);
+        const scrollHeight = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
+        const maxScroll = Math.max(0, scrollHeight - vh);
+        const currentY = window.scrollY || 0;
+        let nextY = currentY + direction * speedPxPerSec * dt;
+        if (direction < 0) {
+          nextY = nextY <= 2 ? 0 : Math.max(0, nextY);
+        } else {
+          nextY = nextY >= maxScroll - 2 ? maxScroll : Math.min(maxScroll, nextY);
+        }
+        if (Math.abs(nextY - currentY) >= 0.5) {
+          window.scrollTo(window.scrollX || 0, nextY);
+        }
+        extendDragSelectionAtEdge(direction, nextY, maxScroll);
+        const atLimit = direction < 0 && nextY <= 0 || direction > 0 && nextY >= maxScroll;
+        if (!atLimit) {
+          dragAutoScrollFrame = requestAnimationFrame(step);
+        } else {
+          dragAutoScrollLastTime = 0;
+        }
+      };
+      dragAutoScrollFrame = requestAnimationFrame(step);
+    }
     function installDOMListeners(targetRoot) {
       if (!listenersInstalledOnRoot.has(targetRoot)) {
         listenersInstalledOnRoot.add(targetRoot);
@@ -19168,8 +19439,11 @@ $$`;
           if (e.button === 0) {
             selectingWithMouse = true;
             mouseDragStart = { x: e.clientX, y: e.clientY };
+            mouseDragLast = { x: e.clientX, y: e.clientY };
             mouseDragMoved = false;
             mouseDragHadButtons = false;
+            mouseDragDidEdgeScroll = false;
+            stopDragAutoScroll();
             try {
               const coords = view?.posAtCoords?.({ left: e.clientX, top: e.clientY });
               mouseDragAnchor = coords && typeof coords.pos === "number" ? coords.pos : null;
@@ -19195,6 +19469,7 @@ $$`;
           }
           if (!["Shift", "Alt", "Control", "Meta"].includes(event.key)) {
             lastPointerDown = null;
+            stopDragAutoScroll();
             if (selectingWithMouse) {
               selectingWithMouse = false;
               reportTableContext();
@@ -19207,21 +19482,43 @@ $$`;
         window.addEventListener("pagehide", (event) => {
           if (event.persisted) return;
           clearPendingEmitTimer();
+          stopDragAutoScroll();
           tables?.destroy();
           view?.destroy();
           tables = null;
           view = null;
         });
-        document.addEventListener(
+        window.addEventListener(
           "mousemove",
           (e) => {
-            if (!selectingWithMouse || fenced || composing || domObserverPausedForOversizedTable || !view || !root) return;
+            if (!selectingWithMouse || fenced || composing || domObserverPausedForOversizedTable || !view || !root) {
+              stopDragAutoScroll();
+              return;
+            }
+            mouseDragLast = { x: e.clientX, y: e.clientY };
             const vh = window.innerHeight || 0;
-            if (lastPointerDown && vh > 48 && (e.clientY < 24 || e.clientY > vh - 24)) {
+            const EDGE_ZONE = 44;
+            const inEdgeZone = vh > EDGE_ZONE * 2 && (e.clientY < EDGE_ZONE || e.clientY > vh - EDGE_ZONE);
+            if (lastPointerDown && inEdgeZone) {
               lastPointerDown.draggingOutside = true;
             }
             if (e.buttons !== 0) {
               mouseDragHadButtons = true;
+              if (!mouseDragMoved && mouseDragStart && Math.hypot(e.clientX - mouseDragStart.x, e.clientY - mouseDragStart.y) >= 4) {
+                mouseDragMoved = true;
+              }
+              if (mouseDragMoved && inEdgeZone) {
+                startDragAutoScroll();
+                if (e.clientY < 8 || e.clientY > vh - 8) {
+                  e.preventDefault();
+                  e.stopImmediatePropagation();
+                  const scrollHeight = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
+                  const maxScroll = Math.max(0, scrollHeight - vh);
+                  extendDragSelectionAtEdge(e.clientY < 8 ? -1 : 1, window.scrollY || 0, maxScroll);
+                }
+              } else {
+                stopDragAutoScroll();
+              }
               return;
             }
             if (mouseDragHadButtons) {
@@ -19231,6 +19528,17 @@ $$`;
             if (mouseDragAnchor === null || !mouseDragStart) return;
             if (!mouseDragMoved && Math.hypot(e.clientX - mouseDragStart.x, e.clientY - mouseDragStart.y) < 4) return;
             mouseDragMoved = true;
+            if (inEdgeZone) {
+              startDragAutoScroll();
+              if (e.clientY < 8 || e.clientY > vh - 8) {
+                const scrollHeight = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
+                const maxScroll = Math.max(0, scrollHeight - vh);
+                extendDragSelectionAtEdge(e.clientY < 8 ? -1 : 1, window.scrollY || 0, maxScroll);
+                return;
+              }
+            } else {
+              stopDragAutoScroll();
+            }
             try {
               const head = view.posAtCoords({ left: e.clientX, top: e.clientY });
               if (!head || typeof head.pos !== "number") return;
@@ -19249,14 +19557,25 @@ $$`;
           true
         );
         const finishMouseSelection = () => {
+          stopDragAutoScroll();
           if (selectingWithMouse) {
-            const didSyntheticDrag = mouseDragMoved;
+            const didSyntheticDrag = mouseDragMoved && !mouseDragHadButtons;
+            const didEdgeScroll = mouseDragDidEdgeScroll;
             selectingWithMouse = false;
             mouseDragAnchor = null;
             mouseDragStart = null;
+            mouseDragLast = null;
             mouseDragMoved = false;
+            mouseDragHadButtons = false;
+            mouseDragDidEdgeScroll = false;
+            if (didEdgeScroll) {
+              try {
+                view?.input?.mouseDown?.done?.();
+              } catch (_) {
+              }
+            }
             if (tables) tables.selectingWithMouse = false;
-            if (didSyntheticDrag) {
+            if (didSyntheticDrag || didEdgeScroll) {
               syncProseMirrorSelectionToDOM({ force: true });
             } else if (!(view?.state?.selection instanceof NodeSelection)) {
               syncDOMSelectionToProseMirror();
@@ -19264,7 +19583,7 @@ $$`;
             reportTableContext();
             requestAnimationFrame(() => {
               if (!selectingWithMouse && !fenced && !composing && !domObserverPausedForOversizedTable) {
-                if (didSyntheticDrag) {
+                if (didSyntheticDrag || didEdgeScroll) {
                   syncProseMirrorSelectionToDOM({ force: true });
                 } else if (!(view?.state?.selection instanceof NodeSelection)) {
                   syncDOMSelectionToProseMirror();
@@ -19274,9 +19593,15 @@ $$`;
             });
           }
         };
+        window.addEventListener("mouseup", finishMouseSelection, true);
         document.addEventListener("mouseup", finishMouseSelection, true);
         document.addEventListener("pointercancel", finishMouseSelection, true);
-        document.documentElement.addEventListener("mouseleave", finishMouseSelection);
+        document.documentElement.addEventListener("mouseleave", (e) => {
+          if (!selectingWithMouse) return;
+          if (e.buttons === 0 && mouseDragHadButtons) {
+            finishMouseSelection();
+          }
+        });
         document.addEventListener("selectionchange", () => {
           if (initializing || fenced || composing || selectingWithMouse || domObserverPausedForOversizedTable || !view || !root) return;
           if (view.state.selection instanceof NodeSelection) return;
@@ -19787,11 +20112,12 @@ $$`;
         }
       },
       inspectClipboardHTML(html) {
-        const cleaned = inspectAndCleanClipboardHTML(html, true, document);
+        const tempOpaque = /* @__PURE__ */ Object.create(null);
+        const cleaned = inspectAndCleanClipboardHTML(html, true, document, { opaqueSources: tempOpaque });
         if (cleaned.ok && cleaned.images.length) {
           const nodes2 = parseHTMLToNodes(cleaned.html, { schema, ownerDocument: document });
           const doc3 = schema.nodes.doc.create(null, nodes2.length ? nodes2 : void 0);
-          const markdown = serializeDocument(doc3, { contexts: /* @__PURE__ */ new Map(), originals: /* @__PURE__ */ new Map(), opaqueSources });
+          const markdown = serializeDocument(doc3, { contexts: /* @__PURE__ */ new Map(), originals: /* @__PURE__ */ new Map(), opaqueSources: { ...opaqueSources, ...tempOpaque } });
           return {
             ok: true,
             markdown,
@@ -19802,13 +20128,14 @@ $$`;
         return cleaned;
       },
       insertClipboardHTML(key, html) {
-        const cleaned = inspectAndCleanClipboardHTML(html, false, document);
+        const pastedOpaque = /* @__PURE__ */ Object.create(null);
+        const cleaned = inspectAndCleanClipboardHTML(html, false, document, { opaqueSources: pastedOpaque });
         if (!cleaned.ok) {
           bookmarks.delete(key);
           return cleaned;
         }
         return {
-          ok: window.fastraVisual.insertBookmarked(key, cleaned.html, {}, null, [], false),
+          ok: window.fastraVisual.insertBookmarked(key, cleaned.html, pastedOpaque, null, [], false),
           reason: "stale"
         };
       },

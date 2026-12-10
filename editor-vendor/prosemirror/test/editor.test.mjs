@@ -1269,3 +1269,119 @@ test('review regressions: untouched heading task survives unrelated edit, Mod sh
     assert.equal(api.markdown(), source);
   }
 });
+
+test('external HTML tables paste as GFM Markdown tables (or opaque_block when merged) with zero save mismatch', async t => {
+  // 1. Standard HTML table (e.g. from ChatGPT/browser) -> clean editable GFM Markdown table
+  {
+    const source = 'Vorher\n';
+    const html = '<div data-md-block="1"><p>Vorher</p></div>';
+    const { api, root, ...env } = await mountBridge(t, html, source, [{ id: 1, source }]);
+    const p = root.querySelector('p');
+    const r = env.document.createRange();
+    r.setStart(p.firstChild, p.firstChild.data.length);
+    r.collapse(true);
+    env.window.getSelection().removeAllRanges();
+    env.window.getSelection().addRange(r);
+    const pastedHTML = '<p>Werte:</p><table><thead><tr><th>Analyt</th><th align="right">Result A</th></tr></thead><tbody><tr><td>Kreatinin</td><td align="right"><code>72.3</code></td></tr></tbody></table>';
+    const pasteEv = new env.window.Event('paste', { bubbles: true, cancelable: true });
+    pasteEv.clipboardData = {
+      getData(type) {
+        if (type === 'text/html') return pastedHTML;
+        if (type === 'text/plain') return 'Werte:\nAnalyt\tResult A\nKreatinin\t72.3';
+        return '';
+      },
+      files: []
+    };
+    root.dispatchEvent(pasteEv);
+    const md = api.markdown();
+    assert.ok(md.includes('| Analyt | Result A |'), md);
+    assert.ok(md.includes('| --- | ---: |'), md);
+    assert.ok(md.includes('| Kreatinin | `72.3` |'), md);
+    assert.ok(!md.includes('<table>'), `Standard pasted table must not serialize as raw HTML: ${md}`);
+    assert.equal(root.querySelector('table')?.getAttribute('data-md-table'), 'gfm');
+  }
+
+  // 2. Merged HTML table (colspan/rowspan) -> opaque_block immediately so live == saved
+  {
+    const source = 'Vorher\n';
+    const html = '<div data-md-block="1"><p>Vorher</p></div>';
+    const { api, root, ...env } = await mountBridge(t, html, source, [{ id: 1, source }]);
+    const p = root.querySelector('p');
+    const r = env.document.createRange();
+    r.setStart(p.firstChild, p.firstChild.data.length);
+    r.collapse(true);
+    env.window.getSelection().removeAllRanges();
+    env.window.getSelection().addRange(r);
+    const mergedHTML = '<table><tr><th colspan="2">Gruppe</th></tr><tr><td>A</td><td>B</td></tr></table>';
+    const pasteEv = new env.window.Event('paste', { bubbles: true, cancelable: true });
+    pasteEv.clipboardData = {
+      getData(type) {
+        if (type === 'text/html') return mergedHTML;
+        return '';
+      },
+      files: []
+    };
+    root.dispatchEvent(pasteEv);
+    const md = api.markdown();
+    assert.ok(md.includes('colspan="2"'), md);
+    assert.ok(root.querySelector('section[data-md-opaque] table'), 'Merged HTML table must mount as opaque_block');
+  }
+
+  // 3. Review regressions: <base href> stripped, <caption> preserved, rowspan="0" treated as merged
+  {
+    const source = 'Vorher\n';
+    const html = '<div data-md-block="1"><p>Vorher</p></div>';
+    const { api, root, ...env } = await mountBridge(t, html, source, [{ id: 1, source }]);
+    const p = root.querySelector('p');
+    const r = env.document.createRange();
+    r.setStart(p.firstChild, p.firstChild.data.length);
+    r.collapse(true);
+    env.window.getSelection().removeAllRanges();
+    env.window.getSelection().addRange(r);
+    const evilMerged = '<table><caption>Wichtiger Titel</caption><tr><th rowspan="0">A<base href="https://evil.invalid/"></th><td>1</td></tr><tr><td>2</td></tr></table>';
+    const pasteEv = new env.window.Event('paste', { bubbles: true, cancelable: true });
+    pasteEv.clipboardData = {
+      getData(type) { return type === 'text/html' ? evilMerged : ''; },
+      files: []
+    };
+    root.dispatchEvent(pasteEv);
+    const md = api.markdown();
+    assert.ok(!md.includes('<base'), `Disallowed <base> tag must be stripped: ${md}`);
+    assert.equal(root.querySelector('base'), null);
+    assert.ok(md.includes('<caption>Wichtiger Titel</caption>'), `Caption must be preserved: ${md}`);
+    assert.ok(md.includes('rowspan="0"'), `rowspan="0" must stay merged in opaque_block: ${md}`);
+  }
+});
+
+test('mouseleave with held mouse button does not abort drag selection and top-edge drag selects to doc start', async t => {
+  const source = '# Titel\n\nAbsatz eins\n\nAbsatz zwei\n';
+  const html = '<div data-md-block="1"><h1>Titel</h1></div><div data-md-block="2"><p>Absatz eins</p></div><div data-md-block="3"><p>Absatz zwei</p></div>';
+  const { root, ...env } = await mountBridge(t, html, source, [
+    { id: 1, source: '# Titel\n\n' },
+    { id: 2, source: 'Absatz eins\n\n' },
+    { id: 3, source: 'Absatz zwei\n' }
+  ]);
+  Object.defineProperty(env.window, 'innerHeight', { value: 400, configurable: true });
+  Object.defineProperty(env.window, 'scrollY', { value: 0, configurable: true });
+  env.window.scrollTo = () => {};
+
+  const lastP = root.querySelectorAll('p')[1];
+  env.document.elementFromPoint = () => lastP;
+  env.window.getSelection().modify = () => {};
+  const r = env.document.createRange();
+  r.setStart(lastP.firstChild, lastP.firstChild.data.length);
+  r.collapse(true);
+  env.window.getSelection().removeAllRanges();
+  env.window.getSelection().addRange(r);
+  env.document.dispatchEvent(new env.window.Event('selectionchange'));
+
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 200, clientY: 320, bubbles: true }));
+  // Leaving document with mouse button still held must NOT end drag selection
+  env.document.documentElement.dispatchEvent(new env.window.MouseEvent('mouseleave', { buttons: 1, clientX: 200, clientY: -20 }));
+  env.window.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: 200, clientY: -20, bubbles: true }));
+  env.window.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, clientX: 200, clientY: -20, bubbles: true }));
+
+  const selText = env.window.getSelection().toString();
+  assert.ok(selText.includes('Titel'), `Dragging past top edge must reach doc start, got: ${JSON.stringify(selText)}`);
+  assert.ok(selText.includes('Absatz eins'), `Dragging from last block up must keep lower selection, got: ${JSON.stringify(selText)}`);
+});

@@ -184,6 +184,28 @@ pub(super) fn detect_pasted_markdown(doc: &Document, text: &str) {
         }
     }
 }
+
+pub(super) fn is_auto_untitled(doc: &Document) -> bool {
+    doc.snapshot.borrow().is_none()
+        && doc.buffer.language().is_none()
+        && doc
+            .editor_options
+            .borrow()
+            .as_ref()
+            .is_some_and(|state| state.choice.borrow().is_none())
+}
+
+pub(super) fn adopt_pasted_fastra_markdown(doc: &Document) {
+    if doc.snapshot.borrow().is_some() || doc.buffer.language().is_some() {
+        return;
+    }
+    let state = doc.editor_options.borrow().clone();
+    if let Some(state) = state.filter(|state| state.choice.borrow().is_none()) {
+        doc.markdown_detected.set(true);
+        doc.markdown_visual_override.set(None);
+        state.apply_language();
+    }
+}
 impl Drop for Options {
     fn drop(&mut self) {
         self.unwatch_window();
