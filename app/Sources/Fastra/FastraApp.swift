@@ -589,7 +589,7 @@ struct FastraApp: App {
             Button("Textbausteine…") { commandWorkspace?.openTextSnippets() }
                 .disabled(commandWorkspace?.canUseTextSnippets != true)
             Button("Gespeicherte Textabläufe…") { commandWorkspace?.presentTextWorkflows() }
-                .disabled(commandWorkspace?.activeTab?.isEditableTextDocument != true || commandWorkspace?.activeViewMode != .text)
+                .disabled(commandWorkspace?.activeTab?.isEditableTextDocument != true || commandWorkspace?.activeViewMode != .text || commandWorkspace?.activeMarkdownIsVisual == true)
             Divider()
             Button("Dokument formatieren") { postDocumentFormatting() }
                 .keyboardShortcut("f", modifiers: [.option, .shift])
@@ -614,87 +614,92 @@ struct FastraApp: App {
             }
             .disabled(commandWorkspace?.activeDocumentFormattingID == nil)
             Divider()
-            Button(TextOpKind.uppercase.title)  { postTextOp(.uppercase) }
-            Button(TextOpKind.lowercase.title)  { postTextOp(.lowercase) }
-            Button(TextOpKind.titlecase.title)  { postTextOp(.titlecase) }
-            Divider()
-            Button(TextOpKind.trimTrailing.title) { postTextOp(.trimTrailing) }
-            Button(TextOpKind.detab.title)        { postTextOp(.detab) }
-            Button(TextOpKind.entab.title)        { postTextOp(.entab) }
-            Divider()
-            // Texthygiene (BBEdit „Zap Gremlins" / „Straighten Quotes") —
-            // Steuerzeichen und geschwungene Anführungszeichen aus Logs/
-            // Exporten bereinigen, bevor man sucht/ersetzt.
-            Button(TextOpKind.zapGremlins.title)      { postTextOp(.zapGremlins) }
-            Button(TextOpKind.straightenQuotes.title) { postTextOp(.straightenQuotes) }
-            Button(TextOpKind.educateQuotes.title)    { postTextOp(.educateQuotes) }
-            // BBEdit „Convert Escape Sequences": \n/\xNN/\uNNNN/HTML-Entities/
-            // %NN in echte Zeichen auflösen — Texthygiene für Logs/Exporte.
-            Button(TextOpKind.convertEscapeSequences.title) { postTextOp(.convertEscapeSequences) }
-            Divider()
-            // Kein ⌘]/⌘[ als Kürzel: CodeEditTextView installiert einen
-            // eigenen keyDown-Monitor (wie bei CMD+F), der diese Kombis
-            // abfängt, bevor das SwiftUI-Command greift — der Shortcut wäre
-            // also tot/irreführend. Auslösung daher nur per Menü-Klick.
-            Button(TextOpKind.shiftRight.title) { postTextOp(.shiftRight) }
-            Button(TextOpKind.shiftLeft.title)  { postTextOp(.shiftLeft) }
-            Divider()
-            Button(TextOpKind.reverseLines.title)     { postTextOp(.reverseLines) }
-            Button(TextOpKind.removeBlankLines.title) { postTextOp(.removeBlankLines) }
-            Button(LineOperations.SortDirection.ascending.title) {
-                postLineSort(.ascending)
+            Group {
+                Button(TextOpKind.uppercase.title)  { postTextOp(.uppercase) }
+                Button(TextOpKind.lowercase.title)  { postTextOp(.lowercase) }
+                Button(TextOpKind.titlecase.title)  { postTextOp(.titlecase) }
+                Divider()
+                Button(TextOpKind.trimTrailing.title) { postTextOp(.trimTrailing) }
+                Button(TextOpKind.detab.title)        { postTextOp(.detab) }
+                Button(TextOpKind.entab.title)        { postTextOp(.entab) }
+                Divider()
+                // Texthygiene (BBEdit „Zap Gremlins" / „Straighten Quotes") —
+                // Steuerzeichen und geschwungene Anführungszeichen aus Logs/
+                // Exporten bereinigen, bevor man sucht/ersetzt.
+                Button(TextOpKind.zapGremlins.title)      { postTextOp(.zapGremlins) }
+                Button(TextOpKind.straightenQuotes.title) { postTextOp(.straightenQuotes) }
+                Button(TextOpKind.educateQuotes.title)    { postTextOp(.educateQuotes) }
+                // BBEdit „Convert Escape Sequences": \n/\xNN/\uNNNN/HTML-Entities/
+                // %NN in echte Zeichen auflösen — Texthygiene für Logs/Exporte.
+                Button(TextOpKind.convertEscapeSequences.title) { postTextOp(.convertEscapeSequences) }
+                Divider()
+                // Kein ⌘]/⌘[ als Kürzel: CodeEditTextView installiert einen
+                // eigenen keyDown-Monitor (wie bei CMD+F), der diese Kombis
+                // abfängt, bevor das SwiftUI-Command greift — der Shortcut wäre
+                // also tot/irreführend. Auslösung daher nur per Menü-Klick.
+                Button(TextOpKind.shiftRight.title) { postTextOp(.shiftRight) }
+                Button(TextOpKind.shiftLeft.title)  { postTextOp(.shiftLeft) }
+                Divider()
+                Button(TextOpKind.reverseLines.title)     { postTextOp(.reverseLines) }
+                Button(TextOpKind.removeBlankLines.title) { postTextOp(.removeBlankLines) }
+                Button(LineOperations.SortDirection.ascending.title) {
+                    postLineSort(.ascending)
+                }
+                Button(LineOperations.SortDirection.descending.title) {
+                    postLineSort(.descending)
+                }
+                Button(TextOpKind.joinLines.title)        { postTextOp(.joinLines) }
+                Button(TextOpKind.joinLinesTight.title)   { postTextOp(.joinLinesTight) }
+                Button(TextOpKind.prefixLines.title)      { postTextOp(.prefixLines) }
+                Button(TextOpKind.suffixLines.title)      { postTextOp(.suffixLines) }
+                // Zeilennummern (BBEdit „Add/Remove Line Numbers") — rechtsbündig,
+                // ein Trenner-Leerzeichen; Entfernen strippt die führende Nummer.
+                Button(TextOpKind.addLineNumbers.title)    { postTextOp(.addLineNumbers) }
+                Button(TextOpKind.removeLineNumbers.title) { postTextOp(.removeLineNumbers) }
+                Divider()
+                // Zeichen-/Wörter-Tauschen (BBEdit „Exchange Characters/Words") —
+                // wirkt am Cursor bzw. an den Selektions-Enden.
+                Button(TextOpKind.exchangeCharacters.title) { postTextOp(.exchangeCharacters) }
+                Button(TextOpKind.exchangeWords.title)      { postTextOp(.exchangeWords) }
+                Divider()
+                // Zeilen-Verarbeitung (BBEdit „Process Lines Containing" / „Process
+                // Duplicate Lines"): nach RegEx-Muster filtern bzw. Dubletten
+                // finden/entfernen — die RegEx-nahen Werkzeuge im „Text"-Menü.
+                Button(TextOpKind.keepLinesMatching.title)        { postTextOp(.keepLinesMatching) }
+                Button(TextOpKind.deleteLinesMatching.title)      { postTextOp(.deleteLinesMatching) }
+                Button(TextOpKind.keepDuplicateLines.title)       { postTextOp(.keepDuplicateLines) }
+                Button(TextOpKind.removeAllDuplicatedLines.title) { postTextOp(.removeAllDuplicatedLines) }
+                Divider()
+                // BBEdit „Hard Wrap": jede Zeile an Wortgrenzen auf eine feste
+                // Spaltenbreite umbrechen (Gegenstück zu „Zeilen verbinden").
+                Button(TextOpKind.hardWrap.title) { postTextOp(.hardWrap) }
+                Divider()
+                // Unicode-Gruppe (BBEdit Kap. 5 S. 156): Leerzeichen-Varianten
+                // vereinheitlichen, Diakritika entfernen, NFC/NFD-Normalisierung.
+                Button(TextOpKind.normalizeSpaces.title)   { postTextOp(.normalizeSpaces) }
+                Button(TextOpKind.stripDiacriticals.title) { postTextOp(.stripDiacriticals) }
+                Button(TextOpKind.precomposeUnicode.title) { postTextOp(.precomposeUnicode) }
+                Button(TextOpKind.decomposeUnicode.title)  { postTextOp(.decomposeUnicode) }
+                // Emoji-Darstellung: Zeichen wie ⏸
+                // sind laut Unicode Textzeichen und werden erst mit dem
+                // Variantenselektor U+FE0F überall farbig gezeigt.
+                Button(TextOpKind.addEmojiPresentation.title) {
+                    postTextOp(.addEmojiPresentation)
+                }
+                Button(TextOpKind.removeEmojiPresentation.title) {
+                    postTextOp(.removeEmojiPresentation)
+                }
+                Divider()
+                // 4D-Export-Transformation: Token-Suffixe kanonischer Exporte
+                // strippen bzw. Befehls- Token ergänzen (Konstanten-Nummern
+                // kennt keine öffentliche Quelle — der Titel sagt ehrlich
+                // „Befehls-Token").
+                Button(TextOpKind.fourDDetokenize.title)       { postTextOp(.fourDDetokenize) }
+                Button(TextOpKind.fourDTokenizeCommands.title) { postTextOp(.fourDTokenizeCommands) }
             }
-            Button(LineOperations.SortDirection.descending.title) {
-                postLineSort(.descending)
-            }
-            Button(TextOpKind.joinLines.title)        { postTextOp(.joinLines) }
-            Button(TextOpKind.joinLinesTight.title)   { postTextOp(.joinLinesTight) }
-            Button(TextOpKind.prefixLines.title)      { postTextOp(.prefixLines) }
-            Button(TextOpKind.suffixLines.title)      { postTextOp(.suffixLines) }
-            // Zeilennummern (BBEdit „Add/Remove Line Numbers") — rechtsbündig,
-            // ein Trenner-Leerzeichen; Entfernen strippt die führende Nummer.
-            Button(TextOpKind.addLineNumbers.title)    { postTextOp(.addLineNumbers) }
-            Button(TextOpKind.removeLineNumbers.title) { postTextOp(.removeLineNumbers) }
-            Divider()
-            // Zeichen-/Wörter-Tauschen (BBEdit „Exchange Characters/Words") —
-            // wirkt am Cursor bzw. an den Selektions-Enden.
-            Button(TextOpKind.exchangeCharacters.title) { postTextOp(.exchangeCharacters) }
-            Button(TextOpKind.exchangeWords.title)      { postTextOp(.exchangeWords) }
-            Divider()
-            // Zeilen-Verarbeitung (BBEdit „Process Lines Containing" / „Process
-            // Duplicate Lines"): nach RegEx-Muster filtern bzw. Dubletten
-            // finden/entfernen — die RegEx-nahen Werkzeuge im „Text"-Menü.
-            Button(TextOpKind.keepLinesMatching.title)        { postTextOp(.keepLinesMatching) }
-            Button(TextOpKind.deleteLinesMatching.title)      { postTextOp(.deleteLinesMatching) }
-            Button(TextOpKind.keepDuplicateLines.title)       { postTextOp(.keepDuplicateLines) }
-            Button(TextOpKind.removeAllDuplicatedLines.title) { postTextOp(.removeAllDuplicatedLines) }
-            Divider()
-            // BBEdit „Hard Wrap": jede Zeile an Wortgrenzen auf eine feste
-            // Spaltenbreite umbrechen (Gegenstück zu „Zeilen verbinden").
-            Button(TextOpKind.hardWrap.title) { postTextOp(.hardWrap) }
-            Divider()
-            // Unicode-Gruppe (BBEdit Kap. 5 S. 156): Leerzeichen-Varianten
-            // vereinheitlichen, Diakritika entfernen, NFC/NFD-Normalisierung.
-            Button(TextOpKind.normalizeSpaces.title)   { postTextOp(.normalizeSpaces) }
-            Button(TextOpKind.stripDiacriticals.title) { postTextOp(.stripDiacriticals) }
-            Button(TextOpKind.precomposeUnicode.title) { postTextOp(.precomposeUnicode) }
-            Button(TextOpKind.decomposeUnicode.title)  { postTextOp(.decomposeUnicode) }
-            // Emoji-Darstellung: Zeichen wie ⏸
-            // sind laut Unicode Textzeichen und werden erst mit dem
-            // Variantenselektor U+FE0F überall farbig gezeigt.
-            Button(TextOpKind.addEmojiPresentation.title) {
-                postTextOp(.addEmojiPresentation)
-            }
-            Button(TextOpKind.removeEmojiPresentation.title) {
-                postTextOp(.removeEmojiPresentation)
-            }
-            Divider()
-            // 4D-Export-Transformation: Token-Suffixe kanonischer Exporte
-            // strippen bzw. Befehls- Token ergänzen (Konstanten-Nummern
-            // kennt keine öffentliche Quelle — der Titel sagt ehrlich
-            // „Befehls-Token").
-            Button(TextOpKind.fourDDetokenize.title)       { postTextOp(.fourDDetokenize) }
-            Button(TextOpKind.fourDTokenizeCommands.title) { postTextOp(.fourDTokenizeCommands) }
+            .disabled(commandWorkspace?.activeTab?.isEditableTextDocument != true
+                      || commandWorkspace?.activeViewMode != .text
+                      || commandWorkspace?.activeMarkdownIsVisual == true)
         }
     }
 

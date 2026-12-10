@@ -77,12 +77,12 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
     private init(defaults: UserDefaults,
                  restoredFrame: NSRect? = nil,
                  initialShowSidebar: Bool? = nil) {
-        let inheritedShowSidebar = initialShowSidebar
-            ?? CommandTargeting.targetWorkspace()?.showSidebar
+        let inheritedShowSidebar = CommandTargeting.targetWorkspace()?.showSidebar
             ?? Self.frontmostVisibleDocumentWindow()
                 .flatMap { WorkspaceWindowRegistry.workspace(for: $0)?.showSidebar }
         workspace = Workspace(defaults: defaults,
-                              initialShowSidebar: inheritedShowSidebar)
+                              initialShowSidebar: initialShowSidebar,
+                              inheritedShowSidebar: inheritedShowSidebar)
         // Jedes Fenster startet mit einem unberührten leeren Tab und dem
         // Willkommens-Overlay. Bei der Sitzungswiederherstellung ersetzen die
         // geladenen Dateien diesen Tab.
@@ -385,7 +385,9 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) {
         Workspace.shared = workspace
-        workspace.rememberSidebarVisibilityAsLastUsed()
+        // `rememberSidebarVisibilityAsLastUsed()` läuft zentral im
+        // `didBecomeKeyNotification`-Observer von `AppDelegate` für alle
+        // registrierten Dokumentfenster (Start- und Sekundärfenster).
         restoreFrameAfterFirstSwiftUILayout()
     }
 

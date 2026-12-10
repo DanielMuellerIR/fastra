@@ -315,9 +315,19 @@ function convertCodeLineBreaks(tr, node, pos, schema) {
 function applyHeadingOrParagraph(state, dispatch, schema, { level = null, preserveInlineMarks = false }) {
   const ctx = insideCellOrProtected(state, schema);
   if (level === null && ctx.inTable && ctx.cell) {
-    const from = ctx.cell.pos + 1;
-    const to = ctx.cell.pos + ctx.cell.node.nodeSize - 1;
     const marksToRemove = inlineMarkTypesToStrip(schema);
+    if (state.selection.empty) {
+      const activeMarks = state.storedMarks || state.selection.$from.marks();
+      const remaining = activeMarks.filter(m => !marksToRemove.includes(m.type));
+      const hadActive = remaining.length !== activeMarks.length;
+      if (!hadActive) return { handled: true, changed: false, reason: 'idempotent' };
+      if (dispatch) {
+        dispatch(state.tr.setStoredMarks(remaining).scrollIntoView());
+      }
+      return { handled: true, changed: true };
+    }
+    const from = Math.max(ctx.cell.pos + 1, state.selection.from);
+    const to = Math.min(ctx.cell.pos + ctx.cell.node.nodeSize - 1, state.selection.to);
     let anyMark = false;
     state.doc.nodesBetween(from, to, node => {
       if (node.marks?.some(m => marksToRemove.includes(m.type))) anyMark = true;
@@ -475,6 +485,7 @@ function applyHeadingOrParagraph(state, dispatch, schema, { level = null, preser
     }
   } else {
     const marksToRemove = preserveInlineMarks ? [] : inlineMarkTypesToStrip(schema);
+    const hasRangeSelection = !workState.selection.empty;
     for (let i = targets.length - 1; i >= 0; i--) {
       const { node, pos } = targets[i];
       if (node.type !== schema.nodes.paragraph) {
@@ -488,15 +499,28 @@ function applyHeadingOrParagraph(state, dispatch, schema, { level = null, preser
         convertCodeLineBreaks(editTr, node, pos, schema);
         blockChanged = true;
       }
-      if (!marksToRemove.length) continue;
-      const cFrom = pos + 1;
-      const cTo = pos + node.nodeSize - 1;
+      if (!marksToRemove.length || !hasRangeSelection) continue;
+      // Bei aktiver Textauswahl nur den markierten Bereich entformatieren,
+      // statt unmarkierte Formatierungen im Rest des Absatzes zu löschen.
+      const cFrom = Math.max(pos + 1, from);
+      const cTo = Math.min(pos + node.nodeSize - 1, to);
+      if (cFrom >= cTo) continue;
       let hasMark = false;
       workState.doc.nodesBetween(cFrom, cTo, child => {
         if (child.marks?.some(m => marksToRemove.includes(m.type))) hasMark = true;
       });
       if (hasMark) {
         for (const m of marksToRemove) editTr.removeMark(cFrom, cTo, m);
+        blockChanged = true;
+      }
+    }
+    if (marksToRemove.length && !hasRangeSelection) {
+      // Mit bloßem Cursor nur die aktiven Tipp-Formatierungen für das
+      // Weiterschreiben zurücksetzen; bestehende Formatierungen in der Zeile bleiben.
+      const activeMarks = workState.storedMarks || workState.selection.$from.marks();
+      const remaining = activeMarks.filter(m => !marksToRemove.includes(m.type));
+      if (remaining.length !== activeMarks.length) {
+        editTr.setStoredMarks(remaining);
         blockChanged = true;
       }
     }
@@ -518,6 +542,9 @@ function dispatchMerged(baseState, transactions, dispatch) {
   const last = transactions.at(-1);
   if (last?.selection && transactions.some(t => t.selectionSet)) {
     combined.setSelection(Selection.fromJSON(combined.doc, last.selection.toJSON()));
+  }
+  if (last?.storedMarksSet) {
+    combined.setStoredMarks(last.storedMarks);
   }
   if (transactions.some(t => t.getMeta('fastraCloseHistoryAfter') === true)) {
     combined.setMeta('fastraCloseHistoryAfter', true);
@@ -576,7 +603,9 @@ function toggleListMode(state, dispatch, schema, mode /* 'bullet' | 'ordered' | 
             });
           }
           for (const { node, pos } of itemTargets) {
-            if (node.attrs.task === null) tr.setNodeMarkup(pos, null, { ...node.attrs, task: false });
+            if (node.attrs.task === null && node.firstChild?.type === schema.nodes.paragraph) {
+              tr.setNodeMarkup(pos, null, { ...node.attrs, task: false });
+            }
           }
           dispatch(tr.scrollIntoView());
           return true;
@@ -688,9 +717,10 @@ function toggleListMode(state, dispatch, schema, mode /* 'bullet' | 'ordered' | 
     const partialSplit = (untouchedBefore.length > 0 || untouchedAfter.length > 0) && parentList.type !== targetListType;
 
     if (partialSplit) {
-      const convertedItems = touchedItems.map(({ child }) =>
-        child.type.create({ ...child.attrs, task: mode === 'task' ? (child.attrs.task ?? false) : null }, child.content, child.marks)
-      );
+      const convertedItems = touchedItems.map(({ child }) => {
+        const canTask = mode === 'task' && child.firstChild?.type === schema.nodes.paragraph;
+        return child.type.create({ ...child.attrs, task: canTask ? (child.attrs.task ?? false) : null }, child.content, child.marks);
+      });
       const replacements = [];
       if (untouchedBefore.length) {
         replacements.push(parentList.type.create({ ...parentList.attrs }, untouchedBefore));
@@ -732,7 +762,8 @@ function toggleListMode(state, dispatch, schema, mode /* 'bullet' | 'ordered' | 
       tr.setNodeMarkup(fromList.pos, targetListType, listAttrs);
     }
     for (const { child, pos } of touchedItems) {
-      const nextTask = mode === 'task' ? (child.attrs.task ?? false) : null;
+      const canTask = mode === 'task' && child.firstChild?.type === schema.nodes.paragraph;
+      const nextTask = canTask ? (child.attrs.task ?? false) : null;
       if (child.attrs.task !== nextTask) {
         tr.setNodeMarkup(pos, null, { ...child.attrs, task: nextTask });
       }
@@ -804,6 +835,8 @@ function toggleListMode(state, dispatch, schema, mode /* 'bullet' | 'ordered' | 
  *   harten Umbruch sauber in Absatz + `blank_line` auf, auch nach Selektion.
  */
 function insertHardBreakCommand(state, dispatch, schema) {
+  const initialCtx = insideCellOrProtected(state, schema);
+  if (initialCtx.protectedAtom || initialCtx.containsProtected) return false;
   let workState = state;
   const prepTr = workState.tr;
   if (!workState.selection.empty) {
@@ -1087,6 +1120,7 @@ export function buildKeymap({
   isBlocked,
   onHardBreak,
   onTabFallback,
+  onProtectedFormat,
   onUndo,
   onRedo
 }) {
@@ -1094,12 +1128,15 @@ export function buildKeymap({
     return (state, dispatch, view) => {
       if (isBlocked()) return true;
       const { $from, $to, empty } = state.selection;
-      const table = insideCellOrProtected(state, schema);
-      if (table.inTable && !$from.sameParent($to)) return true;
+      const fromInCell = !!(findAncestorOfType($from, schema.nodes.table_cell) || findAncestorOfType($from, schema.nodes.table_header));
+      const toInCell = !!(findAncestorOfType($to, schema.nodes.table_cell) || findAncestorOfType($to, schema.nodes.table_header));
+      // Nur zellenübergreifende Teilauswahlen sperren; Auswahlen, die eine oder
+      // mehrere Tabellen vollständig umschließen, dürfen normal gelöscht werden.
+      if ((fromInCell || toInCell) && !$from.sameParent($to)) return true;
       if (empty) {
         const adjacent = $pos => direction < 0 ? $pos.nodeBefore : $pos.nodeAfter;
         const atEdge = direction < 0 ? $from.parentOffset === 0 : $from.parentOffset === $from.parent.content.size;
-        if (atEdge && table.inTable) return true;
+        if (atEdge && (fromInCell || toInCell)) return true;
         if (!$from.parent.isTextblock && adjacent($from)?.isAtom && NodeSelection.isSelectable(adjacent($from))) {
           const pos = direction < 0 ? $from.pos - adjacent($from).nodeSize : $from.pos;
           if (dispatch) dispatch(state.tr.setSelection(NodeSelection.create(state.doc, pos)));
@@ -1127,18 +1164,61 @@ export function buildKeymap({
     'Mod-Delete': deleteForward,
     'Shift-Enter': (state, dispatch) => {
       if (isBlocked()) return true;
+      const ctx = insideCellOrProtected(state, schema);
+      if (ctx.protectedAtom || ctx.containsProtected) {
+        onProtectedFormat?.();
+        return true;
+      }
       if (onHardBreak) return onHardBreak(state, dispatch);
       return insertHardBreakCommand(state, dispatch ? tr => dispatch(closeHistory(tr)) : null, schema);
     },
     'Alt-Enter': (state, dispatch) => {
       if (isBlocked()) return true;
+      const ctx = insideCellOrProtected(state, schema);
+      if (ctx.protectedAtom || ctx.containsProtected) {
+        onProtectedFormat?.();
+        return true;
+      }
       if (onHardBreak) return onHardBreak(state, dispatch);
       return insertHardBreakCommand(state, dispatch ? tr => dispatch(closeHistory(tr)) : null, schema);
     },
     'Shift-Alt-Enter': (state, dispatch) => {
       if (isBlocked()) return true;
+      const ctx = insideCellOrProtected(state, schema);
+      if (ctx.protectedAtom || ctx.containsProtected) {
+        onProtectedFormat?.();
+        return true;
+      }
       if (onHardBreak) return onHardBreak(state, dispatch);
       return insertHardBreakCommand(state, dispatch ? tr => dispatch(closeHistory(tr)) : null, schema);
+    },
+    'Mod-Alt-Enter': (state, dispatch) => {
+      if (isBlocked()) return true;
+      const ctx = insideCellOrProtected(state, schema);
+      if (ctx.protectedAtom || ctx.containsProtected) {
+        onProtectedFormat?.();
+        return true;
+      }
+      if (onHardBreak) return onHardBreak(state, dispatch);
+      return insertHardBreakCommand(state, dispatch ? tr => dispatch(closeHistory(tr)) : null, schema);
+    },
+    'Mod-b': (state, dispatch) => {
+      if (isBlocked()) return true;
+      const ctx = insideCellOrProtected(state, schema);
+      if (ctx.protectedAtom || ctx.containsProtected) {
+        onProtectedFormat?.();
+        return true;
+      }
+      return toggleMark(schema.marks.strong)(state, dispatch ? tr => dispatch(closeHistory(tr)) : null);
+    },
+    'Mod-i': (state, dispatch) => {
+      if (isBlocked()) return true;
+      const ctx = insideCellOrProtected(state, schema);
+      if (ctx.protectedAtom || ctx.containsProtected) {
+        onProtectedFormat?.();
+        return true;
+      }
+      return toggleMark(schema.marks.em)(state, dispatch ? tr => dispatch(closeHistory(tr)) : null);
     },
     Tab: (state, dispatch) => {
       if (isBlocked()) return true;
@@ -1373,12 +1453,26 @@ export function executeVisualCommand(view, command, value, {
           handled = true;
         }
       } else {
-        const { from, to, empty } = state.selection;
+        const { from, to, empty, $from } = state.selection;
         const mark = schema.marks.link.create({ href, title: null });
         if (empty) {
-          dispatch(state.tr.addStoredMark(mark));
+          if ($from.parent.type.spec.code || !$from.parent.type.allowsMarkType(schema.marks.link)) break;
+          const linkNode = schema.text(href, [mark]);
+          const tr = state.tr.insert(from, linkNode);
+          tr.setSelection(TextSelection.create(tr.doc, from + linkNode.nodeSize));
+          tr.setStoredMarks([]);
+          dispatch(tr.scrollIntoView());
           handled = true;
         } else {
+          let canLink = false;
+          state.doc.nodesBetween(from, to, node => {
+            if (node.isTextblock && !node.type.spec.code && node.type.allowsMarkType(schema.marks.link)) {
+              canLink = true;
+              return false;
+            }
+            return !canLink;
+          });
+          if (!canLink) break;
           dispatch(state.tr.addMark(from, to, mark));
           handled = true;
         }

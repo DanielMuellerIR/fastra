@@ -969,7 +969,7 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
                 // Undo-Grenzen dürfen den ersten sichtbaren Block nicht verschieben.
                 let html = MarkdownRichText.htmlDocument(fragment: fragment, fontName: fontName,
                                                          fontSize: fontSize, darkMode: darkMode, blockUpdates: false)
-                    .replacingOccurrences(of: "</style>", with: "#fastra-visual { display: flow-root; outline: none; min-height: calc(100vh - 40px); } #fastra-visual > :nth-child(1 of :not([data-md-edit-boundary])) > :first-child { margin-top: 0; } #fastra-visual [contenteditable=false] { user-select: all; } #fastra-visual table[data-md-table=gfm] :is(td,th) { white-space: pre-wrap; } #fastra-visual img[data-md-selected-image] { outline: 3px solid -apple-system-control-accent; outline-offset: 2px; }</style>")
+                    .replacingOccurrences(of: "</style>", with: "#fastra-visual { display: flow-root; outline: none; min-height: calc(100vh - 40px); } #fastra-visual > :nth-child(1 of :not([data-md-edit-boundary])) > :first-child { margin-top: 0; } #fastra-visual [contenteditable=false]:not(input[type=checkbox]) { user-select: all; } #fastra-visual input[type=checkbox] { user-select: none; cursor: pointer; } #fastra-visual table[data-md-table=gfm] :is(td,th) { white-space: pre-wrap; } #fastra-visual img[data-md-selected-image] { outline: 3px solid -apple-system-control-accent; outline-offset: 2px; }</style>")
                 web.underPageBackgroundColor = darkMode ? NSColor(srgbRed: 0.09, green: 0.09, blue: 0.09, alpha: 1) : .white
                 self.currentNavigation = web.loadHTMLString(html, baseURL: nil)
             }

@@ -829,3 +829,46 @@ func sidebarVisibility_sessionRestorationPreservesPerWindowState() throws {
     #expect(restoredPrimary.showSidebar == false)
     #expect(defaults.object(forKey: SidebarLayout.sidebarVisibleKey) as? Bool == true)
 }
+
+@Test("Seitenleisten-Sichtbarkeit: Startwert-Priorität und Fokus-Persistenz")
+@MainActor
+func sidebarVisibility_initialPrecedenceAndPersistenceRules() {
+    // Reine Prioritätskette: explicit → inherited → persisted → Standard (true).
+    #expect(SidebarLayout.resolvedInitialVisibility(
+        explicit: false, inherited: true, persisted: true) == false)
+    #expect(SidebarLayout.resolvedInitialVisibility(
+        explicit: true, inherited: false, persisted: false) == true)
+    #expect(SidebarLayout.resolvedInitialVisibility(
+        explicit: nil, inherited: false, persisted: true) == false)
+    #expect(SidebarLayout.resolvedInitialVisibility(
+        explicit: nil, inherited: true, persisted: false) == true)
+    #expect(SidebarLayout.resolvedInitialVisibility(
+        explicit: nil, inherited: nil, persisted: false) == false)
+    #expect(SidebarLayout.resolvedInitialVisibility(
+        explicit: nil, inherited: nil, persisted: nil) == SidebarLayout.defaultSidebarVisible)
+
+    let (defaults, suite) = makeFreshDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    // Fokuswechsel auf frischem Standardfenster lässt unberührte Suite leer.
+    let fresh = Workspace(defaults: defaults)
+    fresh.rememberSidebarVisibilityAsLastUsed()
+    #expect(defaults.object(forKey: SidebarLayout.sidebarVisibleKey) == nil)
+
+    // Geerbtes `false` schlägt persistiertes `true`; explizites `false` schlägt beides.
+    defaults.set(true, forKey: SidebarLayout.sidebarVisibleKey)
+    let inheritedFalse = Workspace(defaults: defaults, inheritedShowSidebar: false)
+    #expect(inheritedFalse.showSidebar == false)
+    let explicitFalse = Workspace(defaults: defaults, initialShowSidebar: false, inheritedShowSidebar: true)
+    #expect(explicitFalse.showSidebar == false)
+
+    // Explizite Zuweisung bei unverändertem Fensterwert korrigiert abweichende Defaults;
+    // `setShowSidebar(..., persist: false)` lässt Defaults unberührt.
+    defaults.set(false, forKey: SidebarLayout.sidebarVisibleKey)
+    fresh.showSidebar = true
+    #expect(defaults.object(forKey: SidebarLayout.sidebarVisibleKey) as? Bool == true)
+
+    fresh.setShowSidebar(false, persist: false)
+    #expect(fresh.showSidebar == false)
+    #expect(defaults.object(forKey: SidebarLayout.sidebarVisibleKey) as? Bool == true)
+}

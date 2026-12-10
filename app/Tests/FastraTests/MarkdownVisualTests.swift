@@ -6984,4 +6984,114 @@ extension MarkdownVisualTests {
         try #require(await waitUntil { workspace.activeTab?.content.contains("#### ") == true })
         #expect(try await web.evaluateJavaScript("document.querySelectorAll('#fastra-visual h4').length") as? Int == 1)
     }
+
+    @Test("Trennlinie in Aufzählung bleibt beim Bearbeiten und Speichern innerhalb derselben Liste")
+    @MainActor
+    func horizontalRuleInsideBulletListSavesWithoutFormatMismatch() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fastra-hr-list-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("protokoll.md")
+        let source = "- Datenbankeditor… = OK\n\n- * * *\n\n- Tabelleneinstellungen = OK\n"
+        try source.write(to: file, atomically: true, encoding: .utf8)
+
+        let (workspace, coordinator, web, window) = try await editor(source, documentURL: file)
+        defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close(); withExtendedLifetime(coordinator) {} }
+
+        _ = try await web.evaluateJavaScript("""
+            {const li=document.querySelector('#fastra-visual li'),p=li.querySelector('p')||li,r=document.createRange();
+            r.selectNodeContents(p);r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);
+            fastraVisual.command('insertText', ' geprüft');fastraVisual.flush();}
+            """)
+        try #require(await waitUntil { workspace.activeTab?.content.contains("geprüft") == true })
+
+        let md = try #require(workspace.activeTab?.content)
+        #expect(md.contains("- ___"))
+        #expect(!md.contains("- ---"))
+
+        // Echte cmark-gfm-Gegenprobe (Save-Check) muss `ok` liefern und eine einzige <ul> behalten.
+        let rendered = MarkdownVisualDocument.render(md, documentURL: file).fragment.html
+        let outcome = try await web.callAsyncJavaScript(
+            """
+            window.fastraVisual.flush();
+            const rep = window.fastraVisual.diagnosticReport(false);
+            const res = window.fastraVisual.inspectAppearance(rep.session, rep.revision, html);
+            return res ? res.outcome : 'nil:' + JSON.stringify({ session: rep.session, revision: rep.revision });
+            """,
+            arguments: ["html": rendered],
+            in: nil, contentWorld: .page
+        ) as? String
+        #expect(outcome == "ok")
+        #expect(rendered.components(separatedBy: "<ul>").count - 1 == 1)
+    }
+
+    @Test("Aufgabenliste, leerer Link, collapsed plainParagraph und Löschen über Tabelle im echten WebKit")
+    @MainActor
+    func testProtocolRegressionsInWebKit() async throws {
+        // 1. Leerzeichen vor Highlight/Code darf nicht in die Formatierung hineingezogen werden.
+        do {
+            let (workspace, coordinator, web, window) = try await editor("das Wort\n")
+            defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close(); withExtendedLifetime(coordinator) {} }
+            _ = try await web.evaluateJavaScript("""
+                {const p=document.querySelector('#fastra-visual > p'),r=document.createRange();
+                r.selectNodeContents(p);r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);
+                document.getElementById('fastra-visual').focus();
+                document.execCommand('insertText', false, ' ');}
+                """)
+            try #require(await waitUntil { workspace.activeTab?.content.contains("Wort") == true })
+            _ = try await web.evaluateJavaScript("fastraVisual.command('highlight', '');")
+            _ = try await web.evaluateJavaScript("document.execCommand('insertText', false, 'Z'); document.execCommand('insertText', false, 'eile'); fastraVisual.flush();")
+            try #require(await waitUntil { workspace.activeTab?.content.contains("==Zeile==") == true })
+            let html = try await web.evaluateJavaScript("document.querySelector('#fastra-visual > p').innerHTML") as? String
+            #expect(html == "das Wort <mark>Zeile</mark>")
+        }
+
+        // 2. Link ohne Auswahl fügt sichtbaren Link ein und besteht den Save-Check.
+        do {
+            let (workspace, coordinator, web, window) = try await editor("Anfang\n")
+            defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close(); withExtendedLifetime(coordinator) {} }
+            _ = try await web.evaluateJavaScript("""
+                {const p=document.querySelector('#fastra-visual > p'),r=document.createRange();
+                r.selectNodeContents(p);r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);
+                fastraVisual.command('link', 'https://example.invalid/ziel');fastraVisual.flush();}
+                """)
+            try #require(await waitUntil { workspace.activeTab?.content.contains("(https://example.invalid/ziel)") == true })
+            let linkText = try await web.evaluateJavaScript("document.querySelector('#fastra-visual a')?.textContent") as? String
+            #expect(linkText == "https://example.invalid/ziel")
+            let md = try #require(workspace.activeTab?.content)
+            let rendered = MarkdownVisualDocument.render(md, documentURL: nil).fragment.html
+            #expect(rendered.contains("<a href=\"https://example.invalid/ziel\">https://example.invalid/ziel</a>"))
+        }
+
+        // 3. Auswahl über eine ganze Tabelle lässt sich per Rücktaste löschen.
+        do {
+            let source = "Start\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nEnde\n"
+            let (workspace, coordinator, web, window) = try await editor(source)
+            defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close(); withExtendedLifetime(coordinator) {} }
+            _ = try await web.evaluateJavaScript("""
+                {const ps=document.querySelectorAll('#fastra-visual > p'),r=document.createRange();
+                r.setStart(ps[0].firstChild, 0);r.setEnd(ps[1].firstChild, ps[1].firstChild.data.length);
+                getSelection().removeAllRanges();getSelection().addRange(r);
+                document.getElementById('fastra-visual').dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+                fastraVisual.flush();}
+                """)
+            try #require(await waitUntil { workspace.activeTab?.content.isEmpty == true })
+            let tableRemoved = try await web.evaluateJavaScript("document.querySelector('#fastra-visual table') === null") as? Bool
+            #expect(tableRemoved == true)
+        }
+
+        // 4. Aufgabenliste: Checkbox-Klick im echten WebKit bleibt abgehakt und schreibt `[x]`.
+        do {
+            let (workspace, coordinator, web, window) = try await editor("- [ ] Eins\n- [x] Zwei\n")
+            defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close(); withExtendedLifetime(coordinator) {} }
+            _ = try await web.evaluateJavaScript("""
+                {const cb=document.querySelector('#fastra-visual input[type="checkbox"]');
+                cb.click(); fastraVisual.flush();}
+                """)
+            try #require(await waitUntil { workspace.activeTab?.content.contains("- [x] Eins") == true })
+            let checked = try await web.evaluateJavaScript("document.querySelector('#fastra-visual input[type=\"checkbox\"]').checked") as? Bool
+            #expect(checked == true)
+        }
+    }
 }

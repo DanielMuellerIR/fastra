@@ -1074,7 +1074,11 @@ line: bold (⌘B), italic (⌘I), highlight (⇧⌘H), code (⇧⌘K), heading 1
 (⌘⌥1–3), back to
 plain text (⌘⌥0), bulleted list (⇧⌘8), numbered list (⇧⌘7), quote
 (⇧⌘9), link (⌘K), and “Insert table…” (⌥⇧⌘T; a small dialog: columns, header
-yes/no).
+yes/no). In WYSIWYG mode, **Plain Text** (⌘⌥0) with no selection converts the
+current block back to a paragraph and ends active typing formatting without
+clearing earlier formatting in the paragraph; with a selection, it removes inline
+formatting only on the selected range. **Link** (⌘K) without a selection inserts
+the entered URL directly as visible link text.
 
 The toolbar's **Hard Line Break** (⌥⌘↩, and in WYSIWYG mode also ⇧↩, ⌥↩ or
 ⌥⇧↩) command inserts two ordinary spaces followed by a line break — in source

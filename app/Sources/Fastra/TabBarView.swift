@@ -98,12 +98,13 @@ struct TabBarView: View {
             .accessibilityHint("Schließt den aktuellen Arbeitsbereich sicher und zeigt Willkommen.")
             if SidebarVisibility.offersToggle(hasProject: hasProject) {
                 Button { workspace.showSidebar.toggle() } label: {
+                    // Bewusst nur im eingeklappten Zustand hinterlegt: offen
+                    // ruht der Schalter direkt über der Seitenleiste (surfaceBase).
                     titlebarIcon("sidebar.left", active: !workspace.showSidebar)
                 }
                 .buttonStyle(.plain)
                 .help(workspace.showSidebar ? "Seitenleiste ausblenden" : "Seitenleiste einblenden")
                 .accessibilityLabel(workspace.showSidebar ? "Seitenleiste ausblenden" : "Seitenleiste einblenden")
-                .accessibilityIdentifier("sidebarToggleButton")
                 .padding(.trailing, 8)
             } else {
                 Spacer(minLength: 8)

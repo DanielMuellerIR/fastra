@@ -155,24 +155,27 @@ export function createNodeViews({
 
       checkbox.addEventListener('mousedown', e => {
         e.preventDefault();
+        e.stopPropagation();
       });
       checkbox.addEventListener('click', e => {
-        e.preventDefault();
         e.stopPropagation();
         if (isBlocked()) {
+          e.preventDefault();
           checkbox.checked = !!current.attrs.task;
           return;
         }
         const pos = typeof getPos === 'function' ? getPos() : null;
         if (pos == null || current.attrs.task === null) {
+          e.preventDefault();
           checkbox.checked = !!current.attrs.task;
           return;
         }
+        // Nicht preventDefault() aufrufen: WebKit setzt checkbox.checked nach
+        // abgebrochenem click-Event sonst wieder auf den Vorzustand zurück.
         onToggleTask?.(pos, !current.attrs.task);
-        // Browser-Klickaktivierung setzt checkbox.checked teils verzögert zurück;
-        // DOM-Status am Ende der Mikro-Aufgabe strikt auf ProseMirror abgleichen.
         queueMicrotask(() => {
           checkbox.checked = !!current.attrs.task;
+          checkbox.toggleAttribute('checked', !!current.attrs.task);
         });
       });
 

@@ -1006,6 +1006,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let handled = MainActor.assumeIsolated { BracketSelectionCommands.performCommandB() }
                 return handled ? nil : event
 
+            case .markdownFormat(let command):
+                guard let keyWorkspace else { return event }
+                let handled = MainActor.assumeIsolated {
+                    guard keyWorkspace.activeTabIsMarkdown,
+                          let responder = keyWindow?.firstResponder,
+                          (responder as? NSTextView)?.isFieldEditor != true else {
+                        return false
+                    }
+                    // Nur wenn tatsächlich der aktive Markdown-Editor den Fokus hat
+                    // (nicht z. B. Seitenleiste, Toolbar oder ein anderes Steuerelement).
+                    if keyWorkspace.activeMarkdownIsVisual {
+                        var currentView = responder as? NSView
+                        var insideWebView = false
+                        while let view = currentView {
+                            if view is WKWebView {
+                                insideWebView = true
+                                break
+                            }
+                            currentView = view.superview
+                        }
+                        guard insideWebView else { return false }
+                    } else {
+                        guard let target = CommandTargeting.target(),
+                              responder === target.textView else { return false }
+                    }
+                    NotificationCenter.default.post(
+                        name: .fastraMarkdownFormat,
+                        object: command.rawValue
+                    )
+                    return true
+                }
+                return handled ? nil : event
+
             case .formatDocument:
                 // Das Menü zeigt das Kürzel, macOS kann ⌥⇧F aber als Text
                 // zustellen. Ohne formatierbaren Editor bleibt es Texteingabe.

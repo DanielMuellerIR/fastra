@@ -1,6 +1,6 @@
 /* Fastras lokale WYSIWYG-Schicht auf ProseMirror-Basis (MIT). Originalquellen bleiben im geschlossenen Editorzustand. */
 (() => {
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/orderedmap/dist/index.js
+  // node_modules/orderedmap/dist/index.js
   function OrderedMap(content) {
     this.content = content;
   }
@@ -119,7 +119,7 @@
   };
   var dist_default = OrderedMap;
 
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-model/dist/index.js
+  // node_modules/prosemirror-model/dist/index.js
   function findDiffStart(a, b, pos) {
     for (let i = 0; ; i++) {
       if (i == a.childCount || i == b.childCount)
@@ -3339,7 +3339,7 @@
     return { dom, contentDOM };
   }
 
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-transform/dist/index.js
+  // node_modules/prosemirror-transform/dist/index.js
   var lower16 = 65535;
   var factor16 = Math.pow(2, 16);
   function makeRecover(index, offset) {
@@ -5246,7 +5246,7 @@
     }
   };
 
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-state/dist/index.js
+  // node_modules/prosemirror-state/dist/index.js
   var classesById = /* @__PURE__ */ Object.create(null);
   var Selection = class {
     /**
@@ -6172,7 +6172,7 @@
     }
   };
 
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-view/dist/index.js
+  // node_modules/prosemirror-view/dist/index.js
   var domIndex = function(node) {
     for (var index = 0; ; index++) {
       node = node.previousSibling;
@@ -11651,7 +11651,7 @@
       throw new RangeError("Plugins passed directly to the view must not have a state component");
   }
 
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/rope-sequence/dist/index.js
+  // node_modules/rope-sequence/dist/index.js
   var GOOD_LEAF_SIZE = 200;
   var RopeSequence = function RopeSequence2() {
   };
@@ -11834,7 +11834,7 @@
   }(RopeSequence);
   var dist_default2 = RopeSequence;
 
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-history/dist/index.js
+  // node_modules/prosemirror-history/dist/index.js
   var max_empty_items = 500;
   var Branch = class _Branch {
     constructor(items, eventCount) {
@@ -12213,7 +12213,7 @@
     return hist ? hist.undone.eventCount : 0;
   }
 
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/w3c-keyname/index.js
+  // node_modules/w3c-keyname/index.js
   var base = {
     8: "Backspace",
     9: "Tab",
@@ -12319,7 +12319,7 @@
     return name;
   }
 
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-keymap/dist/index.js
+  // node_modules/prosemirror-keymap/dist/index.js
   var mac3 = typeof navigator != "undefined" && /Mac|iP(hone|[oa]d)/.test(navigator.platform);
   var windows2 = typeof navigator != "undefined" && /Win/.test(navigator.platform);
   function normalizeKeyName(name) {
@@ -12398,7 +12398,7 @@
     };
   }
 
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-gapcursor/dist/index.js
+  // node_modules/prosemirror-gapcursor/dist/index.js
   var GapCursor = class _GapCursor extends Selection {
     /**
     Create a gap cursor.
@@ -12612,7 +12612,7 @@
     return DecorationSet.create(state.doc, [Decoration.widget(state.selection.head, node, { key: "gapcursor" })]);
   }
 
-  // editor-vendor/prosemirror/src/schema.js
+  // src/schema.js
   var INLINE_HTML_TAGS = ["u", "ins", "small", "sub", "sup", "kbd", "samp", "var", "q", "cite", "abbr", "dfn"];
   var INLINE_HTML_ATTRS = ["title", "dir", "lang"];
   var blockOriginAttrs = () => ({
@@ -13248,7 +13248,7 @@
   var schema = new Schema({ nodes, marks });
   var INLINE_HTML_MARK_NAMES = INLINE_HTML_TAGS.map((t) => `html_${t}`);
 
-  // editor-vendor/prosemirror/src/parser.js
+  // src/parser.js
   var INLINE_WRAP_TAGS = /* @__PURE__ */ new Set(["STRONG", "B", "EM", "I", "MARK", "DEL", "S", "STRIKE", "SPAN", "FONT"]);
   var ALLOWED_PASTE_ATTRS = /* @__PURE__ */ new Set(["href", "src", "alt", "title", "align", "colspan", "rowspan", "start", "type", "checked", "data-md-table", "data-task"]);
   var ALLOWED_CLIPBOARD_TAGS = /* @__PURE__ */ new Set([
@@ -13704,7 +13704,7 @@
     return { ok: true, html: template.innerHTML, images };
   }
 
-  // editor-vendor/prosemirror/src/serializer.js
+  // src/serializer.js
   function escapeAttrValue(v) {
     return String(v || "").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
@@ -13739,7 +13739,7 @@
   function escapePlainSegment(segment, { atBlockStart: atBlockStart2 = false, tableCell = false } = {}) {
     let out = segment.replace(/\\/g, "\\\\").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\*/g, "\\*").replace(/_/g, "\\_").replace(/`/g, "\\`").replace(/\[/g, "\\[").replace(/\]/g, "\\]").replace(new RegExp("(?<![a-zA-Z])(https?|ftp):(?=\\/\\/)", "gi"), "$1\\:").replace(new RegExp("(?<![a-zA-Z0-9])(www)\\.", "gi"), "$1\\.").replace(new RegExp("[$~]|(?<!\\\\)=(?==)|(?<==)=", "g"), "\\$&");
     if (atBlockStart2) {
-      out = out.replace(/^([ \t]{0,3})(#{1,6})(?=\s|$)/, "$1\\$2").replace(/^([ \t]{0,3})>/, "$1\\>").replace(/^([ \t]*[-+*])(\s|$)/, (_, m, ws) => m.replace(/([-+*])$/, "\\$1") + ws).replace(/^([ \t]{0,3})(-)(?=(?:[ \t]*[-:|])+[ \t]*$)/, "$1\\$2").replace(/^([ \t]{0,3})(-)(?=[ \t]*\|)/, "$1\\$2").replace(/^([ \t]{0,3})(=+)(?=[ \t]*$)/, "$1\\$2").replace(/^([ \t]{0,3})(\d{1,9})([.)])(?=\s|$)/, "$1$2\\$3").replace(/^(?: {4}| {0,3}\t)(?=\S)/, (m) => (m[0] === "	" ? "&#9;" : "&#32;") + m.slice(1));
+      out = out.replace(/^([ \t]{0,3})(#{1,6})(?=\s|$)/, "$1\\$2").replace(/^([ \t]{0,3})>/, "$1\\>").replace(/^([ \t]*[-+*])(\s|$)/, (_, m, ws) => m.replace(/([-+*])$/, "\\$1") + ws).replace(/^([ \t]{0,3})(-)(?=(?:[ \t]*[-:|])+[ \t]*$)/, "$1\\$2").replace(/^([ \t]{0,3})(-)(?=[ \t]*\|)/, "$1\\$2").replace(/^([ \t]{0,3})([|:])(?=[ \t:|]*-[ \t\-:|]*$)/, "$1\\$2").replace(/^([ \t]{0,3})(=+)(?=[ \t]*$)/, "$1\\$2").replace(/^([ \t]{0,3})(\d{1,9})([.)])(?=\s|$)/, "$1$2\\$3").replace(/^(?: {4}| {0,3}\t)(?=\S)/, (m) => (m[0] === "	" ? "&#9;" : "&#32;") + m.slice(1));
     }
     if (tableCell) {
       out = out.replace(/\|/g, "\\|").replace(/ {2,}/g, (s) => "&#32;".repeat(s.length));
@@ -14236,14 +14236,16 @@ ${blanks}` : blanks;
         return text ? `${hashes} ${text}` : `${hashes} `;
       }
       case "horizontal_rule":
-        return "---";
+        return insideContainer === "list_item" || insideContainer === "list_item_multi" ? "___" : "---";
       case "code_block": {
-        const raw = node.textContent.replace(/\n$/, "");
+        const content = node.textContent;
+        const raw = content.replace(/\n$/, "");
         const runs = raw.match(/`+/g) || [];
         const fence = "`".repeat(Math.max(3, ...runs.map((r) => r.length + 1)));
         const lang = node.attrs.language || "";
-        return `${fence}${lang}
+        return content.length > 0 ? `${fence}${lang}
 ${raw}
+${fence}` : `${fence}${lang}
 ${fence}`;
       }
       case "blockquote": {
@@ -14263,7 +14265,9 @@ ${fence}`;
         let isLoose = !node.attrs.tight;
         node.content.forEach((item) => {
           item.content.forEach((child, _, index) => {
-            if (index > 0 && child.type.name === "paragraph" && item.child(index - 1).type.name === "paragraph") {
+            if (index === 0) return;
+            const prev = item.child(index - 1);
+            if (child.type.name === "paragraph" && (prev.type.name === "paragraph" || prev.type.name === "blockquote" || prev.type.name === "blank_line" || prev.type.name === "bullet_list" || prev.type.name === "ordered_list") || child.type.name === "blank_line" && prev.type.name === "paragraph" || child.type.name === "ordered_list" && prev.type.name === "paragraph" && Number(child.attrs.order ?? 1) !== 1 || child.type.name === "table" && prev.type.name === "paragraph") {
               isLoose = true;
             }
           });
@@ -14271,7 +14275,8 @@ ${fence}`;
         const renderedItems = [];
         node.content.forEach((item, _offset, index) => {
           const marker = isOrdered ? `${start + index}${orderedDelimiter} ` : `${bulletMarker} `;
-          const taskPrefix = item.attrs.task !== null ? item.attrs.task ? "[x] " : "[ ] " : "";
+          const hasValidTask = item.attrs.task !== null && item.firstChild?.type.name === "paragraph";
+          const taskPrefix = hasValidTask ? item.attrs.task ? "[x] " : "[ ] " : "";
           const pad = " ".repeat(marker.length);
           const childParts = [];
           const childListState = { kind: null, orderedDelimiter: ".", bulletMarker: "-" };
@@ -14532,7 +14537,7 @@ $$`;
     return output;
   }
 
-  // editor-vendor/prosemirror/src/nodeviews.js
+  // src/nodeviews.js
   function applyImageNodeAttrs(img, node, imageUrlOverrides) {
     const mdSrc = node.attrs.mdSrc;
     const resolvedSrc = node.attrs.src && imageUrlOverrides.get(node.attrs.src) || node.attrs.src || mdSrc && imageUrlOverrides.get(mdSrc) || "";
@@ -14661,22 +14666,25 @@ $$`;
         }
         checkbox.addEventListener("mousedown", (e) => {
           e.preventDefault();
+          e.stopPropagation();
         });
         checkbox.addEventListener("click", (e) => {
-          e.preventDefault();
           e.stopPropagation();
           if (isBlocked()) {
+            e.preventDefault();
             checkbox.checked = !!current.attrs.task;
             return;
           }
           const pos = typeof getPos === "function" ? getPos() : null;
           if (pos == null || current.attrs.task === null) {
+            e.preventDefault();
             checkbox.checked = !!current.attrs.task;
             return;
           }
           onToggleTask?.(pos, !current.attrs.task);
           queueMicrotask(() => {
             checkbox.checked = !!current.attrs.task;
+            checkbox.toggleAttribute("checked", !!current.attrs.task);
           });
         });
         sync(node);
@@ -14728,7 +14736,7 @@ $$`;
     };
   }
 
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-commands/dist/index.js
+  // node_modules/prosemirror-commands/dist/index.js
   var deleteSelection = (state, dispatch) => {
     if (state.selection.empty)
       return false;
@@ -15222,7 +15230,7 @@ $$`;
   var mac4 = typeof navigator != "undefined" ? /Mac|iP(hone|[oa]d)/.test(navigator.platform) : typeof os != "undefined" && os.platform ? os.platform() == "darwin" : false;
   var baseKeymap = mac4 ? macBaseKeymap : pcBaseKeymap;
 
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-schema-list/dist/index.js
+  // node_modules/prosemirror-schema-list/dist/index.js
   function wrapInList(listType, attrs = null) {
     return function(state, dispatch) {
       let { $from, $to } = state.selection;
@@ -15396,7 +15404,7 @@ $$`;
     };
   }
 
-  // ../../../../git/fastra/editor-vendor/prosemirror/node_modules/prosemirror-inputrules/dist/index.js
+  // node_modules/prosemirror-inputrules/dist/index.js
   var InputRule = class {
     /**
     Create an input rule. The rule applies when the user typed
@@ -15519,7 +15527,7 @@ $$`;
   var openSingleQuote = new InputRule(/(?:^|[\s\{\[\(\<'"\u2018\u201C])(')$/, "\u2018", { inCodeMark: false });
   var closeSingleQuote = new InputRule(/'$/, "\u2019", { inCodeMark: false });
 
-  // editor-vendor/prosemirror/src/commands.js
+  // src/commands.js
   function isMarkActive(state, markType) {
     const { from: from2, $from, to, empty: empty2 } = state.selection;
     if (empty2) {
@@ -15779,9 +15787,19 @@ $$`;
   function applyHeadingOrParagraph(state, dispatch, schema2, { level = null, preserveInlineMarks = false }) {
     const ctx = insideCellOrProtected(state, schema2);
     if (level === null && ctx.inTable && ctx.cell) {
-      const from3 = ctx.cell.pos + 1;
-      const to2 = ctx.cell.pos + ctx.cell.node.nodeSize - 1;
       const marksToRemove = inlineMarkTypesToStrip(schema2);
+      if (state.selection.empty) {
+        const activeMarks = state.storedMarks || state.selection.$from.marks();
+        const remaining = activeMarks.filter((m) => !marksToRemove.includes(m.type));
+        const hadActive = remaining.length !== activeMarks.length;
+        if (!hadActive) return { handled: true, changed: false, reason: "idempotent" };
+        if (dispatch) {
+          dispatch(state.tr.setStoredMarks(remaining).scrollIntoView());
+        }
+        return { handled: true, changed: true };
+      }
+      const from3 = Math.max(ctx.cell.pos + 1, state.selection.from);
+      const to2 = Math.min(ctx.cell.pos + ctx.cell.node.nodeSize - 1, state.selection.to);
       let anyMark = false;
       state.doc.nodesBetween(from3, to2, (node) => {
         if (node.marks?.some((m) => marksToRemove.includes(m.type))) anyMark = true;
@@ -15921,6 +15939,7 @@ $$`;
       }
     } else {
       const marksToRemove = preserveInlineMarks ? [] : inlineMarkTypesToStrip(schema2);
+      const hasRangeSelection = !workState.selection.empty;
       for (let i = targets.length - 1; i >= 0; i--) {
         const { node, pos } = targets[i];
         if (node.type !== schema2.nodes.paragraph) {
@@ -15934,15 +15953,24 @@ $$`;
           convertCodeLineBreaks(editTr, node, pos, schema2);
           blockChanged = true;
         }
-        if (!marksToRemove.length) continue;
-        const cFrom = pos + 1;
-        const cTo = pos + node.nodeSize - 1;
+        if (!marksToRemove.length || !hasRangeSelection) continue;
+        const cFrom = Math.max(pos + 1, from2);
+        const cTo = Math.min(pos + node.nodeSize - 1, to);
+        if (cFrom >= cTo) continue;
         let hasMark = false;
         workState.doc.nodesBetween(cFrom, cTo, (child) => {
           if (child.marks?.some((m) => marksToRemove.includes(m.type))) hasMark = true;
         });
         if (hasMark) {
           for (const m of marksToRemove) editTr.removeMark(cFrom, cTo, m);
+          blockChanged = true;
+        }
+      }
+      if (marksToRemove.length && !hasRangeSelection) {
+        const activeMarks = workState.storedMarks || workState.selection.$from.marks();
+        const remaining = activeMarks.filter((m) => !marksToRemove.includes(m.type));
+        if (remaining.length !== activeMarks.length) {
+          editTr.setStoredMarks(remaining);
           blockChanged = true;
         }
       }
@@ -15962,6 +15990,9 @@ $$`;
     const last = transactions.at(-1);
     if (last?.selection && transactions.some((t) => t.selectionSet)) {
       combined.setSelection(Selection.fromJSON(combined.doc, last.selection.toJSON()));
+    }
+    if (last?.storedMarksSet) {
+      combined.setStoredMarks(last.storedMarks);
     }
     if (transactions.some((t) => t.getMeta("fastraCloseHistoryAfter") === true)) {
       combined.setMeta("fastraCloseHistoryAfter", true);
@@ -16007,7 +16038,9 @@ $$`;
               });
             }
             for (const { node, pos } of itemTargets) {
-              if (node.attrs.task === null) tr.setNodeMarkup(pos, null, { ...node.attrs, task: false });
+              if (node.attrs.task === null && node.firstChild?.type === schema2.nodes.paragraph) {
+                tr.setNodeMarkup(pos, null, { ...node.attrs, task: false });
+              }
             }
             dispatch(tr.scrollIntoView());
             return true;
@@ -16104,9 +16137,10 @@ $$`;
       const targetListType = mode === "ordered" ? schema2.nodes.ordered_list : schema2.nodes.bullet_list;
       const partialSplit = (untouchedBefore.length > 0 || untouchedAfter.length > 0) && parentList.type !== targetListType;
       if (partialSplit) {
-        const convertedItems = touchedItems.map(
-          ({ child }) => child.type.create({ ...child.attrs, task: mode === "task" ? child.attrs.task ?? false : null }, child.content, child.marks)
-        );
+        const convertedItems = touchedItems.map(({ child }) => {
+          const canTask = mode === "task" && child.firstChild?.type === schema2.nodes.paragraph;
+          return child.type.create({ ...child.attrs, task: canTask ? child.attrs.task ?? false : null }, child.content, child.marks);
+        });
         const replacements = [];
         if (untouchedBefore.length) {
           replacements.push(parentList.type.create({ ...parentList.attrs }, untouchedBefore));
@@ -16140,7 +16174,8 @@ $$`;
         tr.setNodeMarkup(fromList.pos, targetListType, listAttrs);
       }
       for (const { child, pos } of touchedItems) {
-        const nextTask = mode === "task" ? child.attrs.task ?? false : null;
+        const canTask = mode === "task" && child.firstChild?.type === schema2.nodes.paragraph;
+        const nextTask = canTask ? child.attrs.task ?? false : null;
         if (child.attrs.task !== nextTask) {
           tr.setNodeMarkup(pos, null, { ...child.attrs, task: nextTask });
         }
@@ -16200,6 +16235,8 @@ $$`;
     });
   }
   function insertHardBreakCommand(state, dispatch, schema2) {
+    const initialCtx = insideCellOrProtected(state, schema2);
+    if (initialCtx.protectedAtom || initialCtx.containsProtected) return false;
     let workState = state;
     const prepTr = workState.tr;
     if (!workState.selection.empty) {
@@ -16464,6 +16501,7 @@ $$`;
     isBlocked,
     onHardBreak,
     onTabFallback,
+    onProtectedFormat,
     onUndo,
     onRedo
   }) {
@@ -16471,12 +16509,13 @@ $$`;
       return (state, dispatch, view) => {
         if (isBlocked()) return true;
         const { $from, $to, empty: empty2 } = state.selection;
-        const table = insideCellOrProtected(state, schema2);
-        if (table.inTable && !$from.sameParent($to)) return true;
+        const fromInCell = !!(findAncestorOfType($from, schema2.nodes.table_cell) || findAncestorOfType($from, schema2.nodes.table_header));
+        const toInCell = !!(findAncestorOfType($to, schema2.nodes.table_cell) || findAncestorOfType($to, schema2.nodes.table_header));
+        if ((fromInCell || toInCell) && !$from.sameParent($to)) return true;
         if (empty2) {
           const adjacent = ($pos) => direction < 0 ? $pos.nodeBefore : $pos.nodeAfter;
           const atEdge = direction < 0 ? $from.parentOffset === 0 : $from.parentOffset === $from.parent.content.size;
-          if (atEdge && table.inTable) return true;
+          if (atEdge && (fromInCell || toInCell)) return true;
           if (!$from.parent.isTextblock && adjacent($from)?.isAtom && NodeSelection.isSelectable(adjacent($from))) {
             const pos = direction < 0 ? $from.pos - adjacent($from).nodeSize : $from.pos;
             if (dispatch) dispatch(state.tr.setSelection(NodeSelection.create(state.doc, pos)));
@@ -16504,18 +16543,61 @@ $$`;
       "Mod-Delete": deleteForward,
       "Shift-Enter": (state, dispatch) => {
         if (isBlocked()) return true;
+        const ctx = insideCellOrProtected(state, schema2);
+        if (ctx.protectedAtom || ctx.containsProtected) {
+          onProtectedFormat?.();
+          return true;
+        }
         if (onHardBreak) return onHardBreak(state, dispatch);
         return insertHardBreakCommand(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null, schema2);
       },
       "Alt-Enter": (state, dispatch) => {
         if (isBlocked()) return true;
+        const ctx = insideCellOrProtected(state, schema2);
+        if (ctx.protectedAtom || ctx.containsProtected) {
+          onProtectedFormat?.();
+          return true;
+        }
         if (onHardBreak) return onHardBreak(state, dispatch);
         return insertHardBreakCommand(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null, schema2);
       },
       "Shift-Alt-Enter": (state, dispatch) => {
         if (isBlocked()) return true;
+        const ctx = insideCellOrProtected(state, schema2);
+        if (ctx.protectedAtom || ctx.containsProtected) {
+          onProtectedFormat?.();
+          return true;
+        }
         if (onHardBreak) return onHardBreak(state, dispatch);
         return insertHardBreakCommand(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null, schema2);
+      },
+      "Mod-Alt-Enter": (state, dispatch) => {
+        if (isBlocked()) return true;
+        const ctx = insideCellOrProtected(state, schema2);
+        if (ctx.protectedAtom || ctx.containsProtected) {
+          onProtectedFormat?.();
+          return true;
+        }
+        if (onHardBreak) return onHardBreak(state, dispatch);
+        return insertHardBreakCommand(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null, schema2);
+      },
+      "Mod-b": (state, dispatch) => {
+        if (isBlocked()) return true;
+        const ctx = insideCellOrProtected(state, schema2);
+        if (ctx.protectedAtom || ctx.containsProtected) {
+          onProtectedFormat?.();
+          return true;
+        }
+        return toggleMark(schema2.marks.strong)(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null);
+      },
+      "Mod-i": (state, dispatch) => {
+        if (isBlocked()) return true;
+        const ctx = insideCellOrProtected(state, schema2);
+        if (ctx.protectedAtom || ctx.containsProtected) {
+          onProtectedFormat?.();
+          return true;
+        }
+        return toggleMark(schema2.marks.em)(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null);
       },
       Tab: (state, dispatch) => {
         if (isBlocked()) return true;
@@ -16749,12 +16831,26 @@ $$`;
             handled = true;
           }
         } else {
-          const { from: from2, to, empty: empty2 } = state.selection;
+          const { from: from2, to, empty: empty2, $from } = state.selection;
           const mark = schema2.marks.link.create({ href, title: null });
           if (empty2) {
-            dispatch(state.tr.addStoredMark(mark));
+            if ($from.parent.type.spec.code || !$from.parent.type.allowsMarkType(schema2.marks.link)) break;
+            const linkNode = schema2.text(href, [mark]);
+            const tr = state.tr.insert(from2, linkNode);
+            tr.setSelection(TextSelection.create(tr.doc, from2 + linkNode.nodeSize));
+            tr.setStoredMarks([]);
+            dispatch(tr.scrollIntoView());
             handled = true;
           } else {
+            let canLink = false;
+            state.doc.nodesBetween(from2, to, (node) => {
+              if (node.isTextblock && !node.type.spec.code && node.type.allowsMarkType(schema2.marks.link)) {
+                canLink = true;
+                return false;
+              }
+              return !canLink;
+            });
+            if (!canLink) break;
             dispatch(state.tr.addMark(from2, to, mark));
             handled = true;
           }
@@ -16794,7 +16890,7 @@ $$`;
     };
   }
 
-  // editor-vendor/prosemirror/src/diagnostics.js
+  // src/diagnostics.js
   var DIAGNOSTIC_MAX_EVENTS = 200;
   var DIAGNOSTIC_MAX_BYTES = 262144;
   var ALLOWED_ANOMALY_FIELDS = /* @__PURE__ */ new Set([
@@ -17410,7 +17506,7 @@ $$`;
     };
   }
 
-  // editor-vendor/prosemirror/src/tables.js
+  // src/tables.js
   var maxRows = 1e3;
   var maxColumns = 100;
   var maxCells = 1e4;
@@ -17973,7 +18069,7 @@ $$`;
     }
   }
 
-  // editor-vendor/prosemirror/src/bridge.js
+  // src/bridge.js
   var MAX_SOURCE_CONTEXT_BYTES = 33554432;
   function postVisualMessage(payload) {
     try {
@@ -18033,6 +18129,8 @@ $$`;
     let mouseDragStart = null;
     let mouseDragMoved = false;
     let mouseDragHadButtons = false;
+    let lastPointerDown = null;
+    let lastTrWasPointerOnly = false;
     let sourceReplacementEnabled = false;
     let sourceContextBytes = 0;
     let bookmarkID = 0;
@@ -18440,6 +18538,26 @@ $$`;
         appendTransaction(transactions, oldState, newState) {
           if (!transactions.some((tr) => tr.docChanged)) return null;
           let fixTr = null;
+          if (transactions.length === 1 && oldState.selection.empty && !composing) {
+            const tr = transactions[0];
+            if (!tr.getMeta("history$") && !tr.getMeta("uiEvent") && !tr.getMeta("composition") && tr.steps.length === 1) {
+              const step = tr.steps[0];
+              if (typeof step.from === "number" && typeof step.to === "number" && step.from === oldState.selection.from - 1 && step.to === oldState.selection.from && step.slice && step.slice.size >= 2) {
+                const oldAfter = oldState.doc.resolve(step.from).nodeAfter;
+                const newAfter = newState.doc.resolve(step.from).nodeAfter;
+                if (oldAfter?.isText && oldAfter.text.startsWith("\xA0") && newAfter?.isText && (newAfter.text.startsWith(" ") || newAfter.text.startsWith("\xA0"))) {
+                  const shared = oldAfter.marks.filter((m) => newAfter.marks.some((nm) => nm.eq(m)));
+                  const extraMarks = newAfter.marks.filter((nm) => !shared.some((s) => s.eq(nm)));
+                  if (extraMarks.length) {
+                    fixTr = fixTr || newState.tr;
+                    for (const m of extraMarks) {
+                      fixTr.removeMark(step.from, step.from + 1, m);
+                    }
+                  }
+                }
+              }
+            }
+          }
           newState.doc.descendants((node, pos) => {
             rememberUnresolvedImage(node);
             if (node.type === schema.nodes.blank_line && node.content.size > 0) {
@@ -18541,6 +18659,7 @@ $$`;
         schema,
         getTableEditor: () => tableEditorInstance,
         isBlocked: () => fenced || composing,
+        onProtectedFormat: () => postMessage({ kind: "protectedFormat", session }),
         onUndo: () => runHistory("undo"),
         onRedo: () => runHistory("redo")
       });
@@ -18565,12 +18684,20 @@ $$`;
         }),
         handleKeyDown(v, event) {
           if (event.isComposing) return false;
+          lastPointerDown = null;
+          lastTrWasPointerOnly = false;
           syncDOMSelectionToProseMirror();
           if (tableEditorInstance?.handleKeyDown?.(v, event)) return true;
           return false;
         },
         handleClick(v, pos, event) {
           tableEditorInstance?.handleClick?.(v, pos, event);
+          return false;
+        },
+        handleScrollToSelection() {
+          if (lastTrWasPointerOnly && lastPointerDown && !lastPointerDown.draggingOutside) {
+            return true;
+          }
           return false;
         },
         handleDOMEvents: {
@@ -18584,6 +18711,8 @@ $$`;
               return true;
             }
             resumeDomObserverIfPaused();
+            lastPointerDown = null;
+            lastTrWasPointerOnly = false;
             lastInputType = event.inputType || "";
             if (event.inputType === "historyUndo") {
               event.preventDefault();
@@ -18704,6 +18833,7 @@ $$`;
           }
           const prevState = view.state;
           const previewOnly = tr.getMeta("fastraPreviewOnly") === true;
+          lastTrWasPointerOnly = tr.getMeta("pointer") === true && !tr.docChanged;
           let candidateState = prevState.apply(tr);
           const imageChanged = tr.docChanged && !previewOnly && JSON.stringify(collectOrderedImageTransactions(prevState.doc)) !== JSON.stringify(collectOrderedImageTransactions(candidateState.doc));
           if (imageChanged) {
@@ -19019,6 +19149,21 @@ $$`;
         targetRoot.addEventListener("pointerdown", () => {
           resumeDomObserverIfPaused();
         });
+        targetRoot.addEventListener(
+          "mousedown",
+          (e) => {
+            if (e.button === 0) {
+              const vh = window.innerHeight || 0;
+              const margin = 24;
+              lastPointerDown = {
+                y: e.clientY,
+                time: Date.now(),
+                draggingOutside: vh > margin * 2 && (e.clientY < margin || e.clientY > vh - margin)
+              };
+            }
+          },
+          true
+        );
         targetRoot.addEventListener("mousedown", (e) => {
           if (e.button === 0) {
             selectingWithMouse = true;
@@ -19049,6 +19194,7 @@ $$`;
             });
           }
           if (!["Shift", "Alt", "Control", "Meta"].includes(event.key)) {
+            lastPointerDown = null;
             if (selectingWithMouse) {
               selectingWithMouse = false;
               reportTableContext();
@@ -19070,6 +19216,10 @@ $$`;
           "mousemove",
           (e) => {
             if (!selectingWithMouse || fenced || composing || domObserverPausedForOversizedTable || !view || !root) return;
+            const vh = window.innerHeight || 0;
+            if (lastPointerDown && vh > 48 && (e.clientY < 24 || e.clientY > vh - 24)) {
+              lastPointerDown.draggingOutside = true;
+            }
             if (e.buttons !== 0) {
               mouseDragHadButtons = true;
               return;
@@ -19824,6 +19974,6 @@ $$`;
     return window.fastraVisual;
   }
 
-  // editor-vendor/prosemirror/src/index.js
+  // src/index.js
   installFastraVisualBridge();
 })();

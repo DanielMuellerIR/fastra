@@ -453,7 +453,7 @@ enum SelfTest {
             .init(name: "mdformat", route: .mainWindow { runMarkdownFormatSwitchTest() }),
             .init(name: "sidebarfilter", route: .mainWindow { runSidebarFilterTest() }),
             .init(name: "tabflood", route: .mainWindow { runTabFloodTest() }),
-            .init(name: "sidebartoggle", route: .mainWindow { runSidebarToggleTest() }),
+            .init(name: "sidebartoggle", route: .mainWindow { MainActor.assumeIsolated { runSidebarToggleTest() } }),
             .init(name: "sidebarstate", route: .mainWindow { runSidebarStateTest() }),
             .init(name: "githistory", route: .mainWindow { runGitHistoryTest() }),
             .init(name: "filediff", route: .mainWindow { runFileDiffTest() }),
@@ -15466,6 +15466,24 @@ enum SelfTest {
     /// und Speicherentwicklung ohne erneuten Dateibaumaufbau.
     private static var sidebarToggleFixtureDirectory: URL?
 
+    @MainActor
+    private static func waitForSidebarToggle(
+        budget: TimeInterval,
+        pause: TimeInterval,
+        condition: @escaping @MainActor () -> Bool,
+        onTimeout: @escaping @MainActor (SelfTestPollBudget) -> Void,
+        then: @escaping @MainActor () -> Void
+    ) {
+        waitFor(
+            budget: budget,
+            pause: pause,
+            condition: { MainActor.assumeIsolated { condition() } },
+            onTimeout: { book in MainActor.assumeIsolated { onTimeout(book) } },
+            then: { MainActor.assumeIsolated { then() } }
+        )
+    }
+
+    @MainActor
     private static func runSidebarToggleTest() {
         testLabel = "sidebartoggle"
         guard let ws = Workspace.shared else {
@@ -15475,70 +15493,75 @@ enum SelfTest {
             finish(false, "kein Hauptfenster")
         }
         let defaults = SelfTest.workspaceDefaults()
-        defaults.set(true, forKey: SidebarLayout.sidebarVisibleKey)
         ws.showSidebar = true
         ws.enterWelcomeState()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            guard ws.isWelcomeScreen, ws.projectURL == nil else {
-                finish(false, "Willkommenszustand nicht erreicht")
-            }
-            guard !markerViewExists(id: "sidebarVisibleMarker", in: content),
-                  !markerViewExists(id: "sidebarOpenFileButton", in: content) else {
-                finish(false, "Willkommensbildschirm ohne Projekt zeigt eine Seitenleiste")
-            }
-            // Weitere Tabs ohne Projekt: weiterhin keine Seitenleiste.
-            ws.openNewTab()
-            ws.openNewTab()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                guard ws.tabs.count >= 3 else { finish(false, "Tabs nicht angelegt") }
+            MainActor.assumeIsolated {
+                guard ws.isWelcomeScreen, ws.projectURL == nil else {
+                    finish(false, "Willkommenszustand nicht erreicht")
+                }
                 guard !markerViewExists(id: "sidebarVisibleMarker", in: content),
                       !markerViewExists(id: "sidebarOpenFileButton", in: content) else {
-                    finish(false, "ohne Projekt zeigt ein Fenster mit mehreren Tabs eine Seitenleiste")
+                    finish(false, "Willkommensbildschirm ohne Projekt zeigt eine Seitenleiste")
                 }
-                let base = selfTestTemporaryDirectory()
-                    .appendingPathComponent("fastra-sidebartoggle-\(UUID().uuidString)")
-                sidebarToggleFixtureDirectory = base
-                let project = base.appendingPathComponent("projekt")
-                do {
-                    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
-                    for index in 1...12 {
-                        try "Zeile \(index)\n".write(
-                            to: project.appendingPathComponent("datei-\(index).txt"),
-                            atomically: true, encoding: .utf8)
+                // Weitere Tabs ohne Projekt: weiterhin keine Seitenleiste.
+                ws.openNewTab()
+                ws.openNewTab()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    MainActor.assumeIsolated {
+                        guard ws.tabs.count >= 3 else { finish(false, "Tabs nicht angelegt") }
+                        guard !markerViewExists(id: "sidebarVisibleMarker", in: content),
+                              !markerViewExists(id: "sidebarOpenFileButton", in: content) else {
+                            finish(false, "ohne Projekt zeigt ein Fenster mit mehreren Tabs eine Seitenleiste")
+                        }
+                        let base = selfTestTemporaryDirectory()
+                            .appendingPathComponent("fastra-sidebartoggle-\(UUID().uuidString)")
+                        sidebarToggleFixtureDirectory = base
+                        let project = base.appendingPathComponent("projekt")
+                        do {
+                            try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+                            for index in 1...12 {
+                                try "Zeile \(index)\n".write(
+                                    to: project.appendingPathComponent("datei-\(index).txt"),
+                                    atomically: true, encoding: .utf8)
+                            }
+                        } catch {
+                            finish(.environment, "Umgebungsproblem: (setup) Testprojekt nicht anlegbar: \(error.localizedDescription)")
+                        }
+                        ws.openProject(at: project)
+                        pollSidebarToggleReady(ws, content: content, defaults: defaults, base: base)
                     }
-                } catch {
-                    finish(.environment, "Umgebungsproblem: (setup) Testprojekt nicht anlegbar: \(error.localizedDescription)")
                 }
-                ws.openProject(at: project)
-                pollSidebarToggleReady(ws, content: content, defaults: defaults, base: base)
             }
         }
     }
 
+    @MainActor
     private static func pollSidebarToggleReady(_ ws: Workspace, content: NSView,
                                                defaults: UserDefaults, base: URL) {
         var header: NSView?
-        waitFor(budget: 10, pause: 0.25,
-                condition: {
-                    guard markerViewExists(id: "sidebarVisibleMarker", in: content),
-                          let candidate = markerView(id: "sidebarProjectHeader", in: content) else { return false }
-                    header = candidate
-                    return true
-                },
-                onTimeout: { book in
-                    try? FileManager.default.removeItem(at: base)
-                    finish(false, "Seitenleiste erscheint nach Projektöffnung nicht — \(book.summary)")
-                },
-                then: {
-                    guard let header else { finish(false, "Projektkopf nach Erfolg verschwunden") }
-                    // Identität des Projektkopfs: Bleibt sie über alle Umschaltungen
-                    // gleich, wurde die Seitenleiste nie neu aufgebaut.
-                    let headerIdentity = ObjectIdentifier(header)
-                    let state = SidebarToggleMeasurement(headerIdentity: headerIdentity)
-                    runSidebarToggleCycle(ws, content: content, defaults: defaults, base: base,
-                                          state: state, cycle: 0, hiding: true, startedAt: ContinuousClock.now,
-                                          tick: 0)
-                })
+        waitForSidebarToggle(
+            budget: 10, pause: 0.25,
+            condition: {
+                guard markerViewExists(id: "sidebarVisibleMarker", in: content),
+                      let candidate = markerView(id: "sidebarProjectHeader", in: content) else { return false }
+                header = candidate
+                return true
+            },
+            onTimeout: { book in
+                try? FileManager.default.removeItem(at: base)
+                finish(false, "Seitenleiste erscheint nach Projektöffnung nicht — \(book.summary)")
+            },
+            then: {
+                guard let header else { finish(false, "Projektkopf nach Erfolg verschwunden") }
+                // Identität des Projektkopfs: Bleibt sie über alle Umschaltungen
+                // gleich, wurde die Seitenleiste nie neu aufgebaut.
+                let headerIdentity = ObjectIdentifier(header)
+                let state = SidebarToggleMeasurement(headerIdentity: headerIdentity)
+                runSidebarToggleCycle(ws, content: content, defaults: defaults, base: base,
+                                      state: state, cycle: 0, hiding: true, startedAt: ContinuousClock.now,
+                                      tick: 0)
+            })
     }
 
     private final class SidebarToggleMeasurement {
@@ -15552,6 +15575,7 @@ enum SelfTest {
 
     /// Ein halber Zyklus: Schalter setzen und warten, bis die Ansicht folgt.
     /// Gemessen wird die Zeit vom Setzen bis zur sichtbaren Wirkung.
+    @MainActor
     private static func runSidebarToggleCycle(_ ws: Workspace, content: NSView,
                                               defaults: UserDefaults, base: URL,
                                               state: SidebarToggleMeasurement, cycle: Int,
@@ -15568,9 +15592,11 @@ enum SelfTest {
                 finish(false, "Seitenleiste folgt dem Schalter nach 2 s nicht (Zyklus \(cycle), \(hiding ? "ausblenden" : "einblenden"))")
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.005) {
-                runSidebarToggleCycle(ws, content: content, defaults: defaults, base: base,
-                                      state: state, cycle: cycle, hiding: hiding,
-                                      startedAt: startedAt, tick: tick + 1)
+                MainActor.assumeIsolated {
+                    runSidebarToggleCycle(ws, content: content, defaults: defaults, base: base,
+                                          state: state, cycle: cycle, hiding: hiding,
+                                          startedAt: startedAt, tick: tick + 1)
+                }
             }
             return
         }
@@ -15603,6 +15629,7 @@ enum SelfTest {
         }
     }
 
+    @MainActor
     private static func finishSidebarToggleTest(_ ws: Workspace, defaults: UserDefaults,
                                                 base: URL, state: SidebarToggleMeasurement) {
         let footprintEnd = physicalFootprint()
@@ -15612,7 +15639,6 @@ enum SelfTest {
         let p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
         let maximum = sorted.last ?? 0
         ws.showSidebar = true
-        defaults.set(true, forKey: SidebarLayout.sidebarVisibleKey)
         NSLog("PERFORMANCE sidebartoggle cycles=%d mean_ms=%.2f p95_ms=%.2f max_ms=%.2f footprint_growth_mib=%.2f",
               SidebarToggleMeasurement.cycles, mean, p95, maximum, growthMiB)
         // Grobe Grenzen: Ein Neuaufbau je Umschaltung läge weit darüber, ein
@@ -15627,11 +15653,9 @@ enum SelfTest {
                                  SidebarToggleMeasurement.cycles - SidebarToggleMeasurement.warmupCycles,
                                  growthMiB))
         }
-        MainActor.assumeIsolated {
-            verifyMultiWindowSidebarIndependence(ws, defaults: defaults, base: base,
-                                                 mean: mean, p95: p95, maximum: maximum,
-                                                 growthMiB: growthMiB)
-        }
+        verifyMultiWindowSidebarIndependence(ws, defaults: defaults, base: base,
+                                             mean: mean, p95: p95, maximum: maximum,
+                                             growthMiB: growthMiB)
     }
 
     /// Prüft im echten Mehrfensterbetrieb, dass der Seitenleisten-Schalter nur
@@ -15661,60 +15685,78 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: base)
             finish(false, "Zweites Fenster für Mehrfenster-Seitenleistenprüfung fehlt")
         }
-        waitFor(budget: 8, pause: 0.1,
-                condition: {
-                    secondWorkspace.showSidebar
-                        && markerViewExists(id: "sidebarVisibleMarker", in: firstContent)
-                        && markerViewExists(id: "sidebarVisibleMarker", in: secondContent)
-                },
-                onTimeout: { book in
-                    secondWindow.close()
-                    try? FileManager.default.removeItem(at: base)
-                    finish(false, "Zweites Fenster erbte offene Seitenleiste nicht — \(book.summary)")
-                },
-                then: {
-                    // Im zweiten Fenster ausblenden: Erstes Fenster muss offen bleiben.
-                    secondWorkspace.showSidebar = false
-                    waitFor(budget: 5, pause: 0.05,
-                            condition: {
-                                !markerViewExists(id: "sidebarVisibleMarker", in: secondContent)
-                                    && markerViewExists(id: "sidebarVisibleMarker", in: firstContent)
-                            },
-                            onTimeout: { book in
-                                secondWindow.close()
-                                try? FileManager.default.removeItem(at: base)
-                                finish(false, "Ausblenden im zweiten Fenster schaltete andere Fenster mit um — \(book.summary)")
-                            },
-                            then: {
-                                // Neues Fenster bei vorderstem zweitem Fenster (aus) erbt false.
-                                secondWindow.orderFrontRegardless()
-                                let thirdWorkspace = DocumentWindowController.openNewDocument(defaults: defaults)
-                                let thirdWindow = CommandTargeting.registeredWindow(for: thirdWorkspace)
-                                let thirdInherited = thirdWorkspace.showSidebar
-                                thirdWindow?.close()
-                                guard !thirdInherited else {
-                                    secondWindow.close()
-                                    try? FileManager.default.removeItem(at: base)
-                                    finish(false, "Neues Fenster erbte nicht den geschlossenen Zustand des zuletzt benutzten Fensters")
-                                }
-                                // Zurück auf das erste Fenster (an): nächstes neues Fenster erbt true.
-                                firstWindow.makeKeyAndOrderFront(nil)
-                                firstWorkspace.rememberSidebarVisibilityAsLastUsed()
-                                let fourthWorkspace = DocumentWindowController.openNewDocument(defaults: defaults)
-                                let fourthWindow = CommandTargeting.registeredWindow(for: fourthWorkspace)
-                                let fourthInherited = fourthWorkspace.showSidebar
-                                fourthWindow?.close()
-                                secondWindow.close()
-                                firstWorkspace.showSidebar = true
-                                defaults.set(true, forKey: SidebarLayout.sidebarVisibleKey)
-                                try? FileManager.default.removeItem(at: base)
-                                guard fourthInherited else {
-                                    finish(false, "Neues Fenster erbte nach Fensterwechsel nicht den offenen Zustand des zuletzt benutzten Fensters")
-                                }
-                                finish(true, String(format: "Willkommen und weitere Tabs ohne Projekt zeigen keine Seitenleiste; mit Projekt erscheint sie; %d Umschaltzyklen ohne Neuaufbau, im Mittel %.1f ms (p95 %.1f ms, max %.1f ms), Speicher %+.1f MiB nach Aufwärmphase; Mehrfenster-Seitenleiste unabhängig und erbt vom zuletzt benutzten Fenster",
-                                                    SidebarToggleMeasurement.cycles, mean, p95, maximum, growthMiB))
-                            })
-                })
+        waitForSidebarToggle(
+            budget: 8, pause: 0.1,
+            condition: {
+                secondWorkspace.showSidebar
+                    && markerViewExists(id: "sidebarVisibleMarker", in: firstContent)
+                    && markerViewExists(id: "sidebarVisibleMarker", in: secondContent)
+            },
+            onTimeout: { book in
+                secondWindow.close()
+                try? FileManager.default.removeItem(at: base)
+                finish(false, "Zweites Fenster erbte offene Seitenleiste nicht — \(book.summary)")
+            },
+            then: {
+                // Im zweiten Fenster ausblenden: Erstes Fenster muss offen bleiben.
+                secondWorkspace.showSidebar = false
+                waitForSidebarToggle(
+                    budget: 5, pause: 0.05,
+                    condition: {
+                        !markerViewExists(id: "sidebarVisibleMarker", in: secondContent)
+                            && markerViewExists(id: "sidebarVisibleMarker", in: firstContent)
+                    },
+                    onTimeout: { book in
+                        secondWindow.close()
+                        try? FileManager.default.removeItem(at: base)
+                        finish(false, "Ausblenden im zweiten Fenster schaltete andere Fenster mit um — \(book.summary)")
+                    },
+                    then: {
+                        // Neues Fenster bei vorderstem zweitem Fenster (aus) erbt false
+                        // direkt über die Fenster-Vererbungskette — selbst wenn die
+                        // Defaults den Gegenwert `true` enthalten.
+                        secondWindow.makeKeyAndOrderFront(nil)
+                        secondWindow.orderFrontRegardless()
+                        guard CommandTargeting.targetWorkspace() === secondWorkspace else {
+                            secondWindow.close()
+                            try? FileManager.default.removeItem(at: base)
+                            finish(false, "Zweites Fenster wurde vor dem dritten Fenster nicht als Ziel-Workspace erkannt")
+                        }
+                        defaults.set(true, forKey: SidebarLayout.sidebarVisibleKey)
+                        let thirdWorkspace = DocumentWindowController.openNewDocument(defaults: defaults)
+                        let thirdWindow = CommandTargeting.registeredWindow(for: thirdWorkspace)
+                        let thirdInherited = thirdWorkspace.showSidebar
+                        thirdWindow?.close()
+                        guard !thirdInherited else {
+                            secondWindow.close()
+                            try? FileManager.default.removeItem(at: base)
+                            finish(false, "Neues Fenster erbte nicht den geschlossenen Zustand des zuletzt benutzten Fensters")
+                        }
+                        // Zurück auf das erste Fenster (an): nächstes neues Fenster erbt
+                        // true direkt über die Fenster-Vererbungskette — selbst wenn die
+                        // Defaults den Gegenwert `false` halten.
+                        firstWindow.makeKeyAndOrderFront(nil)
+                        firstWindow.orderFrontRegardless()
+                        guard CommandTargeting.targetWorkspace() === firstWorkspace else {
+                            secondWindow.close()
+                            try? FileManager.default.removeItem(at: base)
+                            finish(false, "Erstes Fenster wurde vor dem vierten Fenster nicht als Ziel-Workspace erkannt")
+                        }
+                        defaults.set(false, forKey: SidebarLayout.sidebarVisibleKey)
+                        let fourthWorkspace = DocumentWindowController.openNewDocument(defaults: defaults)
+                        let fourthWindow = CommandTargeting.registeredWindow(for: fourthWorkspace)
+                        let fourthInherited = fourthWorkspace.showSidebar
+                        fourthWindow?.close()
+                        secondWindow.close()
+                        firstWorkspace.showSidebar = true
+                        try? FileManager.default.removeItem(at: base)
+                        guard fourthInherited else {
+                            finish(false, "Neues Fenster erbte nach Fensterwechsel nicht den offenen Zustand des zuletzt benutzten Fensters")
+                        }
+                        finish(true, String(format: "Willkommen und weitere Tabs ohne Projekt zeigen keine Seitenleiste; mit Projekt erscheint sie; %d Umschaltzyklen ohne Neuaufbau, im Mittel %.1f ms (p95 %.1f ms, max %.1f ms), Speicher %+.1f MiB nach Aufwärmphase; Mehrfenster-Seitenleiste unabhängig und erbt vom zuletzt benutzten Fenster",
+                                            SidebarToggleMeasurement.cycles, mean, p95, maximum, growthMiB))
+                    })
+            })
     }
 
     /// Aktueller physischer Speicherbedarf des Prozesses (Bytes).

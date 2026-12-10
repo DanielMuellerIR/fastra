@@ -7,6 +7,19 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.71] — 2026-12-10
+
+### Behoben
+
+- Im visuellen Markdown-Editor werden Trennlinien innerhalb von Listenpunkten als `___` statt `---` serialisiert, damit CommonMark die Liste beim Speichern nicht mehr an der Trennlinie aufspaltet. Auch verschachtelte Mehrblock-Listen (Zitat gefolgt von Absatz, nummerierte Unterlisten mit Startnummer ungleich 1, Tabellen in Listenpunkten), Tabellen-Trennzeilen nach harten Umbrüchen und leere Codeblöcke werden ohne Abweichung zwischen Anzeige und gespeichertem Markdown ausgegeben.
+- Aufgabenlisten im visuellen Markdown-Editor lassen sich wieder direkt per Mausklick auf das Kontrollkästchen abhaken.
+- Im visuellen Markdown-Editor wandelt „Normaler Text“ (`⌥⌘0` / `Strg+Alt+0`) ohne Auswahl den Block um und beendet die aktive Tipp-Formatierung, ohne bestehende Formatierungen im Absatz zu löschen; bei einer Auswahl wird nur der markierte Bereich bereinigt.
+- Ein Leerzeichen unmittelbar vor dem Aktivieren einer Inline-Formatierung (etwa Hervorhebung oder Inline-Code) wird beim Weitertippen nicht mehr in die Formatierung hineingezogen.
+- Klicks auf bereits sichtbaren Text im visuellen Markdown-Editor lassen den Bildausschnitt nicht mehr unerwartet springen.
+- macOS und Linux: Kursiv (`⌘I` / `Strg+I`) und harter Zeilenumbruch (`⌥⌘⏎` / `Strg+Alt+Eingabe`) funktionieren im visuellen Markdown-Editor wieder direkt per Tastatur; unter macOS sind reine Quelltext-Befehle im Menü „Text“ im WYSIWYG-Modus sichtbar deaktiviert.
+- „Link einfügen“ (`⌘K` / `Strg+K`) ohne markierten Text fügt die eingegebene Adresse im visuellen Markdown-Editor direkt als sichtbaren Link ein.
+- Auswahlen, die eine oder mehrere Tabellen vollständig einschließen, lassen sich im visuellen Markdown-Editor wieder mit Rücktaste oder Entfernen löschen; Teilauswahlen über Zellgrenzen bleiben geschützt.
+
 ## [v1.243.70] — 2026-12-09
 
 ### Behoben

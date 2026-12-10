@@ -62,6 +62,7 @@ function escapePlainSegment(segment, { atBlockStart = false, tableCell = false }
       .replace(/^([ \t]*[-+*])(\s|$)/, (_, m, ws) => m.replace(/([-+*])$/, '\\$1') + ws)
       .replace(/^([ \t]{0,3})(-)(?=(?:[ \t]*[-:|])+[ \t]*$)/, '$1\\$2')
       .replace(/^([ \t]{0,3})(-)(?=[ \t]*\|)/, '$1\\$2')
+      .replace(/^([ \t]{0,3})([|:])(?=[ \t:|]*-[ \t\-:|]*$)/, '$1\\$2')
       .replace(/^([ \t]{0,3})(=+)(?=[ \t]*$)/, '$1\\$2')
       .replace(/^([ \t]{0,3})(\d{1,9})([.)])(?=\s|$)/, '$1$2\\$3')
       .replace(/^(?: {4}| {0,3}\t)(?=\S)/, m => (m[0] === '\t' ? '&#9;' : '&#32;') + m.slice(1));
@@ -674,13 +675,16 @@ export function serializeBlockNode(
       return text ? `${hashes} ${text}` : `${hashes} `;
     }
     case 'horizontal_rule':
-      return '---';
+      // In Listeneinträgen darf `---` nicht mit `- ` zu einem Top-Level-Trenner
+      // (`- ---`) verschmelzen oder nach einem Absatz zur Setext-Überschrift werden.
+      return (insideContainer === 'list_item' || insideContainer === 'list_item_multi') ? '___' : '---';
     case 'code_block': {
-      const raw = node.textContent.replace(/\n$/, '');
+      const content = node.textContent;
+      const raw = content.replace(/\n$/, '');
       const runs = raw.match(/`+/g) || [];
       const fence = '`'.repeat(Math.max(3, ...runs.map(r => r.length + 1)));
       const lang = node.attrs.language || '';
-      return `${fence}${lang}\n${raw}\n${fence}`;
+      return content.length > 0 ? `${fence}${lang}\n${raw}\n${fence}` : `${fence}${lang}\n${fence}`;
     }
     case 'blockquote': {
       const childStrings = [];
@@ -702,7 +706,22 @@ export function serializeBlockNode(
       let isLoose = !node.attrs.tight;
       node.content.forEach(item => {
         item.content.forEach((child, _, index) => {
-          if (index > 0 && child.type.name === 'paragraph' && item.child(index - 1).type.name === 'paragraph') {
+          if (index === 0) return;
+          const prev = item.child(index - 1);
+          // Blockpaare, die ohne Leerzeile in CommonMark/GFM verschmelzen oder
+          // ihre Bedeutung verlieren (Lazy Continuation, Setext/Tabelle, Liste != 1.).
+          if (
+            (child.type.name === 'paragraph' && (
+              prev.type.name === 'paragraph' ||
+              prev.type.name === 'blockquote' ||
+              prev.type.name === 'blank_line' ||
+              prev.type.name === 'bullet_list' ||
+              prev.type.name === 'ordered_list'
+            )) ||
+            (child.type.name === 'blank_line' && prev.type.name === 'paragraph') ||
+            (child.type.name === 'ordered_list' && prev.type.name === 'paragraph' && Number(child.attrs.order ?? 1) !== 1) ||
+            (child.type.name === 'table' && prev.type.name === 'paragraph')
+          ) {
             isLoose = true;
           }
         });
@@ -711,7 +730,9 @@ export function serializeBlockNode(
 
       node.content.forEach((item, _offset, index) => {
         const marker = isOrdered ? `${start + index}${orderedDelimiter} ` : `${bulletMarker} `;
-        const taskPrefix = item.attrs.task !== null ? (item.attrs.task ? '[x] ' : '[ ] ') : '';
+        // GFM-Aufgabenkästchen sind nur bei einem führenden Absatz gültig.
+        const hasValidTask = item.attrs.task !== null && item.firstChild?.type.name === 'paragraph';
+        const taskPrefix = hasValidTask ? (item.attrs.task ? '[x] ' : '[ ] ') : '';
         const pad = ' '.repeat(marker.length);
         const childParts = [];
         const childListState = { kind: null, orderedDelimiter: '.', bulletMarker: '-' };

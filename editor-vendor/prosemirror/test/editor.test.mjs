@@ -1076,3 +1076,196 @@ test('Shift-Tab moves the last ordered subitem without rewriting its CRLF neighb
   assert.equal(api.undo(), true);
   assert.equal(api.markdown(), source);
 });
+
+test('horizontal rule in bullet list uses ___ so CommonMark never splits the list', async t => {
+  const source = '- Alpha\n- * * *\n- Beta\n';
+  const html = '<div data-md-block="1"><ul><li>Alpha</li><li><hr></li><li>Beta</li></ul></div>';
+  const { api, root, ...env } = await mountBridge(t, html, source, [{ id: 1, source, bulletMarkers: ['-'] }]);
+  selectContents({ ...env, root }, root.querySelector('li'));
+  assert.equal(api.command('bold'), true);
+  const md = api.markdown();
+  assert.ok(md.includes('- ___'), `Expected - ___ inside bullet list, got:\n${md}`);
+  assert.ok(!md.includes('- ---'), `Must never emit - --- which splits list:\n${md}`);
+});
+
+test('tight list items with blockquote+paragraph, ordered list != 1, table, or HR serialize unambiguously', t => {
+  const { document } = createDOMEnv(t, '');
+  const listWithQuoteAndPara = schema.nodes.bullet_list.create({ tight: true }, [
+    schema.nodes.list_item.create(null, [
+      schema.nodes.blockquote.create(null, [schema.nodes.paragraph.create(null, [schema.text('Quote')])]),
+      schema.nodes.paragraph.create(null, [schema.text('After')])
+    ])
+  ]);
+  const quoteMd = serializeBlockNode(listWithQuoteAndPara);
+  assert.ok(quoteMd.includes('> Quote\n\n  After'), `Expected blank line after blockquote to avoid lazy continuation:\n${quoteMd}`);
+
+  const listWithOrderedStart2 = schema.nodes.bullet_list.create({ tight: true }, [
+    schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text('Lead')]),
+      schema.nodes.ordered_list.create({ order: 2, tight: true }, [
+        schema.nodes.list_item.create(null, [schema.nodes.paragraph.create(null, [schema.text('Second')])])
+      ])
+    ])
+  ]);
+  const ordMd = serializeBlockNode(listWithOrderedStart2);
+  assert.ok(ordMd.includes('Lead\n\n  2. Second'), `Expected blank line before ordered list starting at 2:\n${ordMd}`);
+
+  const listWithParaAndHR = schema.nodes.bullet_list.create({ tight: true }, [
+    schema.nodes.list_item.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text('Above')]),
+      schema.nodes.horizontal_rule.create()
+    ])
+  ]);
+  const hrMd = serializeBlockNode(listWithParaAndHR);
+  assert.ok(hrMd.includes('___') && !hrMd.includes('---'), `Expected ___ instead of Setext ---: ${hrMd}`);
+
+  const paraTableLike = schema.nodes.paragraph.create(null, [
+    schema.text('| A | B |'),
+    schema.nodes.hard_break.create(),
+    schema.text('| --- | --- |')
+  ]);
+  const paraMd = serializeBlockNode(paraTableLike);
+  assert.ok(paraMd.includes('\\| --- | --- |'), `Expected escaped leading pipe on delimiter row:\n${paraMd}`);
+
+  const emptyCode = schema.nodes.code_block.create({ language: 'txt' });
+  assert.equal(serializeBlockNode(emptyCode), '```txt\n```');
+  const singleBlankCode = schema.nodes.code_block.create({ language: 'txt' }, schema.text('\n'));
+  assert.equal(serializeBlockNode(singleBlankCode), '```txt\n\n```');
+
+  const sublistThenPara = schema.nodes.bullet_list.create({ tight: true }, [
+    schema.nodes.list_item.create({ task: null }, [
+      schema.nodes.paragraph.create(null, schema.text('Item')),
+      schema.nodes.bullet_list.create({ tight: true }, [
+        schema.nodes.list_item.create({ task: null }, [schema.nodes.paragraph.create(null, schema.text('Sub'))])
+      ]),
+      schema.nodes.paragraph.create(null, schema.text('After sub'))
+    ])
+  ]);
+  assert.ok(serializeBlockNode(sublistThenPara).includes('  - Sub\n\n  After sub'), serializeBlockNode(sublistThenPara));
+  assert.ok(document);
+});
+
+test('plainParagraph with collapsed cursor clears typing marks without wiping earlier formatting in paragraph', async t => {
+  const source = 'Vor **fett** und ==hervor==\n';
+  const html = '<div data-md-block="1"><p>Vor <strong>fett</strong> und <mark>hervor</mark></p></div>';
+  const { api, root, ...env } = await mountBridge(t, html, source, [{ id: 1, source }]);
+  const mark = root.querySelector('mark');
+  const r = env.document.createRange();
+  r.setStart(mark.firstChild, mark.firstChild.data.length);
+  r.collapse(true);
+  const sel = env.window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(r);
+  assert.equal(api.command('plainParagraph'), true);
+  assert.equal(api.command('insertText', ' normal'), true);
+  const md = api.markdown();
+  assert.ok(md.includes('**fett**'), `Bold must survive collapsed plainParagraph: ${md}`);
+  assert.ok(md.includes('==hervor=='), `Highlight must survive collapsed plainParagraph: ${md}`);
+  assert.ok(md.includes('==hervor== normal'), `Typed text after plainParagraph must be unformatted: ${md}`);
+});
+
+test('link command with empty selection inserts visible linked URL text', async t => {
+  const source = 'Vorher\n';
+  const html = '<div data-md-block="1"><p>Vorher</p></div>';
+  const { api, root, ...env } = await mountBridge(t, html, source, [{ id: 1, source }]);
+  const p = root.querySelector('p');
+  const r = env.document.createRange();
+  r.setStart(p.firstChild, p.firstChild.data.length);
+  r.collapse(true);
+  const sel = env.window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(r);
+  assert.equal(api.command('link', 'https://example.invalid/test'), true);
+  assert.equal(root.querySelector('a')?.textContent, 'https://example.invalid/test');
+  assert.ok(api.markdown().includes('[https\\://example.invalid/test](https://example.invalid/test)'), api.markdown());
+});
+
+test('Backspace deletes a selection encompassing an entire table while still protecting cross-cell edits', async t => {
+  const source = 'Vor\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nNach\n';
+  const html = '<div data-md-block="1"><p>Vor</p></div><div data-md-block="2"><table data-md-table="gfm"><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table></div><div data-md-block="3"><p>Nach</p></div>';
+  const { api, root, ...env } = await mountBridge(t, html, source, [
+    { id: 1, source: 'Vor\n\n' },
+    { id: 2, source: '| A | B |\n| --- | --- |\n| 1 | 2 |\n\n' },
+    { id: 3, source: 'Nach\n' }
+  ]);
+  const ps = root.querySelectorAll('p');
+  const r = env.document.createRange();
+  r.setStart(ps[0].firstChild, 0);
+  r.setEnd(ps[1].firstChild, ps[1].firstChild.data.length);
+  const sel = env.window.getSelection();
+  sel.removeAllRanges();
+  sel.addRange(r);
+  root.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+  assert.equal(root.querySelector('table'), null, 'Whole-table selection must be deletable with Backspace');
+  assert.equal(api.markdown(), '');
+});
+
+test('checkbox click does not preventDefault when unblocked and keeps DOM checked in sync', async t => {
+  const source = '- [ ] Eins\n- [x] Zwei\n';
+  const html = '<div data-md-block="1"><ul><li><input type="checkbox" disabled> Eins</li><li><input type="checkbox" checked disabled> Zwei</li></ul></div>';
+  const { api, root, ...env } = await mountBridge(t, html, source, [{ id: 1, source, bulletMarkers: ['-'] }]);
+  const cb = root.querySelector('input[type="checkbox"]');
+  const clickEv = new env.window.MouseEvent('click', { bubbles: true, cancelable: true });
+  cb.dispatchEvent(clickEv);
+  assert.equal(clickEv.defaultPrevented, false, 'Unblocked checkbox click must not preventDefault (WebKit would revert checked)');
+  assert.equal(cb.checked, true);
+  assert.ok(api.markdown().startsWith('- [x] Eins'), api.markdown());
+});
+
+test('review regressions: untouched heading task survives unrelated edit, Mod shortcuts respect protected blocks, and link rejects code blocks', async t => {
+  // 1. Setext-Überschrift mit Aufgabenkästchen bleibt bei fremder Änderung erhalten.
+  {
+    const source = '- [x] Erledigt\n  ====\n\nAbsatz\n';
+    const html = '<div data-md-block="1"><ul><li><input type="checkbox" checked disabled><h1>Erledigt</h1></li></ul></div><div data-md-block="2"><p>Absatz</p></div>';
+    const { api, root, ...env } = await mountBridge(t, html, source, [
+      { id: 1, source: '- [x] Erledigt\n  ====\n\n', bulletMarkers: ['-'] },
+      { id: 2, source: 'Absatz\n' }
+    ]);
+    const p = root.querySelector('p');
+    const r = env.document.createRange();
+    r.setStart(p.firstChild, p.firstChild.data.length);
+    r.collapse(true);
+    env.window.getSelection().removeAllRanges();
+    env.window.getSelection().addRange(r);
+    assert.equal(api.command('insertText', ' neu'), true);
+    assert.ok(api.markdown().startsWith('- [x] Erledigt\n  ===='), api.markdown());
+    assert.equal(root.querySelector('input[type="checkbox"]')?.checked, true);
+  }
+
+  // 2. Mod-Alt-Enter, Mod-b und Mod-i greifen geschützte Blöcke nicht an.
+  {
+    const source = 'Vor\n\n<div>roh</div>\n\nNach\n';
+    const html = '<div data-md-block="1"><p>Vor</p></div><div data-md-block="2"><section data-md-opaque="o1"><div>roh</div></section></div><div data-md-block="3"><p>Nach</p></div>';
+    const { api, root, messages, ...env } = await mountBridge(t, html, source, [
+      { id: 1, source: 'Vor\n\n' },
+      { id: 2, source: '<div>roh</div>\n\n' },
+      { id: 3, source: 'Nach\n' }
+    ], { opaqueSources: { o1: '<div>roh</div>' } });
+    const ps = root.querySelectorAll('p');
+    const r = env.document.createRange();
+    r.setStart(ps[0].firstChild, 0);
+    r.setEnd(ps[1].firstChild, ps[1].firstChild.data.length);
+    env.window.getSelection().removeAllRanges();
+    env.window.getSelection().addRange(r);
+    const modKey = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform) ? 'metaKey' : 'ctrlKey';
+    root.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'Enter', [modKey]: true, altKey: true, bubbles: true }));
+    root.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'i', [modKey]: true, bubbles: true }));
+    assert.ok(api.markdown().includes('<div>roh</div>'), api.markdown());
+    assert.ok(messages.filter(m => m.kind === 'protectedFormat').length >= 2, `Expected >=2 protectedFormat messages, got ${JSON.stringify(messages)}`);
+  }
+
+  // 3. Link-Befehl im Codeblock lehnt sauber ab und fügt keinen Klartext ein.
+  {
+    const source = '```txt\ncode\n```\n';
+    const html = '<div data-md-block="1"><pre><code class="language-txt">code\n</code></pre></div>';
+    const { api, root, ...env } = await mountBridge(t, html, source, [{ id: 1, source }]);
+    const code = root.querySelector('code');
+    const r = env.document.createRange();
+    r.setStart(code.firstChild, 2);
+    r.collapse(true);
+    env.window.getSelection().removeAllRanges();
+    env.window.getSelection().addRange(r);
+    assert.equal(api.command('link', 'https://example.invalid/code'), false);
+    assert.equal(api.markdown(), source);
+  }
+});

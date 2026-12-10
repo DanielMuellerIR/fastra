@@ -59,7 +59,7 @@ final class MarkdownVisualFindController: ObservableObject {
               let web = editor.web else { return }
         pendingEditorFocusRequest = request
         web.window?.makeFirstResponder(web)
-        web.evaluateJavaScript("document.getElementById('fastra-visual')?.focus();", completionHandler: nil)
+        web.evaluateJavaScript("document.getElementById('fastra-visual')?.focus({ preventScroll: true });", completionHandler: nil)
     }
 
     @MainActor func restoreEditorFocusAfterClosing(in workspace: Workspace) {
@@ -78,7 +78,7 @@ final class MarkdownVisualFindController: ObservableObject {
                   editor.web === web, web.window === window else { return }
             self.pendingEditorFocusRequest = nil
             window.makeFirstResponder(web)
-            web.evaluateJavaScript("document.getElementById('fastra-visual')?.focus();", completionHandler: nil)
+            web.evaluateJavaScript("document.getElementById('fastra-visual')?.focus({ preventScroll: true });", completionHandler: nil)
         }
     }
 

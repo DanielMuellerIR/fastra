@@ -44,6 +44,9 @@ enum KeyRoute: Equatable {
     case extendSelectionToLineBoundary(backward: Bool)
     /// CMD+B wählt einen Klammerblock oder formatiert Markdown fett.
     case selectBracketBlockOrBold
+    /// Markdown-Formatkürzel (z. B. ⌘I, ⌥⌘↩), die WKWebView sonst vor dem
+    /// Hauptmenü abfängt.
+    case markdownFormat(MarkdownFormatCommand)
     /// ⌥⇧F formatiert das Dokument des aktiven Fensters oder der Suchmaske.
     case formatDocument
     /// CMD+<Kürzel> eines 4D-Makros bei aktiver `.4dm`-Datei. Kontextsensitiv
@@ -57,6 +60,9 @@ enum KeyRoute: Equatable {
 enum KeyRouting {
     /// macOS-Keycode der ESC-Taste.
     static let escapeKeyCode: UInt16 = 53
+    /// macOS-Keycodes für Return und Numpad-Enter.
+    static let returnKeyCode: UInt16 = 36
+    static let keypadEnterKeyCode: UInt16 = 76
     /// macOS-Keycodes der echten Home-/End-Tasten. Die eingebaute
     /// MacBook-Tastatur sendet dieselben Codes für FN+← beziehungsweise FN+→.
     static let homeKeyCode: UInt16 = 115
@@ -162,6 +168,18 @@ enum KeyRouting {
             return .selectBracketBlockOrBold
         }
 
+        if isDocumentWindowKey,
+           charactersIgnoringModifiers?.lowercased() == "i",
+           modifierFlags.intersection([.command, .option, .control, .shift]) == .command {
+            return .markdownFormat(.italic)
+        }
+
+        if isDocumentWindowKey,
+           (keyCode == returnKeyCode || keyCode == keypadEnterKeyCode || charactersIgnoringModifiers == "\r"),
+           modifierFlags.intersection([.command, .option, .control, .shift]) == [.command, .option] {
+            return .markdownFormat(.hardBreak)
+        }
+
         if isDocumentWindowKey, isMarkdownVisual,
            charactersIgnoringModifiers?.lowercased() == "f",
            modifierFlags.intersection([.command, .option, .control, .shift]) == [.command, .option] {
@@ -210,7 +228,7 @@ enum KeyRouting {
         case .showGotoLine:       return .fastraShowGotoLine
         case .closeHelp, .closeDocument,
              .moveToBeginningOfDocument, .moveToEndOfDocument, .extendSelectionToLineBoundary,
-             .runFourDMacro, .selectBracketBlockOrBold, .formatDocument:
+             .runFourDMacro, .selectBracketBlockOrBold, .markdownFormat, .formatDocument:
             // Diese Aktionen gehen direkt an die fokussierte Editor-TextView
             // bzw. den Workspace des Key-Windows; eine globale Notification
             // würde Suchfelder oder fremde Fenster versehentlich erfassen.

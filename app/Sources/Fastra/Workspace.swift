@@ -543,6 +543,20 @@ enum SidebarLayout {
     static let sidebarVisibleKey = "editor.sidebarVisible"
     static let sidebarWidthKey = "editor.sidebarWidth"
     static let previewWidthKey = "markdown.previewWidth"
+
+    /// Bestimmt die anfängliche Seitenleisten-Sichtbarkeit eines neuen Fensters
+    /// in fester Priorität:
+    /// 1. `explicit` (z. B. gespeicherter Zustand einer Sitzungswiederherstellung),
+    /// 2. `inherited` (aktuelles bzw. vorderstes Dokumentfenster),
+    /// 3. `persisted` (zuletzt gemerkter Wert aus UserDefaults),
+    /// 4. `defaultSidebarVisible` (`true`).
+    static func resolvedInitialVisibility(
+        explicit: Bool?,
+        inherited: Bool?,
+        persisted: Bool?
+    ) -> Bool {
+        explicit ?? inherited ?? persisted ?? defaultSidebarVisible
+    }
 }
 
 /// Bindet einen asynchronen Datei-Ladevorgang an den Zustand seines Aufrufers.
@@ -756,12 +770,20 @@ final class Workspace: ObservableObject {
     /// z. B. „Seitenleiste zeigt jetzt …“ nach dem automatischen
     /// Ordnerwechsel. Blendet sich nach wenigen Sekunden selbst aus.
     @Published var sidebarNotice: String?
+    private var _showSidebar: Bool = SidebarLayout.defaultSidebarVisible
+
     /// Sichtbarkeit der linken Projekt-Seitenleiste für dieses Fenster.
     /// Bewusst pro Fenster (nicht prozessweit über `@AppStorage`): Der
     /// Umschalter in der Titelleiste und im Menü Darstellung wirkt nur auf
     /// dieses Fenster. Ein neu erzeugtes Fenster erbt den Zustand des zuletzt
     /// benutzten Fensters (bzw. den zuletzt gemerkten Wert aus UserDefaults).
-    @Published var showSidebar: Bool = SidebarLayout.defaultSidebarVisible
+    /// Direkte Zuweisungen (Umschalter, Menüpunkt, Tests) merken den Wert
+    /// zugleich als Startwert für neue Fenster; der Sitzungs-Restore nutzt
+    /// `setShowSidebar(_:persist: false)`.
+    var showSidebar: Bool {
+        get { _showSidebar }
+        set { setShowSidebar(newValue, persist: true) }
+    }
     /// Breite der linken Seitenleiste in Punkten. Bewusst pro Fenster (nicht
     /// prozessweit über `@AppStorage`): Der Splitter darf nur das eigene
     /// Fenster verändern, nicht alle offenen gleichzeitig verschieben.
@@ -1429,9 +1451,6 @@ final class Workspace: ObservableObject {
     /// eine isolierte, Normalbetrieb `.standard`. Alle Persistenz-Pfade
     /// des Workspace müssen über diese Suite laufen (siehe init-Kommentar).
     private let defaultsStore: UserDefaults
-    /// Unterdrückt beim Sitzungs-Restore das Überschreiben des globalen
-    /// Startwerts für neue Fenster durch Hintergrundfenster.
-    private var suppressSidebarVisibilityPersistence = false
     /// Dieselbe Suite zum Lesen für Wege außerhalb des Workspace — die
     /// Druckeinstellungen etwa müssen im Selbsttest aus der isolierten Suite
     /// kommen und nicht aus `.standard` (siehe `DocumentPrinting`).
@@ -1574,6 +1593,7 @@ final class Workspace: ObservableObject {
 
     init(defaults: UserDefaults = AppDefaults.store,
          initialShowSidebar: Bool? = nil,
+         inheritedShowSidebar: Bool? = nil,
          markdownImportService: MarkdownImportService = .shared,
          softWrapProfiles: SoftWrapProfileStore? = nil,
          gitOperationsCoordinator: GitOperationsCoordinator = .shared,
@@ -1690,12 +1710,16 @@ final class Workspace: ObservableObject {
 
         // Seitenleisten-Sichtbarkeit sowie Seitenleisten-/Vorschau-Breite pro
         // Fenster: aus derselben Suite laden, in die auch gespeichert wird.
-        // Ein expliziter Startwert (`initialShowSidebar`) übernimmt den Zustand
-        // des zuletzt benutzten Fensters bzw. einer wiederhergestellten Sitzung;
-        // danach wirkt Umschalten oder Ziehen ausschließlich auf dieses Fenster.
-        let persistedShowSidebar = (defaults.object(forKey: SidebarLayout.sidebarVisibleKey)
-            as? Bool) ?? SidebarLayout.defaultSidebarVisible
-        self.showSidebar = initialShowSidebar ?? persistedShowSidebar
+        // Die Quellenreihenfolge liegt zentral in
+        // `SidebarLayout.resolvedInitialVisibility` (explizit/Restore →
+        // aktives Fenster → UserDefaults → Standard). Danach wirkt Umschalten
+        // oder Ziehen ausschließlich auf dieses Fenster.
+        let persistedShowSidebar = defaults.object(forKey: SidebarLayout.sidebarVisibleKey) as? Bool
+        self._showSidebar = SidebarLayout.resolvedInitialVisibility(
+            explicit: initialShowSidebar,
+            inherited: inheritedShowSidebar,
+            persisted: persistedShowSidebar
+        )
         self.sidebarWidth = (defaults.object(forKey: SidebarLayout.sidebarWidthKey)
             as? Double) ?? SidebarLayout.defaultSidebarWidth
         self.markdownPreviewWidth = (defaults.object(forKey: SidebarLayout.previewWidthKey)
@@ -1703,13 +1727,6 @@ final class Workspace: ObservableObject {
         // `dropFirst()` überspringt den gerade gesetzten Startwert, sonst
         // schriebe der Sink direkt nach dem Init überflüssig zurück. `defaults`
         // capturen hält Selbsttests in ihrer isolierten Suite.
-        $showSidebar
-            .dropFirst()
-            .sink { [weak self] visible in
-                guard self?.suppressSidebarVisibilityPersistence != true else { return }
-                defaults.set(visible, forKey: SidebarLayout.sidebarVisibleKey)
-            }
-            .store(in: &persistenceBag)
         $sidebarWidth
             .dropFirst()
             .sink { width in defaults.set(width, forKey: SidebarLayout.sidebarWidthKey) }
@@ -4870,29 +4887,47 @@ final class Workspace: ObservableObject {
         return url
     }
 
+    /// Setzt die Seitenleisten-Sichtbarkeit genau dieses Fensters. Mit
+    /// `persist: true` (Standardweg über `showSidebar`) wird der Wert zugleich
+    /// als Startwert für neue Fenster gemerkt; mit `persist: false` übernimmt
+    /// der Sitzungs-Restore den gespeicherten Fensterzustand, ohne den
+    /// globalen Startwert durch Hintergrundfenster zu überschreiben.
+    func setShowSidebar(_ visible: Bool, persist: Bool) {
+        if _showSidebar != visible {
+            objectWillChange.send()
+            _showSidebar = visible
+        }
+        if persist {
+            persistSidebarVisibility(visible, onlyIfCustomized: false)
+        }
+    }
+
     /// Merkt die Seitenleisten-Sichtbarkeit dieses Fensters als Vorlage für das
     /// nächste neu geöffnete Fenster, sobald dieses Fenster als zuletzt benutztes
     /// Dokumentfenster aktiv wird. Schreibt nur, wenn bereits ein Wert gespeichert
     /// war oder der Zustand vom Standard abweicht, damit frische Default-Suites
     /// ohne Nutzeraktion unverändert bleiben.
     func rememberSidebarVisibilityAsLastUsed() {
-        let stored = defaultsStore.object(forKey: SidebarLayout.sidebarVisibleKey) as? Bool
-        if let stored {
-            if stored != showSidebar {
-                defaultsStore.set(showSidebar, forKey: SidebarLayout.sidebarVisibleKey)
-            }
-        } else if showSidebar != SidebarLayout.defaultSidebarVisible {
-            defaultsStore.set(showSidebar, forKey: SidebarLayout.sidebarVisibleKey)
-        }
+        persistSidebarVisibility(_showSidebar, onlyIfCustomized: true)
     }
 
-    /// Übernimmt die gespeicherte Seitenleisten-Sichtbarkeit beim Sitzungs-Restore,
-    /// ohne den globalen Startwert für neue Fenster mit Hintergrundfenstern zu
-    /// überschreiben.
-    func applyRestoredSidebarVisibility(_ visible: Bool) {
-        suppressSidebarVisibilityPersistence = true
-        defer { suppressSidebarVisibilityPersistence = false }
-        showSidebar = visible
+    /// Einziger Schreiber für `SidebarLayout.sidebarVisibleKey`. Direkte
+    /// Nutzeraktionen (`onlyIfCustomized: false`) schreiben immer, damit eine
+    /// explizite Zuweisung auch einen abweichenden Defaults-Wert überschreibt.
+    /// Fokuswechsel (`onlyIfCustomized: true`) lassen unberührte Suites leer.
+    private func persistSidebarVisibility(_ visible: Bool, onlyIfCustomized: Bool) {
+        if !onlyIfCustomized {
+            defaultsStore.set(visible, forKey: SidebarLayout.sidebarVisibleKey)
+            return
+        }
+        let stored = defaultsStore.object(forKey: SidebarLayout.sidebarVisibleKey) as? Bool
+        if let stored {
+            if stored != visible {
+                defaultsStore.set(visible, forKey: SidebarLayout.sidebarVisibleKey)
+            }
+        } else if visible != SidebarLayout.defaultSidebarVisible {
+            defaultsStore.set(visible, forKey: SidebarLayout.sidebarVisibleKey)
+        }
     }
 
     /// Zeigt einen kurzlebigen, nicht-modalen Hinweis in der Seitenleiste.

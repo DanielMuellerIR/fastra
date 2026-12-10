@@ -248,8 +248,11 @@ extension Workspace {
         sessionRestoreGeneration &+= 1
         let restoreGeneration = sessionRestoreGeneration
 
+        // Bewusst erst nach dem `documentURLs`-Guard: ein leer verworfener
+        // Restore darf weder ein inzwischen benutztes Startfenster noch den
+        // Willkommens-Fallback (und darüber den Startwert neuer Fenster) verstellen.
         if let restoredShowSidebar = state.showSidebar {
-            applyRestoredSidebarVisibility(restoredShowSidebar)
+            setShowSidebar(restoredShowSidebar, persist: false)
         }
 
         if let projectPath = state.projectPath {

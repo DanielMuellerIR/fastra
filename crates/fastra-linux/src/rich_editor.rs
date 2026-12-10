@@ -343,7 +343,7 @@ fn page_html(body:&str,dark:bool,de:bool)->String {
     let text_style = format!("{}{}",visible_blank_lines::CSS,crate::fonts::web_style("fastra-rich"));
     // Die freie Fläche bleibt editierbar; flow-root hält Absatzränder innerhalb der Mindesthöhe.
     format!(
-        r#"<!doctype html><html lang="{}" data-fastra-enhanced="true" data-dark="{dark}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; img-src fastra-rich:; font-src fastra-rich:; media-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; style-src 'unsafe-inline' fastra-rich:; script-src fastra-rich:"><link rel="stylesheet" href="{VENDOR}highlight.css"><style>:root{{{colors}}}{}{} #fastra-visual{{display:flow-root;outline:none;min-height:calc(100vh - 40px)}} .protected{{border:1px solid var(--border);padding:8px;color:var(--secondary)}} mark{{background:{};color:inherit}} table{{border-collapse:collapse}} td,th{{min-width:40px}} </style><script src="{VENDOR}katex.js"></script><script src="{VENDOR}highlight.js"></script><script src="{VENDOR}mermaid.js"></script><script src="{VENDOR}math.js"></script><script src="{VENDOR}editor.js"></script></head><body><div id="fastra-visual" contenteditable="false">{body}</div></body></html>"#,
+        r#"<!doctype html><html lang="{}" data-fastra-enhanced="true" data-dark="{dark}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; img-src fastra-rich:; font-src fastra-rich:; media-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; style-src 'unsafe-inline' fastra-rich:; script-src fastra-rich:"><link rel="stylesheet" href="{VENDOR}highlight.css"><style>:root{{{colors}}}{}{} #fastra-visual{{display:flow-root;outline:none;min-height:calc(100vh - 40px)}} #fastra-visual input[type="checkbox"]{{user-select:none;cursor:pointer}} .protected{{border:1px solid var(--border);padding:8px;color:var(--secondary)}} mark{{background:{};color:inherit}} table{{border-collapse:collapse}} td,th{{min-width:40px}} </style><script src="{VENDOR}katex.js"></script><script src="{VENDOR}highlight.js"></script><script src="{VENDOR}mermaid.js"></script><script src="{VENDOR}math.js"></script><script src="{VENDOR}editor.js"></script></head><body><div id="fastra-visual" contenteditable="false">{body}</div></body></html>"#,
         if de { "de" } else { "en" },
         include_str!("../../../linux/resources/markdown.css"), text_style,
         if dark { "#665200" } else { "#FFEE9A" }
@@ -1019,7 +1019,7 @@ impl RichEditor {
         }
         let body = if matches!(command, "undo" | "redo") {
             format!(
-                "document.getElementById('fastra-visual')?.focus(); window.fastraVisual.command({}); return JSON.stringify(true);",
+                "document.getElementById('fastra-visual')?.focus({{ preventScroll: true }}); window.fastraVisual.command({}); return JSON.stringify(true);",
                 json!(command)
             )
         } else {

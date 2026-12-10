@@ -83,6 +83,8 @@ export function installFastraVisualBridge() {
   let mouseDragStart = null;
   let mouseDragMoved = false;
   let mouseDragHadButtons = false;
+  let lastPointerDown = null;
+  let lastTrWasPointerOnly = false;
   let sourceReplacementEnabled = false;
   let sourceContextBytes = 0;
   let bookmarkID = 0;
@@ -578,6 +580,44 @@ export function installFastraVisualBridge() {
       appendTransaction(transactions, oldState, newState) {
         if (!transactions.some(tr => tr.docChanged)) return null;
         let fixTr = null;
+
+        // WebKit wandelt ein nachgestelltes Leerzeichen am Zeilenende zunächst in
+        // `\u00a0` um und beim nächsten Buchstaben wieder in ein normales `' '`.
+        // Wenn dazwischen eine Formatierung aktiviert oder beendet wurde, darf das
+        // umgewandelte Leerzeichen nicht die neue Tipp-Formatierung übernehmen.
+        if (transactions.length === 1 && oldState.selection.empty && !composing) {
+          const tr = transactions[0];
+          if (!tr.getMeta('history$') && !tr.getMeta('uiEvent') && !tr.getMeta('composition') && tr.steps.length === 1) {
+            const step = tr.steps[0];
+            if (
+              typeof step.from === 'number' &&
+              typeof step.to === 'number' &&
+              step.from === oldState.selection.from - 1 &&
+              step.to === oldState.selection.from &&
+              step.slice &&
+              step.slice.size >= 2
+            ) {
+              const oldAfter = oldState.doc.resolve(step.from).nodeAfter;
+              const newAfter = newState.doc.resolve(step.from).nodeAfter;
+              if (
+                oldAfter?.isText &&
+                oldAfter.text.startsWith('\u00a0') &&
+                newAfter?.isText &&
+                (newAfter.text.startsWith(' ') || newAfter.text.startsWith('\u00a0'))
+              ) {
+                const shared = oldAfter.marks.filter(m => newAfter.marks.some(nm => nm.eq(m)));
+                const extraMarks = newAfter.marks.filter(nm => !shared.some(s => s.eq(nm)));
+                if (extraMarks.length) {
+                  fixTr = fixTr || newState.tr;
+                  for (const m of extraMarks) {
+                    fixTr.removeMark(step.from, step.from + 1, m);
+                  }
+                }
+              }
+            }
+          }
+        }
+
         newState.doc.descendants((node, pos) => {
           rememberUnresolvedImage(node);
           if (node.type === schema.nodes.blank_line && node.content.size > 0) {
@@ -688,6 +728,7 @@ export function installFastraVisualBridge() {
       schema,
       getTableEditor: () => tableEditorInstance,
       isBlocked: () => fenced || composing,
+      onProtectedFormat: () => postMessage({ kind: 'protectedFormat', session }),
       onUndo: () => runHistory('undo'),
       onRedo: () => runHistory('redo')
     });
@@ -716,12 +757,22 @@ export function installFastraVisualBridge() {
       }),
       handleKeyDown(v, event) {
         if (event.isComposing) return false;
+        lastPointerDown = null;
+        lastTrWasPointerOnly = false;
         syncDOMSelectionToProseMirror();
         if (tableEditorInstance?.handleKeyDown?.(v, event)) return true;
         return false;
       },
       handleClick(v, pos, event) {
         tableEditorInstance?.handleClick?.(v, pos, event);
+        return false;
+      },
+      handleScrollToSelection() {
+        // Ein Mausklick auf bereits sichtbaren Text darf den Viewport nicht
+        // verspringen lassen; Ziehen über den Fensterrand, Befehle und Tastatur bleiben aktiv.
+        if (lastTrWasPointerOnly && lastPointerDown && !lastPointerDown.draggingOutside) {
+          return true;
+        }
         return false;
       },
       handleDOMEvents: {
@@ -735,6 +786,8 @@ export function installFastraVisualBridge() {
             return true;
           }
           resumeDomObserverIfPaused();
+          lastPointerDown = null;
+          lastTrWasPointerOnly = false;
           lastInputType = event.inputType || '';
           if (event.inputType === 'historyUndo') {
             event.preventDefault();
@@ -855,6 +908,7 @@ export function installFastraVisualBridge() {
         }
         const prevState = view.state;
         const previewOnly = tr.getMeta('fastraPreviewOnly') === true;
+        lastTrWasPointerOnly = tr.getMeta('pointer') === true && !tr.docChanged;
         let candidateState = prevState.apply(tr);
         const imageChanged = tr.docChanged && !previewOnly &&
           JSON.stringify(collectOrderedImageTransactions(prevState.doc)) !== JSON.stringify(collectOrderedImageTransactions(candidateState.doc));
@@ -1215,6 +1269,21 @@ export function installFastraVisualBridge() {
       targetRoot.addEventListener('pointerdown', () => {
         resumeDomObserverIfPaused();
       });
+      targetRoot.addEventListener(
+        'mousedown',
+        e => {
+          if (e.button === 0) {
+            const vh = window.innerHeight || 0;
+            const margin = 24;
+            lastPointerDown = {
+              y: e.clientY,
+              time: Date.now(),
+              draggingOutside: vh > margin * 2 && (e.clientY < margin || e.clientY > vh - margin)
+            };
+          }
+        },
+        true
+      );
       targetRoot.addEventListener('mousedown', e => {
         if (e.button === 0) {
           selectingWithMouse = true;
@@ -1248,6 +1317,7 @@ export function installFastraVisualBridge() {
           });
         }
         if (!['Shift', 'Alt', 'Control', 'Meta'].includes(event.key)) {
+          lastPointerDown = null;
           if (selectingWithMouse) {
             selectingWithMouse = false;
             reportTableContext();
@@ -1272,6 +1342,10 @@ export function installFastraVisualBridge() {
         'mousemove',
         e => {
           if (!selectingWithMouse || fenced || composing || domObserverPausedForOversizedTable || !view || !root) return;
+          const vh = window.innerHeight || 0;
+          if (lastPointerDown && vh > 48 && (e.clientY < 24 || e.clientY > vh - 24)) {
+            lastPointerDown.draggingOutside = true;
+          }
           if (e.buttons !== 0) {
             mouseDragHadButtons = true;
             return;

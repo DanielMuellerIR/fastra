@@ -1150,6 +1150,11 @@ Code (⇧⌘K),
 Überschrift 1–3 (⌘⌥1–3), zurück zu normalem Text (⌘⌥0), Aufzählung
 (⇧⌘8), nummerierte Liste (⇧⌘7), Zitat (⇧⌘9), Link (⌘K) und
 „Tabelle einfügen…“ (⌥⇧⌘T; kleiner Dialog: Spalten, Kopfzeile ja/nein).
+Im WYSIWYG-Modus wandelt **Normaler Text** (⌘⌥0) ohne Auswahl den aktuellen Block
+wieder in einen Absatz um und beendet die aktive Tipp-Formatierung, ohne bereits
+vorhandene Formatierungen im Absatz zu entfernen; bei markiertem Text entfernt der
+Befehl die Inline-Formatierung genau auf der Auswahl. **Link** (⌘K) ohne Auswahl
+fügt die eingegebene Adresse direkt als sichtbaren Link ein.
 
 Der Toolbar-Befehl **Harter Zeilenumbruch** (⌥⌘↩, im WYSIWYG-Modus auch ⇧↩,
 ⌥↩ oder ⌥⇧↩) fügt im Quelltext am Ende der Auswahl — im WYSIWYG an der

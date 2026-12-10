@@ -408,3 +408,36 @@ func lineBoundaryShortcutRouting(_ keyCode: UInt16) {
             isSearchWindowKey: false, isDocumentWindowKey: true) == .passThrough)
     }
 }
+
+@Test("⌘I und ⌥⌘↩ werden im Dokumentfenster als Markdown-Formatkürzel geroutet")
+func markdownItalicAndHardBreakRouting() {
+    let italic = KeyRouting.route(
+        isKeyDown: true, modifierFlags: [.command],
+        charactersIgnoringModifiers: "i", keyCode: 34,
+        isSearchWindowKey: false, isDocumentWindowKey: true
+    )
+    #expect(italic == .markdownFormat(.italic))
+    #expect(KeyRouting.notificationName(for: italic) == nil)
+
+    for keyCode in [KeyRouting.returnKeyCode, KeyRouting.keypadEnterKeyCode] {
+        let hardBreak = KeyRouting.route(
+            isKeyDown: true, modifierFlags: [.command, .option],
+            charactersIgnoringModifiers: "\r", keyCode: keyCode,
+            isSearchWindowKey: false, isDocumentWindowKey: true
+        )
+        #expect(hardBreak == .markdownFormat(.hardBreak))
+        #expect(KeyRouting.notificationName(for: hardBreak) == nil)
+    }
+
+    // Such- und Hilfefenster bleiben unberührt.
+    #expect(KeyRouting.route(
+        isKeyDown: true, modifierFlags: [.command],
+        charactersIgnoringModifiers: "i", keyCode: 34,
+        isSearchWindowKey: true, isDocumentWindowKey: false
+    ) == .passThrough)
+    #expect(KeyRouting.route(
+        isKeyDown: true, modifierFlags: [.command, .option],
+        charactersIgnoringModifiers: "\r", keyCode: KeyRouting.returnKeyCode,
+        isSearchWindowKey: true, isDocumentWindowKey: false
+    ) == .passThrough)
+}
