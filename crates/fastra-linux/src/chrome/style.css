@@ -1,4 +1,4 @@
-.fastra-shell, .fastra-search { background: @fastra_surface; color: @fastra_text; font-family: "Inter Variable", "Noto Sans", sans-serif; font-size: 12px; border: 0; padding: 0; margin: 0; box-shadow: none; }
+.fastra-shell, .fastra-search { background: @fastra_surface; color: @fastra_text; font-family: "Geist", "Noto Sans", sans-serif; font-size: 12px; border: 0; padding: 0; margin: 0; box-shadow: none; }
 .fastra-shell decoration, .fastra-shell.csd { border: 0; padding: 0; margin: 0; box-shadow: none; }
 .window-chrome { background: @fastra_surface; padding: 0 6px 0 0; min-height: 36px; }
 .chrome-leading { background: @fastra_base; padding: 0 6px; padding-left: 0; }
@@ -17,7 +17,17 @@
 .project-sidebar { background: @fastra_base; border-right: 1px solid @fastra_line; }
 .project-sidebar list, .project-sidebar row { background: transparent; }
 .project-sidebar row { padding: 0; }
-.project-sidebar row button { min-height: 20px; padding: 0 10px; margin: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; color: @fastra_muted; font-size: 11px; }
+.project-sidebar row button { min-height: 22px; padding: 0 10px; margin: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; color: @fastra_text; font-size: 12px; }
+.project-sidebar row button image { color: @fastra_muted; }
+.project-sidebar row button.project-selected image.project-file-icon { color: @fastra_accent; }
+.project-sidebar row button.git-ignored { color: @fastra_muted; }
+.project-sidebar row button.git-ignored image { opacity: .65; }
+.project-sidebar row button.git-modified, .project-sidebar row button.git-renamed { color: @fastra_modified; }
+.project-sidebar row button.git-untracked { color: @fastra_untracked; }
+.project-sidebar row button.git-added { color: @fastra_added; }
+.project-sidebar row button.git-deleted, .project-sidebar row button.git-conflicted { color: @fastra_removed; }
+.project-sidebar .project-git-badge { font-family: "Geist Mono", "DejaVu Sans Mono", monospace; font-size: 10px; font-weight: 600; }
+.project-sidebar .project-git-dot { min-width: 5px; min-height: 5px; border-radius: 999px; background: currentColor; }
 .project-sidebar row button:hover { background: @fastra_control; }
 .sidebar-brand { padding: 5px 12px 8px; min-height: 40px; padding-top: 4px; padding-bottom: 5px; }
 .sidebar-wordmark { font-size: 19px; font-weight: 700; color: @fastra_text; }
@@ -32,7 +42,7 @@
 .import-banner { background: @fastra_base; min-height: 24px; padding: 0 8px; color: @fastra_muted; }
 .import-banner button { border: 0; box-shadow: none; background: transparent; color: @fastra_accent; font-size: 11px; font-weight: 600; padding: 0 4px; min-height: 22px; }
 .project-menu > button { background: transparent; padding: 0; border: 0; box-shadow: none; }
-.project-sidebar row button.project-selected { background: @fastra_surface; color: @fastra_text; }
+.project-sidebar row button.project-selected { background: @fastra_surface; }
 .window-chrome windowcontrols, .dialog-titlebar windowcontrols { padding: 0 3px; }
 .window-chrome windowcontrols button, .fastra-tool .dialog-titlebar windowcontrols button { min-width: 28px; min-height: 26px; padding: 0; margin: 0; border: 0; border-radius: 6px; box-shadow: none; background: transparent; color: @fastra_text; }
 .window-chrome windowcontrols button:hover, .fastra-tool .dialog-titlebar windowcontrols button:hover { background: @fastra_control; }
@@ -56,7 +66,7 @@
 .command-menu button:disabled { color: @fastra_muted; opacity: .55; }
 .command-menu button:hover { background: @fastra_control; }
 .tab-context-menu button { min-height: 24px; padding: 0 8px; }
-.fastra-source { font-family: "Menlo", "DejaVu Sans Mono", monospace; font-size: 13px; }
+.fastra-source { font-family: "Geist Mono", "DejaVu Sans Mono", monospace; font-size: 13px; }
 .fastra-source border { background: @fastra_surface; }
 .fastra-search.fastra-tool entry, .fastra-search.fastra-tool dropdown > button { min-height: 22px; padding: 0 7px; border-radius: 6px; }
 .fastra-search .search-status { color: @fastra_text; font-size: 11px; }
@@ -78,7 +88,7 @@
 .fastra-search.fastra-tool .scope-tab { border: 0; box-shadow: none; background: transparent; padding: 0 10px; border-radius: 7px; min-height: 24px; font-size: 12px; }
 .fastra-search .scope-tab:checked { background: @fastra_control; }
 .search-field-label { color: @fastra_muted; }
-.fastra-search entry { border: 1px solid @fastra_line; background: @fastra_surface; color: @fastra_text; box-shadow: none; font-family: monospace; }
+.fastra-search entry { border: 1px solid @fastra_line; background: @fastra_surface; color: @fastra_text; box-shadow: none; font-family: "Geist Mono", monospace; }
 .fastra-search entry:focus-within { border-color: @fastra_accent; }
 .fastra-search.fastra-tool button { font-size: 11px; min-height: 20px; padding: 0 6px; }
 .fastra-search checkbutton { min-height: 18px; padding: 0; font-size: 12px; }
@@ -104,7 +114,7 @@
 .search-hit-list row { padding: 0 4px; background: transparent; }
 .search-hit-list row > box { min-height: 24px; padding: 1px 4px; border-radius: 5px; }
 .search-hit-list button { border: 0; background: transparent; box-shadow: none; min-height: 22px; padding: 0 4px; }
-.search-hit-list button label { font-family: monospace; font-size: 12px; }
+.search-hit-list button label { font-family: "Geist Mono", monospace; font-size: 12px; }
 .search-hit-list .hit-file button label { font-family: inherit; font-size: 11px; font-weight: 600; color: @fastra_muted; }
 .search-hit-list .hit-file { border-bottom: 1px solid @fastra_line; }
 .search-hit-list .hit-selected { background: alpha(@fastra_accent,.18); }
@@ -119,7 +129,7 @@
 .rich-toolbar image { -gtk-icon-size: 13px; }
 .rich-editor > label { color: @fastra_muted; font-size: 10px; padding: 2px 8px; }
 
-.fastra-tool { background: @fastra_surface; color: @fastra_text; font-family: "Inter Variable", "Noto Sans", sans-serif; font-size: 12px; border: 0; box-shadow: none; }
+.fastra-tool { background: @fastra_surface; color: @fastra_text; font-family: "Geist", "Noto Sans", sans-serif; font-size: 12px; border: 0; box-shadow: none; }
 .fastra-tool .titlebar { padding: 0; margin: 0; min-height: 28px; background: @fastra_surface; border-bottom: 1px solid @fastra_line; }
 .dialog-titlebar { min-height: 28px; background: @fastra_surface; }
 .dialog-titlebar > label { font-size: 13px; font-weight: 600; }
@@ -170,17 +180,17 @@
 .regex-category { font-size: 11px; font-weight: 600; color: @fastra_muted; }
 .regex-element { border: 0; box-shadow: none; background: transparent; }
 .regex-element:hover { background: @fastra_control; }
-.regex-symbol { color: @fastra_accent; font-family: monospace; }
+.regex-symbol { color: @fastra_accent; font-family: "Geist Mono", monospace; }
 
 .fastra-search.fastra-tool menubutton.chrome-icon > button { border: 0; box-shadow: none; background: transparent; min-width: 20px; min-height: 20px; padding: 0; }
 
 .capture-list { background: transparent; }
 .capture-list > row { padding: 0 3px; margin: 0; min-height: 0; background: transparent; }
 
-.capture-pill label { font-family: monospace; }
+.capture-pill label { font-family: "Geist Mono", monospace; }
 
 .fastra-search .search-inline-preview { background: alpha(@fastra_control, .5); border-radius: 4px; padding: 6px 8px; margin-bottom: 4px; }
-.fastra-search .search-inline-preview label { font-family: monospace; font-size: 11px; }
+.fastra-search .search-inline-preview label { font-family: "Geist Mono", monospace; font-size: 11px; }
 .fastra-search .search-inline-preview .search-inline-title { font-family: sans-serif; font-size: 10px; font-weight: 600; letter-spacing: .8px; }
 .fastra-search .search-inline-before { color: @fastra_removed; }
 .fastra-search .search-inline-after { color: @fastra_added; }
@@ -189,7 +199,7 @@
 .search-folder-sources { background: alpha(@fastra_control,.5); border-radius: 6px; padding: 8px; }
 .search-folder-list, .search-folder-list > row { background: transparent; }
 .search-folder-list > row { min-height: 24px; padding: 0 4px; }
-.search-folder-path { font-family: monospace; font-size: 11px; }
+.search-folder-path { font-family: "Geist Mono", monospace; font-size: 11px; }
 
 .fastra-tool .tool-heading { font-size: 14px; font-weight: 600; }
 .file-set-paths { border: 1px solid @fastra_line; border-radius: 5px; }
@@ -201,7 +211,7 @@
 .document-outline-list, .document-outline-list > row { background: transparent; padding: 0; }
 .document-outline-row { padding: 6px; border-radius: 3px; color: @fastra_text; }
 .document-outline-row.current { background: alpha(@fastra_accent,.12); }
-.outline-level { font-family: monospace; font-size: 10px; color: @fastra_muted; }
+.outline-level { font-family: "Geist Mono", monospace; font-size: 10px; color: @fastra_muted; }
 
 .document-outline-controls .chrome-icon { margin: 0; }
 .document-outline-controls menubutton > button { min-width: 26px; }
@@ -209,11 +219,11 @@
 .document-outline-popup { font-size: 13px; }
 .document-outline-row > label.muted { font-size: 11px; }
 
-.fastra-snippets { background: @fastra_surface; color: @fastra_text; font-family: "Inter Variable", "Noto Sans", sans-serif; font-size: 12px; }
+.fastra-snippets { background: @fastra_surface; color: @fastra_text; font-family: "Geist", "Noto Sans", sans-serif; font-size: 12px; }
 .fastra-snippets .fastra-secondary { color: @fastra_muted; }
 .fastra-snippets .fastra-small { font-size: 11px; }
 .fastra-snippets button, .fastra-snippets entry, .fastra-snippets searchentry { min-height: 22px; padding: 0 6px; font-size: 12px; }
-.fastra-snippets textview { padding: 4px 6px; font-family: monospace; font-size: 12px; }
+.fastra-snippets textview { padding: 4px 6px; font-family: "Geist Mono", monospace; font-size: 12px; }
 .fastra-snippets paned > separator { min-width: 1px; background: @fastra_line; }
 
 .fastra-tool button.snippet-library-item { border: 0; box-shadow: none; background: transparent; border-radius: 4px; padding: 6px; }
@@ -338,7 +348,7 @@
 
 .fastra-settings .settings-font-choice arrow { -gtk-icon-source: -gtk-icontheme("fastra-chevron-up-down-symbolic"); -gtk-icon-size: 14px; }
 
-.markdown-mode-choice { font-family: "Inter Variable", "Noto Sans", sans-serif; font-size: 13px; background: shade(@fastra_base, 1.035); color: @fastra_text; border-radius: 12px; }
+.markdown-mode-choice { font-family: "Geist", "Noto Sans", sans-serif; font-size: 13px; background: shade(@fastra_base, 1.035); color: @fastra_text; border-radius: 12px; }
 .markdown-mode-choice label { font-size: 13px; }
 .markdown-mode-choice .mode-choice-title { font-size: 17px; font-weight: 600; }
 .markdown-mode-choice .mode-choice-hint { color: @fastra_muted; }

@@ -7,6 +7,18 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.74] — 2026-12-12
+
+### Geändert
+
+- Linux: Oberfläche, Markdown-Vorschau, visueller Markdown-Editor und Quelltext-Editor verwenden jetzt gebündeltes Geist Sans und Geist Mono (Geist 1.10.0, SIL OFL 1.1; statische OTF-Schnitte für GTK/Pango und WOFF2 für WebKit) statt Inter Variable und DejaVu Sans Mono. Der Dateibaum der Seitenleiste nutzt unter Linux nun 12 px Schriftgröße für ruhigere Laufweite auf Standard- und HiDPI-Displays; Lizenz und Herkunftsnachweis liegen den Paketen bei.
+
+## [v1.243.73] — 2026-12-11
+
+### Geändert
+
+- macOS und Linux: Im Dateibaum der Seitenleiste erscheinen unveränderte getrackte Dateien und Ordner jetzt in Primärtextfarbe, während von `.gitignore` erfasste Dateien und Ordner (einschließlich aufgeklappter Unterordner sowie `.git`) gedämpft grau dargestellt werden. Geänderte, unversionierte, hinzugefügte, gelöschte und im Konflikt stehende Einträge nutzen weiterhin Fastras Git-Farben; Ordner übernehmen die wichtigste Git-Farbe ihrer Untereinträge samt farbigem Punkt rechts, und auch komplett unversionierte Ordner samt ihren nicht ignorierten Inhalten werden zuverlässig als unversioniert markiert.
+
 ## [v1.243.72] — 2026-12-10
 
 ### Behoben

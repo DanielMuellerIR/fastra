@@ -104,13 +104,16 @@ def main():
     licenses = output / "share/licenses/fastra"
     copy(repo / "LICENSE", licenses / "LICENSE")
     copy(repo / "app/Sources/Fastra/Resources/Brand/OFL.txt", licenses / "sora/OFL.txt")
-    inter = repo / "crates/fastra-linux/resources/fonts/inter-4.1"
-    inter_manifest = json.loads((inter / "SOURCE.json").read_text())
-    for name, entry in inter_manifest["files"].items():
-        if hashlib.sha256((inter / name).read_bytes()).hexdigest() != entry["sha256"]:
-            raise ValueError(f"Unverified Inter font resource: {name}")
-    copy(inter / "LICENSE.txt", licenses / "inter-4.1/LICENSE.txt")
-    copy(inter / "SOURCE.json", licenses / "inter-4.1/SOURCE.json")
+    geist = repo / "crates/fastra-linux/resources/fonts/geist-1.10.0"
+    geist_manifest = json.loads((geist / "SOURCE.json").read_text())
+    geist_files = {file.relative_to(geist).as_posix() for file in geist.rglob("*") if file.is_file() and file != geist / "SOURCE.json"}
+    if geist_files != set(geist_manifest["files"]):
+        raise ValueError("Incomplete Geist font resource inventory")
+    for name, entry in geist_manifest["files"].items():
+        if hashlib.sha256((geist / name).read_bytes()).hexdigest() != entry["sha256"]:
+            raise ValueError(f"Unverified Geist font resource: {name}")
+    copy(geist / "OFL.txt", licenses / "geist-1.10.0/OFL.txt")
+    copy(geist / "SOURCE.json", licenses / "geist-1.10.0/SOURCE.json")
     copy(args.icu_license, licenses / "icu78.3/LICENSE")
     copy(repo / "THIRD-PARTY-NOTICES.md", licenses / "THIRD-PARTY-NOTICES-upstream.md")
     cmark = repo / "crates/fastra-linux/native/cmark"

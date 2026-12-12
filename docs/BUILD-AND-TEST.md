@@ -2239,7 +2239,7 @@ und breit sowie hell/dunkel prüfen und die tatsächlichen Aufnahmen ansehen.
 
 ## Linux: Build, lokale Pakete, Signatur und Installation
 
-Die Linux-Oberflächenschrift Inter 4.1 liegt unverändert unter `crates/fastra-linux/resources/fonts/inter-4.1`. `SOURCE.json` enthält Archiv- und Dateiprüfsummen. Die Paketierung prüft alle Datei-Hashes und kopiert Lizenz und Herkunftsnachweis. Die Registrierung gilt nur im laufenden Prozess; GTKs Fontmap wird nach der Ergänzung neu eingelesen. WebKit erhält eigene normale/kursive WOFF2-Dateien über exakt erlaubte lokale Dokumentadressen und `font-src` derselben privaten Route. Es gibt keinen Webfont-Dienst. `linux/test.sh fonts` liest die tatsächlich verwendeten Pango-Textläufe sichtbarer Tabs und halbfetter Suchtitel sowie die geladenen WebKit-Fonts in Vorschau und Rich. Die alte unsichtbare Notebook-Beschriftung ist keine Fontreferenz. Die nativen Prüfungen verwenden minimale/breite Ansichten in beiden Sprachen und Farbschemata; Quelltextschrift und Textbytes müssen erhalten bleiben.
+Die Linux-Oberflächen- und Quelltextschriften Geist Sans und Geist Mono (Geist 1.10.0) liegen unverändert unter `crates/fastra-linux/resources/fonts/geist-1.10.0` (statische OTF-Schnitte für GTK/Pango, WOFF2 für WebKit). `SOURCE.json` enthält Archiv- und Dateiprüfsummen. Die Paketierung prüft den vollständigen Datei- und Hash-Bestand und kopiert Lizenz (`OFL.txt`) und Herkunftsnachweis (`SOURCE.json`). Die Registrierung gilt nur im laufenden Prozess; GTKs Fontmap wird nach der Ergänzung neu eingelesen. WebKit erhält eigene normale/kursive WOFF2-Dateien für Geist Sans und Geist Mono über exakt erlaubte lokale Dokumentadressen und `font-src` derselben privaten Route. Es gibt keinen Webfont-Dienst. `linux/test.sh fonts` liest die tatsächlich verwendeten Pango-Textläufe sichtbarer Tabs, der Quelltextansicht (`Geist Mono`) und halbfetter Suchtitel sowie die geladenen WebKit-Fonts in Vorschau und Rich. Die alte unsichtbare Notebook-Beschriftung ist keine Fontreferenz. Die nativen Prüfungen verwenden minimale/breite Ansichten in beiden Sprachen und Farbschemata; Quelltextschrift und Textbytes müssen erhalten bleiben.
 
 Die Rootskripte wählen unter macOS weiterhin `app/`, unter Linux `linux/`.
 Die Linuxversion und die native Buildnummer werden aus Cargo und `Info.plist`
@@ -2886,7 +2886,7 @@ Rechtecktests sichern die angrenzende Geometrie ab.
 ### Linux: gemeinsame Markdown-Leseschrift
 
 `linux/test.sh reading-font` wählt über die echte Schriftliste proportionale
-Normalschrift, die gebündelten Inter- und Sora-Schriften sowie einen fett-kursiven
+Normalschrift, die gebündelten Geist- und Sora-Schriften sowie einen fett-kursiven
 Schnitt. Vorschau und Rich-Editor müssen dieselbe Schrift mit 14 px Grundgröße
 verwenden; WebKit muss die gebündelten Schriften tatsächlich laden. Abweichende
 Glyphenbreiten sichern die Verwendung installierter Schriften ab. Ein echter

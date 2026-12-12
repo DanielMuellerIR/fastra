@@ -8,15 +8,18 @@ use std::{
     time::{Duration, Instant},
 };
 const INSPECT: &str = r#"await document.fonts.ready;
-const p=document.querySelector('p'),bold=document.querySelector('strong'),italic=document.querySelector('em');
+const p=document.querySelector('p'),bold=document.querySelector('strong'),italic=document.querySelector('em'),code=document.querySelector('code');
 return JSON.stringify({ready:!!p,family:p?getComputedStyle(p).fontFamily:null,
+ codeFamily:code?getComputedStyle(code).fontFamily:null,
  background:getComputedStyle(document.body).backgroundColor,
  bold:bold?getComputedStyle(bold).fontWeight:null,italic:italic?getComputedStyle(italic).fontStyle:null,
  faces:Array.from(document.fonts).filter(f=>f.family.replaceAll(/["']/g,'')==='Fastra UI').map(f=>({style:f.style,status:f.status,weight:f.weight})),
+ monoFaces:Array.from(document.fonts).filter(f=>f.family.replaceAll(/["']/g,'')==='Fastra Mono').map(f=>({style:f.style,status:f.status,weight:f.weight})),
  violations:window.fastraPreviewViolations||[]});"#;
 fn assert_web(value: &Value) {
     assert_eq!(value["ready"], true, "rendered paragraph: {value}");
     assert!(value["family"].as_str().unwrap().contains("Fastra UI"));
+    assert!(value["codeFamily"].as_str().unwrap().contains("Fastra Mono"), "code font: {value}");
     let dark = std::env::var("GTK_THEME").is_ok_and(|theme| theme.ends_with(":dark"));
     assert_eq!(
         value["background"],
@@ -39,6 +42,13 @@ fn assert_web(value: &Value) {
             "native loaded {style} face: {value}"
         );
     }
+    let mono_faces = value["monoFaces"].as_array().unwrap();
+    assert!(
+        mono_faces
+            .iter()
+            .any(|face| face["style"] == "normal" && face["status"] == "loaded"),
+        "native loaded mono face: {value}"
+    );
     assert!(
         value["violations"].as_array().unwrap().is_empty(),
         "strict offline CSP: {value}"
@@ -90,7 +100,7 @@ fn semibold(widget: &gtk::Widget) -> Option<gtk::pango::FontDescription> {
         .filter(|label| label.is_mapped())
         .and_then(face)
         .filter(|font| {
-            font.family().as_deref() == Some("Inter Variable")
+            font.family().as_deref() == Some("Geist")
                 && font.weight() == gtk::pango::Weight::Semibold
         })
     {
@@ -109,7 +119,7 @@ pub(crate) fn run(ui: Rc<Ui>) {
     assert_eq!(std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(), Ok("1"));
     let root = PathBuf::from(std::env::var_os("FASTRA_UI_TEST_ROOT").unwrap());
     let path = root.join("fonts.md");
-    let original="# Fonts\n\nRegular **UI Bold** *UI Italic* and ***UI Bold Italic***. café e\u{301} 界 👩🏽‍💻.\n";
+    let original="# Fonts\n\nRegular **UI Bold** *UI Italic*, ***UI Bold Italic*** and `mono_code`. café e\u{301} 界 👩🏽‍💻.\n\n```\nlet n = 42;\n```\n";
     std::fs::write(&path, original).unwrap();
     ui.load_path(path.clone());
     let response = Rc::new(RefCell::new(None::<Value>));
@@ -146,10 +156,25 @@ pub(crate) fn run(ui: Rc<Ui>) {
                 };
                 assert_eq!(
                     font.family().as_deref(),
-                    Some("Inter Variable"),
+                    Some("Geist"),
                     "actual GTK tab glyph font: {font:?}"
                 );
                 assert_eq!(font.weight(), gtk::pango::Weight::Normal);
+                let source_view = crate::source_panes::capture(&doc).unwrap().view;
+                let source_font = source_view
+                    .create_pango_layout(Some("MWi"))
+                    .iter()
+                    .run_readonly()
+                    .unwrap()
+                    .item()
+                    .analysis()
+                    .font()
+                    .describe();
+                assert_eq!(
+                    source_font.family().as_deref(),
+                    Some("Geist Mono"),
+                    "actual GTK source glyph font: {source_font:?}"
+                );
                 let Some(toggle) = control(
                     ui.window.upcast_ref(),
                     ui.lang.text(
@@ -270,7 +295,7 @@ pub(crate) fn run(ui: Rc<Ui>) {
                 assert_eq!(buffer_text(&doc.buffer), original);
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
                 assert!(!doc.buffer.is_modified());
-                eprintln!("FONTS_SELFTEST PASS actual GTK regular/600 glyph fonts Inter Variable, native preview/Rich normal+italic WOFF2 loaded with strict offline CSP, native toggles/search, unchanged source/disk");
+                eprintln!("FONTS_SELFTEST PASS actual GTK regular/600 glyph fonts Geist + source Geist Mono, native preview/Rich normal+italic WOFF2 loaded with strict offline CSP, native toggles/search, unchanged source/disk");
                 crate::source_appearance::cleanup_schemes();
                 super::cleanup();
                 std::process::exit(0);

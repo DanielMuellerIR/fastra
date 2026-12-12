@@ -1,0 +1,95 @@
+{
+  "project": "Geist",
+  "version": "1.10.0",
+  "source": "https://github.com/vercel/geist-font/releases/download/v1.10.0/geist-font-v1.10.0.zip",
+  "archive_sha256": "d1d0044f445342e257e83689207d38c0ebb027906b37f353d31ffb773af13232",
+  "license": "SIL Open Font License 1.1",
+  "files": {
+    "Geist-Regular.otf": {
+      "archive_path": "geist-font/Geist/otf/Geist-Regular.otf",
+      "bytes": 157508,
+      "sha256": "37be3ea1ce79a45d6e574b53954484eb9c86cd19c1d97257e7669587243c7d2f"
+    },
+    "Geist-Italic.otf": {
+      "archive_path": "geist-font/Geist/otf/Geist-Italic.otf",
+      "bytes": 160256,
+      "sha256": "596656b1c3e816a873eabe7a768578f0989c4689600596026848c8e0170432ef"
+    },
+    "Geist-Medium.otf": {
+      "archive_path": "geist-font/Geist/otf/Geist-Medium.otf",
+      "bytes": 162304,
+      "sha256": "6f2bf5ca27f6168467f3dbcc0a652e80ef64be1bbbed125140f3a8c7ee8008b7"
+    },
+    "Geist-SemiBold.otf": {
+      "archive_path": "geist-font/Geist/otf/Geist-SemiBold.otf",
+      "bytes": 164784,
+      "sha256": "0fc8c8f831bcd8ca737c352cc0a2b284fbc1f5da98be3785932f8adf82ba41d8"
+    },
+    "Geist-Bold.otf": {
+      "archive_path": "geist-font/Geist/otf/Geist-Bold.otf",
+      "bytes": 166516,
+      "sha256": "f43d57865de4fbcbfd76f5cd7b8c206427c7e305b1d4169011ceb2a2a3cad52c"
+    },
+    "Geist-BoldItalic.otf": {
+      "archive_path": "geist-font/Geist/otf/Geist-BoldItalic.otf",
+      "bytes": 168096,
+      "sha256": "a449c849444b2ec2b1448e167ec56b005d114067d048ffcd2227ffcac1a222e3"
+    },
+    "GeistMono-Regular.otf": {
+      "archive_path": "geist-font/GeistMono/otf/GeistMono-Regular.otf",
+      "bytes": 171952,
+      "sha256": "fea56e5483e67d353d447da404d1ca47692db7eab0c60e82410d92f79346343c"
+    },
+    "GeistMono-Italic.otf": {
+      "archive_path": "geist-font/GeistMono/otf/GeistMono-Italic.otf",
+      "bytes": 174600,
+      "sha256": "a0cfde1cfea67d0e528042c97eef3253ba1537edf88d6125964cbb4cf82a9b9f"
+    },
+    "GeistMono-Medium.otf": {
+      "archive_path": "geist-font/GeistMono/otf/GeistMono-Medium.otf",
+      "bytes": 174136,
+      "sha256": "caa9e234e2c74db4c1e9eb3aa4e2b55cc0811b0aa07fe876ea7a3207d3230e0d"
+    },
+    "GeistMono-SemiBold.otf": {
+      "archive_path": "geist-font/GeistMono/otf/GeistMono-SemiBold.otf",
+      "bytes": 177224,
+      "sha256": "7db4c19286e920157f27632de117f60b373275309cd72f0c0698a95590837403"
+    },
+    "GeistMono-Bold.otf": {
+      "archive_path": "geist-font/GeistMono/otf/GeistMono-Bold.otf",
+      "bytes": 179720,
+      "sha256": "17fa634da3456f2da5cc83e31140e20bcfe4c7db442b21d81ee1348ca1efabe2"
+    },
+    "GeistMono-BoldItalic.otf": {
+      "archive_path": "geist-font/GeistMono/otf/GeistMono-BoldItalic.otf",
+      "bytes": 180540,
+      "sha256": "f0ac70cec0c3dfd2e9e16bfc4781db1a94d3b8af1865ce0ed79919376b6bd19a"
+    },
+    "Geist[wght].woff2": {
+      "archive_path": "geist-font/Geist/webfonts/Geist[wght].woff2",
+      "bytes": 69764,
+      "sha256": "67bf41ef6cef0fc7d3e1e5abe1e04e1e1d4ba0792ae2da13658b72c1b6b7c2ef"
+    },
+    "Geist-Italic[wght].woff2": {
+      "archive_path": "geist-font/Geist/webfonts/Geist-Italic[wght].woff2",
+      "bytes": 73172,
+      "sha256": "8f9705d0a8cec531072ca8e62fe5409f1ed8142ab7427f312b47035acf0a9e68"
+    },
+    "GeistMono[wght].woff2": {
+      "archive_path": "geist-font/GeistMono/webfonts/GeistMono[wght].woff2",
+      "bytes": 71196,
+      "sha256": "a3046bc79f8898944237f1a313717eb814d269de934e00f8ab9501d473f84c6e"
+    },
+    "GeistMono-Italic[wght].woff2": {
+      "archive_path": "geist-font/GeistMono/webfonts/GeistMono-Italic[wght].woff2",
+      "bytes": 78936,
+      "sha256": "91c98ea1f2d6a313e939546b3ff1cb56ca1afd35f4f158e1c9283af3f3a88457"
+    },
+    "OFL.txt": {
+      "archive_path": "geist-font/OFL.txt",
+      "bytes": 4384,
+      "sha256": "021caa749f89fecd7c2e40a50499de29e84d2bc19251659b47d499c2fbfffc17"
+    }
+  },
+  "modifications": "None; original font and license files extracted unchanged from the official release archive."
+}

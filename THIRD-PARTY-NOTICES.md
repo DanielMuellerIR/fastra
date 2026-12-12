@@ -33,7 +33,7 @@ Stand: 2026-11-26.
 | KaTeX | Formel-Rendering in Markdown-Vorschau (JS gebündelt) | MIT |
 | Mermaid | Diagramme in Markdown-Vorschau (JS gebündelt) | MIT |
 | highlight.js | Syntax-Highlighting in Vorschau (JS/CSS gebündelt) | BSD-3-Clause |
-| Inter 4.1 (Font) | Linux-Oberfläche und Markdown-Schrift (TTF/WOFF2 gebündelt) | SIL OFL 1.1 |
+| Geist 1.10.0 (Geist Sans & Geist Mono, Font) | Linux-Oberfläche, Quelltext- und Markdown-Schrift (OTF/WOFF2 gebündelt) | SIL OFL 1.1 |
 | Sora (Font) | Fastra-Wortmarke (TTF gebündelt) | SIL OFL 1.1 |
 | 4D-github-instructions (formsSchema.json) | `.4DForm`-Schema-Validierung (JSON gebündelt) | MIT |
 | 4D-Dokumentation (abgeleitete Fakten) | 4D-Befehls-/Konstantennamen, Syntax-Signaturen, Befehlsnummern (generiert in `FourDSymbols.swift`) | CC BY 4.0 |
@@ -1485,18 +1485,19 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ---
-## Inter 4.1 (Linux)
+## Geist 1.10.0 (Linux)
 
 - **Lizenz:** SIL OFL 1.1
-- **Quelle:** https://github.com/rsms/inter/releases/tag/v4.1
-- Die originalen Schriftdateien bleiben unverändert. Herkunft und Prüfsummen stehen in `crates/fastra-linux/resources/fonts/inter-4.1/SOURCE.json`; Linux-Pakete enthalten Lizenz und Herkunftsnachweis. Es werden keine Schriften aus dem Netz nachgeladen.
+- **Quelle:** https://github.com/vercel/geist-font/releases/tag/v1.10.0
+- Die originalen Schriftdateien (Geist Sans und Geist Mono, statische OTF-Schnitte sowie WOFF2) bleiben unverändert. Herkunft und Prüfsummen stehen in `crates/fastra-linux/resources/fonts/geist-1.10.0/SOURCE.json`; Linux-Pakete enthalten Lizenz (`OFL.txt`) und Herkunftsnachweis (`SOURCE.json`). Es werden keine Schriften aus dem Netz nachgeladen.
 
 ```
-Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+Copyright 2026 The Geist Project Authors (https://github.com/vercel/geist-font)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
-http://scripts.sil.org/OFL
+https://openfontlicense.org
+
 
 -----------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007

@@ -1650,6 +1650,14 @@ offered as a link when the filter finds nothing).
 such as `.git` in the current window. The file filter follows the setting.
 The shortcut is Shift-Command-period on Mac and Ctrl+H on Linux.
 
+**Git colors in the file tree:** In Git repositories, unmodified tracked files
+and folders use primary text color, while files and folders matched by
+`.gitignore` (including expanded subfolders and `.git`) appear in muted gray.
+Modified, untracked, added, deleted, and conflicted files keep Fastra’s Git
+colors with their badge on the right; containing folders adopt the highest-priority
+Git color of their descendants with a matching dot on the right. In projects
+without Git, all entries stay in primary text color.
+
 On Linux, if the full tree exceeds its loading limit, Fastra shows the
 root level and loads more folders as you expand them. The filter covers
 loaded paths. If the root or opening a folder exceeds the tree limit,
@@ -2169,7 +2177,7 @@ Ordinary Return with automatic indentation in a linear source view is also check
 
 ## Linux: interface fonts
 
-The Linux interface, Rich Markdown and Markdown preview include Inter 4.1 with regular, semibold and italic rendering. The font works offline without being installed on the desktop. Fastra does not change system fonts. The Sora wordmark and separate source-editor font are retained. Linux packages include the license and source record.
+The Linux interface, Rich Markdown, Markdown preview and source editor include Geist Sans and Geist Mono (Geist 1.10.0) with regular, semibold, bold and italic rendering (static OTF files for the native UI, WOFF2 for WebKit). The fonts work offline without being installed on the desktop, and Fastra does not change system fonts. The Sora wordmark is retained, and custom document or reading fonts can still be chosen in Settings. Linux packages include the license (`OFL.txt`) and source record.
 
 ## Linux: file comparison
 
@@ -2268,9 +2276,9 @@ Saving and replacing retain their stricter checks. A read basis grants no write 
 
 ## Linux: document font
 
-Editor options include an app-wide choice of installed fixed-pitch fonts and their faces. Both source panes, other windows and read-only source text share the choice. Font size and existing document contents remain unchanged. “System monospace” uses the system fixed-pitch font; no additional font files are installed.
+Editor options include an app-wide choice of the bundled and installed fixed-pitch fonts and their faces. Both source panes, other windows and read-only source text share the choice. Font size and existing document contents remain unchanged. “Default (Geist Mono)” uses Fastra’s bundled fixed-pitch font; no additional system fonts are installed.
 
-The choice is saved locally in the background. If a previously selected font is missing, Fastra marks it as unavailable and temporarily uses system monospace. The saved choice is retained until an explicit new selection. A save error preserves the previous setting on disk; “Retry” repeats the save. Source files are not changed.
+The choice is saved locally in the background. If a previously selected font is missing, Fastra marks it as unavailable and temporarily uses Geist Mono. The saved choice is retained until an explicit new selection. A save error preserves the previous setting on disk; “Retry” repeats the save. Source files are not changed.
 
 ## Linux: view and editing menu
 

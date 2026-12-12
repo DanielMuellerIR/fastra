@@ -963,6 +963,9 @@ final class Workspace: ObservableObject {
     /// kein Repo oder git nicht installiert → keine Git-Anzeige. Asynchron
     /// über `refreshGitStatus()` gefüllt.
     @Published var gitStatus: GitStatusSummary?
+    /// Tatsächlicher Git-Wurzelordner zum offenen Projekt (kann oberhalb von
+    /// `projectURL` liegen, wenn ein Unterordner eines Repos geöffnet wurde).
+    @Published var gitRepositoryRoot: URL?
     /// Alle lokal konfigurierten Remotes samt effektiver Push-Adresse in der
     /// Reihenfolge aus `.git/config`. Die Änderungen-Ansicht bietet jedes Ziel
     /// getrennt an und zeigt die Adresse direkt in seiner klickbaren Fläche.
@@ -5048,6 +5051,7 @@ final class Workspace: ObservableObject {
         // Bis der erste Snapshot des neuen Roots eintrifft, darf keine Git-UI
         // oder Aktion versehentlich den Zustand des alten Projekts verwenden.
         gitStatus = nil
+        gitRepositoryRoot = nil
         gitPushTargets = []
         gitPushTargetWarning = nil
         gitRepositorySnapshot = nil
@@ -5069,6 +5073,14 @@ final class Workspace: ObservableObject {
         projectLocationCheckID = nil
         projectLocationReference = nil
         captureProjectLocation(url, generation: generation)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let resolvedRoot = ProjectStore.repositoryRoot(for: url)
+            DispatchQueue.main.async {
+                guard let self, self.projectGeneration == generation,
+                      self.projectURL == url else { return }
+                self.gitRepositoryRoot = resolvedRoot
+            }
+        }
         fourDMethodIndexSnapshot = .empty
         fourDProjectIndexController.start(
             projectURL: url,
@@ -5161,6 +5173,7 @@ final class Workspace: ObservableObject {
         gitRepositoryObservation = nil
         projectURL = nil
         gitStatus = nil
+        gitRepositoryRoot = nil
         gitPushTargets = []
         gitPushTargetWarning = nil
         gitRepositorySnapshot = nil
@@ -5664,28 +5677,47 @@ final class Workspace: ObservableObject {
         }
     }
 
-    /// Git-Zustand einer Datei anhand ihrer URL — für die Einfärbung in der
-    /// Seitenleiste und der Tab-Liste. `nil` = kein Projekt, keine Änderung,
-    /// oder Datei außerhalb des Projekts.
-    func gitState(for url: URL?) -> GitFileState? {
-        guard let url, let root = projectURL, let status = gitStatus else { return nil }
+    /// Git-relativer Pfad für Status-Zuordnungen im Baum. Liegt `projectURL` in
+    /// einem Unterordner eines Git-Repos, verankert `gitRepositoryRoot` den Pfad
+    /// am echten Repo-Root (analog zu `git status --porcelain=v2`).
+    func projectRelativePath(for url: URL) -> String? {
+        guard let root = gitRepositoryRoot ?? projectURL else { return nil }
         let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
         guard url.path.hasPrefix(rootPath) else { return nil }
         let relative = String(url.path.dropFirst(rootPath.count))
-        return status.entries[relative]
+        return relative.isEmpty ? nil : relative
     }
 
-    /// Ob ein Ordner (per URL) geänderte Dateien enthält — für den Rollup-Punkt
-    /// an Ordner-Zeilen im Dateibaum (VS-Code-Verhalten). Prüft, ob irgendein
-    /// geänderter Pfad unterhalb des Ordners liegt.
+    /// Git-Zustand einer Datei anhand ihrer URL — für die Einfärbung in der
+    /// Seitenleiste und der Tab-Liste. `nil` = kein Projekt, keine Änderung,
+    /// oder Datei außerhalb des Projekts.
+    func gitState(for url: URL?, isIgnored: Bool = false) -> GitFileState? {
+        guard let url, let status = gitStatus,
+              let relative = projectRelativePath(for: url) else { return nil }
+        return status.fileState(forRelativePath: relative, isIgnored: isIgnored)
+    }
+
+    /// Höchstpriorisierter Git-Zustand eines Ordners (direkt als unversionierter
+    /// Ordner oder über enthaltene geänderte/unversionierte Dateien).
+    func gitFolderState(for url: URL, isIgnored: Bool = false) -> GitFileState? {
+        guard let status = gitStatus,
+              let relative = projectRelativePath(for: url) else { return nil }
+        return status.folderState(forRelativePath: relative, isIgnored: isIgnored)
+    }
+
+    /// Ob ein Ordner (per URL) geänderte oder unversionierte Dateien enthält.
     func gitFolderHasChanges(_ url: URL) -> Bool {
-        guard let root = projectURL, let status = gitStatus, !status.entries.isEmpty else {
-            return false
-        }
-        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
-        guard url.path.hasPrefix(rootPath) else { return false }
-        let folderRelative = String(url.path.dropFirst(rootPath.count)) + "/"
-        return status.entries.keys.contains { $0.hasPrefix(folderRelative) }
+        gitFolderState(for: url) != nil
+    }
+
+    /// Vollständiger visueller Git-Stil einer Zeile im Projekt-Dateibaum.
+    /// Ohne Git-Repository bleiben alle Einträge normal (Primärtext).
+    func gitTreeRowStyle(for url: URL, isDirectory: Bool, isIgnored: Bool) -> GitTreeRowStyle {
+        guard let status = gitStatus,
+              let relative = projectRelativePath(for: url) else { return .normal }
+        return status.treeRowStyle(forRelativePath: relative,
+                                   isDirectory: isDirectory,
+                                   isIgnored: isIgnored)
     }
 
     // MARK: - Verlauf einer einzelnen Datei (Seitenleiste, Graph-Tab)

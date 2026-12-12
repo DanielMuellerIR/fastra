@@ -133,6 +133,76 @@ impl From<&str> for TreeError {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+struct TreeGitData {
+    /// Relatives Präfix von `repo.root()` zu `tree.root` (leer, wenn identisch).
+    repo_prefix: PathBuf,
+    index: fastra_git::TreeGitIndex,
+    ignored: HashSet<Vec<u8>>,
+}
+
+impl TreeGitData {
+    fn repo_relative_bytes(repo_prefix: &Path, relative: &Path) -> Vec<u8> {
+        if repo_prefix.as_os_str().is_empty() {
+            relative.as_os_str().as_bytes().to_vec()
+        } else {
+            repo_prefix.join(relative).as_os_str().as_bytes().to_vec()
+        }
+    }
+
+    fn row_style(&self, relative: &Path, is_directory: bool) -> fastra_git::TreeGitRowStyle {
+        let repo_relative = Self::repo_relative_bytes(&self.repo_prefix, relative);
+        let ignored = self.ignored.contains(&repo_relative);
+        self.index.row_style(&repo_relative, is_directory, ignored)
+    }
+}
+
+fn read_tree_git(root: &Path, entries: &[Entry], cancel: &AtomicBool) -> Option<TreeGitData> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let git_binary = support::find_program("git")?;
+    let git = fastra_git::Git::new(git_binary).ok()?;
+    let policy = fastra_git::Policy {
+        timeout: Duration::from_secs(5),
+        ..fastra_git::Policy::default()
+    };
+    let git_cancel = fastra_git::Cancellation::default();
+    let repo = git.discover(root, policy, &git_cancel).ok()?;
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let repo_prefix = root.strip_prefix(repo.root()).ok()?.to_path_buf();
+    let status = repo.tree_status(policy, &git_cancel).ok()?.value;
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let index = fastra_git::TreeGitIndex::from_status(&status);
+    let paths: Vec<Vec<u8>> = entries
+        .iter()
+        .map(|entry| TreeGitData::repo_relative_bytes(&repo_prefix, &entry.relative))
+        .filter(|path| !fastra_git::is_git_metadata_path(path))
+        .collect();
+    let ignored = if paths.is_empty() {
+        HashSet::new()
+    } else {
+        repo.check_ignored(&paths, policy, &git_cancel).unwrap_or_default()
+    };
+    Some(TreeGitData { repo_prefix, index, ignored })
+}
+
+fn git_state_tooltip(state: fastra_git::TreeGitState, lang: super::Language) -> &'static str {
+    use fastra_git::TreeGitState::*;
+    match state {
+        Modified => lang.text("Geändert (M)", "Modified (M)"),
+        Added => lang.text("Neu, bereitgestellt (A)", "New, Staged (A)"),
+        Deleted => lang.text("Gelöscht (D)", "Deleted (D)"),
+        Untracked => lang.text("Nicht versioniert (U)", "Untracked (U)"),
+        Renamed => lang.text("Umbenannt (R)", "Renamed (R)"),
+        Conflicted => lang.text("Merge-Konflikt (!)", "Merge Conflict (!)"),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct Tree {
     root: PathBuf,
     identity: (u64, u64),
@@ -141,6 +211,7 @@ struct Tree {
     branch_limit: Option<TreeLimit>,
     opened: HashSet<PathBuf>,
     direct: Option<DirectDirectory>,
+    git: Option<TreeGitData>,
 }
 pub(super) fn display(path: &Path) -> String {
     match path.to_str() {
@@ -287,6 +358,7 @@ fn scan_direct_index(
         branch_limit: Some(TreeLimit::Entries),
         opened: HashSet::new(),
         direct: Some(DirectDirectory { relative, issue }),
+        git: None,
     })
 }
 
@@ -305,6 +377,7 @@ fn scan_bound_directory(
         branch_limit: None,
         opened: HashSet::new(),
         direct: None,
+        git: None,
     };
     let started = Instant::now();
     let mut names = 0;
@@ -412,6 +485,22 @@ fn read_view_tree(
     browse: Option<&OpenDirectory>,
     expanding: Option<&OpenDirectory>,
 ) -> Result<Tree, TreeError> {
+    let mut tree = read_view_tree_entries(
+        path, hidden, cancel, previous_limit, expanded, browse, expanding,
+    )?;
+    tree.git = read_tree_git(&tree.root, &tree.entries, cancel);
+    Ok(tree)
+}
+
+fn read_view_tree_entries(
+    path: &Path,
+    hidden: bool,
+    cancel: &AtomicBool,
+    previous_limit: Option<(RootBinding, TreeLimit)>,
+    expanded: &HashSet<PathBuf>,
+    browse: Option<&OpenDirectory>,
+    expanding: Option<&OpenDirectory>,
+) -> Result<Tree, TreeError> {
     let (root, file) = open_project_root(path)?;
     if let Some(browse) = browse.filter(|browse| browse.root == root && !browse.ancestors.is_empty()) {
         return scan_direct_index(&root, &file, &browse.ancestors, hidden, cancel);
@@ -453,7 +542,7 @@ fn read_view_tree(
             // enumeriert die separat gebundene Wurzel mit ihren eigenen Grenzen.
             Ok(Tree {
                 root: root.path, identity: root.identity, entries: Vec::new(), issues: Vec::new(),
-                branch_limit: Some(limit), opened: HashSet::new(), direct: None,
+                branch_limit: Some(limit), opened: HashSet::new(), direct: None, git: None,
             })
         }
         Err(TreeError::Limit(limit)) => {
@@ -1034,6 +1123,10 @@ impl State {
                 },
                 display(Path::new(entry.relative.file_name().unwrap()))
             );
+            let git_style = tree.git.as_ref().map_or(
+                fastra_git::TreeGitRowStyle::Normal,
+                |git| git.row_style(&entry.relative, entry.directory),
+            );
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             row.set_margin_start((entry.depth * 16) as i32);
             let disclosure = gtk::Image::from_icon_name(if entry.directory {
@@ -1044,13 +1137,44 @@ impl State {
                 }
             } else { "" });
             disclosure.set_pixel_size(10); disclosure.set_size_request(10, -1); row.append(&disclosure);
-            let image = gtk::Image::from_icon_name(if entry.directory { "fastra-folder-symbolic" } else { "fastra-file-symbolic" }); image.set_pixel_size(14); row.append(&image);
+            let image = gtk::Image::from_icon_name(if entry.directory { "fastra-folder-symbolic" } else { "fastra-file-symbolic" });
+            image.set_pixel_size(14);
+            if !entry.directory {
+                image.add_css_class("project-file-icon");
+            }
+            row.append(&image);
             let label = gtk::Label::new(Some(&display(Path::new(entry.relative.file_name().unwrap()))));
             label.set_xalign(0.);
+            label.set_hexpand(true);
             label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             row.append(&label);
             let button = gtk::Button::new();
-            if let Some(ui) = self.ui.upgrade() { if ui.active().and_then(|doc| doc.disk_path()).is_some_and(|path| path == tree.root.join(&entry.relative)) { button.add_css_class("project-selected"); } }
+            let ui_ref = self.ui.upgrade();
+            if let Some(ui) = ui_ref.as_ref() {
+                if ui.active().and_then(|doc| doc.disk_path()).is_some_and(|path| path == tree.root.join(&entry.relative)) {
+                    button.add_css_class("project-selected");
+                }
+            }
+            match git_style {
+                fastra_git::TreeGitRowStyle::Normal => {}
+                fastra_git::TreeGitRowStyle::Ignored => button.add_css_class("git-ignored"),
+                fastra_git::TreeGitRowStyle::State(state) => {
+                    button.add_css_class(state.css_class());
+                    let tooltip = ui_ref.as_ref().map(|ui| git_state_tooltip(state, ui.lang));
+                    if entry.directory {
+                        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                        dot.add_css_class("project-git-dot");
+                        dot.set_valign(gtk::Align::Center);
+                        dot.set_tooltip_text(tooltip);
+                        row.append(&dot);
+                    } else {
+                        let badge = gtk::Label::new(Some(state.badge()));
+                        badge.add_css_class("project-git-badge");
+                        badge.set_tooltip_text(tooltip);
+                        row.append(&badge);
+                    }
+                }
+            }
             button.set_child(Some(&row));
             button.update_property(&[gtk::accessible::Property::Label(&text)]);
             button.set_tooltip_text(Some(&display(&entry.relative)));
@@ -1830,6 +1954,56 @@ mod tests {
             expected,
             &loaded
         ));
+    }
+    #[test]
+    fn git_tree_data_colors_tracked_ignored_and_subfolders_including_repo_subdirectory() {
+        let Some(git) = support::find_program("git") else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |args: &[&str]| {
+            let status = std::process::Command::new(&git)
+                .current_dir(root)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {:?} failed", args);
+        };
+        run(&["init", "-q", "-b", "main"]);
+        fs::write(root.join(".gitignore"), "*.log\nbuild/\n").unwrap();
+        fs::create_dir_all(root.join("sub/inner")).unwrap();
+        fs::create_dir_all(root.join("build/nested")).unwrap();
+        fs::write(root.join("sub/clean.txt"), "ok\n").unwrap();
+        fs::write(root.join("sub/inner/mod.txt"), "v1\n").unwrap();
+        run(&["add", ".gitignore", "sub/clean.txt", "sub/inner/mod.txt"]);
+        run(&["commit", "-q", "-m", "init"]);
+
+        fs::write(root.join("sub/inner/mod.txt"), "v2\n").unwrap();
+        fs::write(root.join("sub/skip.log"), "ignored\n").unwrap();
+        fs::write(root.join("build/nested/art.o"), "ignored\n").unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let tree = read_view_tree(root, false, &cancel, None, &HashSet::new(), None, None).unwrap();
+        let git_data = tree.git.as_ref().expect("git tree data");
+        use fastra_git::{TreeGitRowStyle::*, TreeGitState::*};
+        assert_eq!(git_data.row_style(Path::new("sub/clean.txt"), false), Normal);
+        assert_eq!(git_data.row_style(Path::new("sub/inner/mod.txt"), false), State(Modified));
+        assert_eq!(git_data.row_style(Path::new("sub/inner"), true), State(Modified));
+        assert_eq!(git_data.row_style(Path::new("sub"), true), State(Modified));
+        assert_eq!(git_data.row_style(Path::new("sub/skip.log"), false), Ignored);
+        assert_eq!(git_data.row_style(Path::new("build"), true), Ignored);
+        assert_eq!(git_data.row_style(Path::new("build/nested/art.o"), false), Ignored);
+
+        // Auch beim Öffnen eines Unterordners des Repos bleiben Status und Ignore korrekt.
+        let sub_tree = read_view_tree(&root.join("sub"), false, &cancel, None, &HashSet::new(), None, None).unwrap();
+        let sub_git = sub_tree.git.as_ref().expect("sub git tree data");
+        assert_eq!(sub_git.row_style(Path::new("clean.txt"), false), Normal);
+        assert_eq!(sub_git.row_style(Path::new("inner"), true), State(Modified));
+        assert_eq!(sub_git.row_style(Path::new("inner/mod.txt"), false), State(Modified));
+        assert_eq!(sub_git.row_style(Path::new("skip.log"), false), Ignored);
     }
 }
 

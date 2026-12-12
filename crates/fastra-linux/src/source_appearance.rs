@@ -56,7 +56,7 @@ fn install_font(view: &sourceview5::View) {
         // set_monospace setzt nur eine CSS-Klasse. Manche Desktopthemes liefern
         // dafür keine Regel; feste Spalten brauchen trotzdem gleich breite Zellen.
         let provider = gtk::CssProvider::new();
-        provider.load_from_string(".fastra-source { font-family: monospace; }");
+        provider.load_from_string(".fastra-source { font-family: \"Geist Mono\", monospace; }");
         gtk::style_context_add_provider_for_display(
             &display,
             &provider,

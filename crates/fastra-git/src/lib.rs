@@ -21,9 +21,12 @@ pub use history::{
 };
 mod mutation;
 mod status;
+mod tree_status;
 pub use mutation::{ExternalIndexEdit, ExternalIndexUndo, IndexAction, IndexPreview, MAX_EXTERNAL_INDEX_FILES};
 pub use status::{parse_status, Change, ChangeKind, Status};
+pub use tree_status::{is_git_metadata_path, TreeGitIndex, TreeGitRowStyle, TreeGitState};
 use std::{
+    collections::HashSet,
     ffi::OsString,
     fs,
     os::unix::{ffi::OsStringExt, fs::MetadataExt},
@@ -222,6 +225,53 @@ impl Git {
             Err(Error::GitFailed(result))
         }
     }
+    fn run_with_input(
+        &self,
+        directory: &Path,
+        arguments: &[OsString],
+        input: &[u8],
+        policy: Policy,
+        cancellation: &Cancellation,
+    ) -> Result<GitOutput, Error> {
+        let mut all: Vec<OsString> = [
+            "--no-pager",
+            "-c",
+            "color.ui=false",
+            "-c",
+            "core.fsmonitor=false",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        all.extend_from_slice(arguments);
+        let environment = fastra_process::Environment {
+            remove_prefixes: vec!["GIT_".into()],
+            set: [
+                ("GIT_TERMINAL_PROMPT", "0"),
+                ("GIT_NO_LAZY_FETCH", "1"),
+                ("GIT_ALLOW_PROTOCOL", ""),
+                ("GIT_ASKPASS", "/usr/bin/false"),
+                ("SSH_ASKPASS", "/usr/bin/false"),
+                ("SSH_ASKPASS_REQUIRE", "never"),
+                ("GIT_LITERAL_PATHSPECS", "1"),
+                ("GIT_OPTIONAL_LOCKS", "0"),
+                ("GIT_EDITOR", "/usr/bin/false"),
+                ("GIT_SEQUENCE_EDITOR", "/usr/bin/false"),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect(),
+        };
+        Ok(fastra_process::run_with_input(
+            &self.executable,
+            directory,
+            &all,
+            input,
+            policy,
+            cancellation,
+            &environment,
+        )?)
+    }
 }
 fn not_repository(output: &GitOutput) -> bool {
     let diagnostic = &output.stderr;
@@ -307,6 +357,111 @@ impl Repository {
         self.verify(policy, cancellation)?;
         self.git
             .checked(&self.root, arguments, policy, cancellation)
+    }
+    /// Schneller Status für die Projekt-Seitenleiste: zusammengefasste
+    /// unversionierte Ordner (`--untracked-files=normal`) wie auf macOS.
+    pub fn tree_status(
+        &self,
+        policy: Policy,
+        cancellation: &Cancellation,
+    ) -> Result<ReadResult<Status>, Error> {
+        let output = self.read(
+            &[
+                "--no-optional-locks".into(),
+                "status".into(),
+                "--porcelain=v2".into(),
+                "--untracked-files=normal".into(),
+                "-z".into(),
+            ],
+            policy,
+            cancellation,
+        )?;
+        Ok(ReadResult {
+            value: parse_status(&output.stdout)?,
+            output,
+        })
+    }
+    /// Fragt Git per `check-ignore --stdin -z`, welche repo-relativen Pfade
+    /// ignoriert sind. Ohne `--no-index`, damit `git add -f`-Dateien nicht
+    /// fälschlich als ignoriert gemeldet werden.
+    pub fn check_ignored(
+        &self,
+        relative_paths: &[Vec<u8>],
+        policy: Policy,
+        cancellation: &Cancellation,
+    ) -> Result<HashSet<Vec<u8>>, Error> {
+        self.verify(policy, cancellation)?;
+        let mut ignored = HashSet::new();
+        let arguments: [OsString; 5] = [
+            "--no-optional-locks".into(),
+            "--no-literal-pathspecs".into(),
+            "check-ignore".into(),
+            "--stdin".into(),
+            "-z".into(),
+        ];
+        // Bei sehr großen Ordnern in Stücke unterhalb von MAX_INPUT_BYTES teilen.
+        let max_chunk_bytes = fastra_process::MAX_INPUT_BYTES / 2;
+        let mut chunk = Vec::new();
+        let run_batch = |paths: &[Vec<u8>], ignored: &mut HashSet<Vec<u8>>| -> Result<(), Error> {
+            let input = tree_status::encode_check_ignore_input(paths);
+            if input.is_empty() {
+                return Ok(());
+            }
+            let output = self.git.run_with_input(&self.root, &arguments, &input, policy, cancellation)?;
+            if output.stdout_truncated {
+                return Err(Error::OutputLimit(output));
+            }
+            match output.exit_code {
+                Some(0) => {
+                    ignored.extend(tree_status::parse_check_ignore_output(&output.stdout));
+                    Ok(())
+                }
+                Some(1) => Ok(()),
+                _ => Err(Error::GitFailed(output)),
+            }
+        };
+        let flush = |chunk: &mut Vec<Vec<u8>>, ignored: &mut HashSet<Vec<u8>>| -> Result<(), Error> {
+            let batch = std::mem::take(chunk);
+            if batch.is_empty() {
+                return Ok(());
+            }
+            match run_batch(&batch, ignored) {
+                Ok(()) => Ok(()),
+                Err(Error::GitFailed(_)) if batch.len() > 1 => {
+                    // Ein einzelner Pfad hinter einem neu entstandenen Symlink bricht
+                    // `check-ignore` mit Exit 128 ab. Pro Elternordner wiederholen,
+                    // damit alle übrigen Ordner ihre Ignore-Farben behalten.
+                    let mut by_parent: std::collections::BTreeMap<Vec<u8>, Vec<Vec<u8>>> =
+                        std::collections::BTreeMap::new();
+                    for path in batch {
+                        let parent = match path.iter().rposition(|b| *b == b'/') {
+                            Some(slash) => path[..slash].to_vec(),
+                            None => Vec::new(),
+                        };
+                        by_parent.entry(parent).or_default().push(path);
+                    }
+                    for group in by_parent.values() {
+                        let _ = run_batch(group, ignored);
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        };
+        let mut chunk_bytes = 0usize;
+        for path in relative_paths {
+            let needed = path.len().saturating_add(3);
+            if !chunk.is_empty() && chunk_bytes.saturating_add(needed) > max_chunk_bytes {
+                flush(&mut chunk, &mut ignored)?;
+                chunk_bytes = 0;
+            }
+            chunk.push(path.clone());
+            chunk_bytes = chunk_bytes.saturating_add(needed);
+        }
+        if !chunk.is_empty() {
+            flush(&mut chunk, &mut ignored)?;
+        }
+        Ok(ignored)
     }
     pub fn status(
         &self,

@@ -25,6 +25,7 @@ struct GitStatusParserTests {
     func arguments() {
         #expect(GitStatusParser.arguments.contains("--porcelain=v2"))
         #expect(GitStatusParser.arguments.contains("--branch"))
+        #expect(GitStatusParser.arguments.contains("--untracked-files=normal"))
         #expect(GitStatusParser.arguments.contains("-z"))
     }
 
@@ -139,5 +140,191 @@ struct GitStatusParserTests {
         #expect(summary.changes.allSatisfy { !$0.isPathActionable })
         #expect(summary.changes.allSatisfy { $0.actionPath == nil })
         #expect(summary.entries.isEmpty)
+    }
+
+    @Test("Ordner-Rollup wählt höchste Priorität und vererbt unversionierte Ordner ohne Ignorierte")
+    func folderRollupAndUntrackedDirectory() {
+        let summary = GitStatusParser.parse(porcelain(
+            ordinary(".M", "src/ui/view.swift"),
+            "? src/ui/neu.txt",
+            ordinary(".D", "src/removed.swift"),
+            "u UU N... 100644 100644 100644 100644 aaaaaaa bbbbbbb ccccccc conflict/a.swift",
+            ordinary(".M", "conflict/b.swift"),
+            "? neuordner/"
+        ))
+
+        // src/ui hat Modified + Untracked → Modified (höher als Untracked)
+        #expect(summary.treeRowStyle(forRelativePath: "src/ui", isDirectory: true) == .state(.modified))
+        // src hat Modified (aus src/ui) + Deleted → Deleted (höher als Modified)
+        #expect(summary.treeRowStyle(forRelativePath: "src", isDirectory: true) == .state(.deleted))
+        // conflict hat Conflicted + Modified → Conflicted
+        #expect(summary.treeRowStyle(forRelativePath: "conflict", isDirectory: true) == .state(.conflicted))
+
+        // Unveränderte getrackte Einträge → normal (Primärtext)
+        #expect(summary.treeRowStyle(forRelativePath: "README.md", isDirectory: false) == .normal)
+        #expect(summary.treeRowStyle(forRelativePath: "docs", isDirectory: true) == .normal)
+
+        // Ignorierte Einträge und .git-Metadaten → ignored (Grau)
+        #expect(summary.treeRowStyle(forRelativePath: "build", isDirectory: true, isIgnored: true) == .ignored)
+        #expect(summary.treeRowStyle(forRelativePath: "build/app.o", isDirectory: false, isIgnored: true) == .ignored)
+        #expect(summary.treeRowStyle(forRelativePath: ".git", isDirectory: true) == .ignored)
+        #expect(summary.treeRowStyle(forRelativePath: ".git/HEAD", isDirectory: false) == .ignored)
+
+        // Unversionierter Ordner `? neuordner/` vererbt Untracked an Unterordner und Dateien —
+        // aber nicht an ignorierte Einträge innerhalb dieses Ordners.
+        #expect(summary.treeRowStyle(forRelativePath: "neuordner", isDirectory: true) == .state(.untracked))
+        #expect(summary.treeRowStyle(forRelativePath: "neuordner/sub", isDirectory: true) == .state(.untracked))
+        #expect(summary.treeRowStyle(forRelativePath: "neuordner/sub/datei.txt", isDirectory: false) == .state(.untracked))
+        #expect(summary.treeRowStyle(forRelativePath: "neuordner/sub/debug.log", isDirectory: false, isIgnored: true) == .ignored)
+        #expect(summary.treeRowStyle(forRelativePath: "neuordner/ignored_sub", isDirectory: true, isIgnored: true) == .ignored)
+
+        // Geändertes Submodul (Gitlink ohne Slash) färbt sowohl die Submodul-Zeile als auch den Elternordner.
+        let submodule = GitStatusParser.parse(porcelain(
+            "1 .M S.M. 160000 160000 160000 aaaaaaa bbbbbbb deps/submod"
+        ))
+        #expect(submodule.treeRowStyle(forRelativePath: "deps/submod", isDirectory: true) == .state(.modified))
+        #expect(submodule.treeRowStyle(forRelativePath: "deps", isDirectory: true) == .state(.modified))
+
+        // Nicht-UTF-8-Dateiname unter gültigem UTF-8-Elternordner färbt den Elternordner weiterhin.
+        var nonUTF8 = Data("1 .M N... 100644 100644 100644 aaaaaaa bbbbbbb valid_dir/".utf8)
+        nonUTF8.append(0xff)
+        nonUTF8.append(0)
+        let rawSummary = GitStatusParser.parse(nonUTF8)
+        #expect(rawSummary.treeRowStyle(forRelativePath: "valid_dir", isDirectory: true) == .state(.modified))
+    }
+
+    @Test("GitIgnoreChecker kodiert mit ./-Schutz, überspringt .git und parst NUL-Antworten")
+    func ignoreCheckerEncodingAndParsing() {
+        let input = GitIgnoreChecker.encodeInput(relativePaths: [
+            ".git", ".git/HEAD", ":colon.log", "build", "sub/a b.log",
+        ])
+        #expect(input == Data("./:colon.log\0./build\0./sub/a b.log\0".utf8))
+
+        let parsed = GitIgnoreChecker.parseOutput(
+            Data("./:colon.log\0./build/\0./sub/a b.log\0".utf8)
+        )
+        #expect(parsed == [":colon.log", "build", "sub/a b.log"])
+    }
+
+    @Test("GitIgnoreChecker prüft echtes Repo inkl. Negation, Unterordner und git add -f")
+    func ignoreCheckerRealRepo() async throws {
+        guard GitRunner.isAvailable else { return }
+        let repo = testTemporaryDirectory()
+            .appendingPathComponent("fastra-ignore-check-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+
+        func git(_ args: String...) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["git"] + args
+            process.currentDirectoryURL = repo
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            try process.run()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0)
+        }
+
+        try git("init", "-q", "-b", "main")
+        try "*.log\n!keep.log\nbuild/\nforced_dir/\n:colon.txt\n"
+            .write(to: repo.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: repo.appendingPathComponent("build/nested"),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: repo.appendingPathComponent("forced_dir"),
+                                                withIntermediateDirectories: true)
+        try "x".write(to: repo.appendingPathComponent("tracked.txt"), atomically: true, encoding: .utf8)
+        try "x".write(to: repo.appendingPathComponent("debug.log"), atomically: true, encoding: .utf8)
+        try "x".write(to: repo.appendingPathComponent("keep.log"), atomically: true, encoding: .utf8)
+        try "x".write(to: repo.appendingPathComponent(":colon.txt"), atomically: true, encoding: .utf8)
+        try "x".write(to: repo.appendingPathComponent("build/nested/out.o"), atomically: true, encoding: .utf8)
+        try "x".write(to: repo.appendingPathComponent("forced_dir/kept.txt"), atomically: true, encoding: .utf8)
+        try "x".write(to: repo.appendingPathComponent("forced_dir/other.txt"), atomically: true, encoding: .utf8)
+        try git("add", ".gitignore", "tracked.txt")
+        try git("add", "-f", "forced_dir/kept.txt")
+
+        let ignored = await withCheckedContinuation { continuation in
+            GitIgnoreChecker.checkIgnored(
+                relativePaths: [
+                    "tracked.txt", "debug.log", "keep.log", ":colon.txt",
+                    "build", "build/nested", "build/nested/out.o",
+                    "forced_dir", "forced_dir/kept.txt", "forced_dir/other.txt",
+                ],
+                in: repo
+            ) { result in
+                continuation.resume(returning: result)
+            }
+        }
+        #expect(ignored == [
+            "debug.log", ":colon.txt",
+            "build", "build/nested", "build/nested/out.o",
+            "forced_dir/other.txt",
+        ])
+    }
+
+    @Test("FileTreeGitIgnoreCache bündelt Abfragen, behält Altstand bis Reload und leert sauber")
+    @MainActor
+    func ignoreCacheLifecycle() {
+        let root = URL(fileURLWithPath: "/tmp/projekt", isDirectory: true)
+        let build = root.appendingPathComponent("build", isDirectory: true)
+        let keep = root.appendingPathComponent("keep.swift")
+        let children = [
+            FileTreeNode(url: build, isDirectory: true),
+            FileTreeNode(url: keep, isDirectory: false),
+        ]
+
+        var calls: [[String]] = []
+        var pending: [(@Sendable (Set<String>) -> Void)] = []
+        let cache = FileTreeGitIgnoreCache(
+            rootURL: root,
+            runCheck: { paths, completion in
+                calls.append(paths)
+                pending.append(completion)
+            },
+            deliverResult: { work in work() }
+        )
+
+        // Vor erstem Ergebnis greift der Eltern-Fallback (verhindert Flackern beim Aufklappen).
+        #expect(cache.isIgnored(url: build, in: root, fallbackWhenUnchecked: true))
+        #expect(!cache.isIgnored(url: build, in: root, fallbackWhenUnchecked: false))
+
+        cache.ensureChecked(directory: root, children: children)
+        // Doppelter Aufruf während laufender Prüfung wird gebündelt.
+        cache.ensureChecked(directory: root, children: children)
+        #expect(calls.count == 1)
+        #expect(calls[0] == ["build", "keep.swift"])
+
+        pending.removeFirst()(["build"])
+        #expect(cache.isIgnored(url: build, in: root))
+        #expect(!cache.isIgnored(url: keep, in: root))
+
+        // Erneuter Aufruf ohne Änderung erzeugt keine zweite Abfrage.
+        cache.ensureChecked(directory: root, children: children)
+        #expect(calls.count == 1)
+
+        // Invalidierung behält bisherigen Stand bis zur Antwort und prüft neu.
+        cache.invalidateAll()
+        #expect(calls.count == 2)
+        #expect(cache.isIgnored(url: build, in: root))
+
+        pending.removeFirst()([])
+        #expect(!cache.isIgnored(url: build, in: root))
+
+        cache.clear()
+        #expect(cache.ignoredByDirectory.isEmpty)
+
+        // Veraltete Antwort nach `clear()` darf eine neu gestartete Anfrage weder
+        // überschreiben noch aus der In-Flight-Verwaltung löschen.
+        cache.ensureChecked(directory: root, children: children)
+        let staleCompletion = pending.removeFirst()
+        cache.clear()
+        cache.ensureChecked(directory: root, children: children)
+        let freshCompletion = pending.removeFirst()
+        staleCompletion(["build"])
+        #expect(cache.ignoredByDirectory.isEmpty)
+        freshCompletion(["keep.swift"])
+        #expect(!cache.isIgnored(url: build, in: root))
+        #expect(cache.isIgnored(url: keep, in: root))
     }
 }

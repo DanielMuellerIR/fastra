@@ -145,7 +145,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                 for (family, weight, style) in [
                     ("DejaVu Sans", pango::Weight::Normal, pango::Style::Normal),
                     (
-                        "Inter Variable",
+                        "Geist",
                         pango::Weight::Normal,
                         pango::Style::Normal,
                     ),
@@ -442,7 +442,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                     assert_eq!(value["scroll"], base.borrow()[i]["scroll"]);
                     assert_eq!(value["selection"], base.borrow()[i]["selection"]);
                     assert_eq!(value["undo"], base.borrow()[i]["undo"]);
-                    if family == "Inter Variable" || family == "Sora" {
+                    if family == "Geist" || family == "Sora" {
                         assert!(
                             value["fonts"]
                                 .as_array()

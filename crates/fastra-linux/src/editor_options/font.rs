@@ -76,7 +76,7 @@ fn css_string(value: &str) -> String {
     text
 }
 fn css(description: Option<&pango::FontDescription>) -> String {
-    face_css(".fastra-source", description, "monospace")
+    face_css(".fastra-source", description, "\"Geist Mono\", monospace")
 }
 pub(super) fn face_css(
     selector: &str,
@@ -128,7 +128,7 @@ impl State {
         let error = self.error.borrow().clone();
         self.controls.borrow_mut().retain(|controls| {
             let Some(choice) = controls.choice.upgrade() else { return false };
-            let missing = self.selection.sync_choice(&choice, controls.lang, controls.lang.text("System-Monospace", "System monospace"));
+            let missing = self.selection.sync_choice(&choice, controls.lang, controls.lang.text("Standard (Geist Mono)", "Default (Geist Mono)"));
             choice.set_sensitive(self.loaded.get() && !self.busy.get());
             if let Some(status) = controls.status.upgrade() {
                 status.set_text(&if let Some(error) = &error {
@@ -136,7 +136,7 @@ impl State {
                 } else if !self.loaded.get() {
                     controls.lang.text("Schrifteinstellung wird geladen …", "Loading font setting …").to_owned()
                 } else if missing {
-                    controls.lang.text("Die gespeicherte Schrift fehlt. Vorläufig wird System-Monospace verwendet; die gespeicherte Wahl bleibt erhalten.", "The saved font is unavailable. System monospace is used temporarily; the saved choice is retained.").to_owned()
+                    controls.lang.text("Die gespeicherte Schrift fehlt. Vorläufig wird Geist Mono verwendet; die gespeicherte Wahl bleibt erhalten.", "The saved font is unavailable. Geist Mono is used temporarily; the saved choice is retained.").to_owned()
                 } else if self.busy.get() {
                     controls.lang.text("Schrift angewendet; Einstellung wird gespeichert …", "Font applied; saving preference …").to_owned()
                 } else {

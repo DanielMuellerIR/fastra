@@ -1763,6 +1763,15 @@ Filterergebnis).
 wie `.gitignore` und versteckte Ordner wie `.git` ein. Der Dateifilter folgt
 derselben Einstellung. Das Kürzel lautet ⇧⌘. auf dem Mac und Strg+H unter Linux.
 
+**Git-Farben im Dateibaum:** In Git-Repositories erscheinen unveränderte
+getrackte Dateien und Ordner in normaler Primärtextfarbe, von `.gitignore`
+erfasste Dateien und Ordner (einschließlich ihrer aufgeklappten Unterordner und
+`.git`) dagegen in gedämpftem Grau. Geänderte, unversionierte, hinzugefügte,
+gelöschte und im Konflikt stehende Dateien behalten Fastras Git-Farben samt
+Kürzel rechts; enthaltende Ordner übernehmen die wichtigste Git-Farbe ihrer
+Untereinträge samt farbigem Punkt rechts. In Projekten ohne Git bleiben alle
+Einträge in Primärtextfarbe.
+
 Überschreitet der Baum unter Linux seine Ladegrenze, zeigt Fastra zunächst
 die Wurzelebene und lädt weitere Ordner beim Aufklappen. Der Filter erfasst
 die geladenen Pfade. Überschreitet die Wurzel oder das Aufklappen eines
@@ -2315,7 +2324,7 @@ Zusätzlich wird gewöhnlicher Return bei automatischer Einrückung in einer lin
 
 ## Linux: Oberfläche und Schriften
 
-Die Linux-Oberfläche sowie Rich-Markdown und Markdown-Vorschau bringen Inter 4.1 mit, einschließlich normaler, halbfetter und kursiver Darstellung. Die Schrift funktioniert ohne Netzverbindung und ohne Installation im Desktop. Fastra verändert keine Systemschriften. Die Sora-Wortmarke und die gesonderte Quelltextschrift bleiben erhalten. Die Lizenz und der Herkunftsnachweis liegen den Linux-Paketen bei.
+Die Linux-Oberfläche, Rich-Markdown, Markdown-Vorschau und der Quelltext-Editor bringen Geist Sans und Geist Mono (Geist 1.10.0) mit, einschließlich normaler, halbfetter, fetter und kursiver Darstellung (statische OTF-Schnitte für die native Oberfläche, WOFF2 für WebKit). Die Schriften funktionieren ohne Netzverbindung und ohne Installation im Desktop; Fastra verändert keine Systemschriften. Die Sora-Wortmarke bleibt erhalten, und eigene Dokument- oder Leseschriften lassen sich weiterhin in den Einstellungen wählen. Lizenz (`OFL.txt`) und Herkunftsnachweis liegen den Linux-Paketen bei.
 
 ## Linux: Dateivergleich
 
@@ -2417,9 +2426,9 @@ Speichern und Ersetzen behalten ihre strengeren Prüfungen. Eine Lesebasis ertei
 
 ## Linux: Dokumentschrift
 
-Die Editoroptionen enthalten eine appweite Wahl installierter Festbreitenschriften einschließlich ihrer Schnitte. Die Wahl gilt gemeinsam für beide Quellausschnitte, weitere Fenster und schreibgeschützte Quelltexte. Schriftgröße und vorhandene Dokumentinhalte bleiben unverändert. „System-Monospace“ verwendet die Festbreitenschrift des Systems; zusätzliche Schriftdateien werden nicht installiert.
+Die Editoroptionen enthalten eine appweite Wahl der gebündelten und installierten Festbreitenschriften einschließlich ihrer Schnitte. Die Wahl gilt gemeinsam für beide Quellausschnitte, weitere Fenster und schreibgeschützte Quelltexte. Schriftgröße und vorhandene Dokumentinhalte bleiben unverändert. „Standard (Geist Mono)“ verwendet Fastras gebündelte Festbreitenschrift; zusätzliche Systemschriften werden nicht installiert.
 
-Die Wahl wird lokal im Hintergrund gespeichert. Fehlt eine früher gewählte Schrift, zeigt Fastra sie als nicht verfügbar an und verwendet vorläufig System-Monospace. Die gespeicherte Wahl bleibt bis zu einer ausdrücklichen neuen Auswahl erhalten. Ein Speicherfehler erhält die vorige Einstellung auf der Platte; „Erneut versuchen“ wiederholt die Sicherung. Quelldateien werden dadurch nicht geändert.
+Die Wahl wird lokal im Hintergrund gespeichert. Fehlt eine früher gewählte Schrift, zeigt Fastra sie als nicht verfügbar an und verwendet vorläufig Geist Mono. Die gespeicherte Wahl bleibt bis zu einer ausdrücklichen neuen Auswahl erhalten. Ein Speicherfehler erhält die vorige Einstellung auf der Platte; „Erneut versuchen“ wiederholt die Sicherung. Quelldateien werden dadurch nicht geändert.
 
 ## Linux: Darstellungsmenü
 

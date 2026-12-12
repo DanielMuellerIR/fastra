@@ -323,3 +323,120 @@ fn external_diff_is_never_launched() {
         .unwrap()
         .success());
 }
+
+#[test]
+fn tree_status_and_check_ignored_resolve_folder_rollup_untracked_dirs_and_force_tracked() {
+    let directory = fixture();
+    let root = directory.path();
+    fs::write(
+        root.join(".gitignore"),
+        "*.log\n!keep.log\nbuild/\nforced_dir/\n:colon.txt\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("src/ui")).unwrap();
+    fs::create_dir_all(root.join("build/nested")).unwrap();
+    fs::create_dir_all(root.join("forced_dir")).unwrap();
+    fs::create_dir_all(root.join("newdir/sub")).unwrap();
+    fs::write(root.join("src/ui/view.rs"), "v1\n").unwrap();
+    fs::write(root.join("src/removed.rs"), "gone\n").unwrap();
+    fs::write(root.join("forced_dir/kept.txt"), "kept\n").unwrap();
+    cli(root, &["add", ".gitignore", "src/ui/view.rs", "src/removed.rs"]);
+    cli(root, &["add", "-f", "forced_dir/kept.txt"]);
+    cli(root, &["commit", "-q", "-m", "tree fixture"]);
+
+    // Arbeitsbaum-Änderungen erzeugen.
+    fs::write(root.join("src/ui/view.rs"), "v2\n").unwrap();
+    fs::write(root.join("src/ui/extra.rs"), "new\n").unwrap();
+    fs::remove_file(root.join("src/removed.rs")).unwrap();
+    fs::write(root.join("debug.log"), "log\n").unwrap();
+    fs::write(root.join("keep.log"), "keep\n").unwrap();
+    fs::write(root.join(":colon.txt"), "colon\n").unwrap();
+    fs::write(root.join("build/nested/out.o"), "bin\n").unwrap();
+    fs::write(root.join("forced_dir/other.txt"), "other\n").unwrap();
+    fs::write(root.join("newdir/sub/file.txt"), "untracked\n").unwrap();
+    fs::write(root.join("newdir/sub/ignored.log"), "ignored\n").unwrap();
+
+    let repository = discover(root);
+    let policy = Policy::default();
+    let cancel = Cancellation::default();
+    let status = repository.tree_status(policy, &cancel).unwrap().value;
+    let index = fastra_git::TreeGitIndex::from_status(&status);
+
+    let candidates: Vec<Vec<u8>> = [
+        b"tracked".as_slice(),
+        b"src",
+        b"src/ui",
+        b"src/ui/view.rs",
+        b"src/ui/extra.rs",
+        b"debug.log",
+        b"keep.log",
+        b":colon.txt",
+        b"build",
+        b"build/nested",
+        b"build/nested/out.o",
+        b"forced_dir",
+        b"forced_dir/kept.txt",
+        b"forced_dir/other.txt",
+        b"newdir",
+        b"newdir/sub",
+        b"newdir/sub/file.txt",
+        b"newdir/sub/ignored.log",
+    ]
+    .into_iter()
+    .map(|p| p.to_vec())
+    .collect();
+    let ignored = repository.check_ignored(&candidates, policy, &cancel).unwrap();
+
+    let style = |path: &[u8], dir: bool| index.row_style(path, dir, ignored.contains(path));
+
+    use fastra_git::{TreeGitRowStyle::*, TreeGitState::*};
+    assert_eq!(style(b"tracked", false), Normal);
+    assert_eq!(style(b"src/ui/view.rs", false), State(Modified));
+    assert_eq!(style(b"src/ui/extra.rs", false), State(Untracked));
+    // Ordner-Rollup mit Vorrang: Modified > Untracked, Deleted > Modified.
+    assert_eq!(style(b"src/ui", true), State(Modified));
+    assert_eq!(style(b"src", true), State(Deleted));
+    // Ignorierte Dateien und Ordner (inkl. Unterordner und führender Doppelpunkt).
+    assert_eq!(style(b"debug.log", false), Ignored);
+    assert_eq!(style(b":colon.txt", false), Ignored);
+    assert_eq!(style(b"build", true), Ignored);
+    assert_eq!(style(b"build/nested", true), Ignored);
+    assert_eq!(style(b"build/nested/out.o", false), Ignored);
+    // Negierte Datei `!keep.log` ist nicht ignoriert, sondern unversioniert.
+    assert_eq!(style(b"keep.log", false), State(Untracked));
+    // Explizit per `git add -f` getrackter Pfad bleibt normal; Nachbardatei bleibt ignoriert.
+    assert_eq!(style(b"forced_dir", true), Normal);
+    assert_eq!(style(b"forced_dir/kept.txt", false), Normal);
+    assert_eq!(style(b"forced_dir/other.txt", false), Ignored);
+    // Unversionierter Ordner vererbt Untracked, aber nicht an ignorierte Kinder.
+    assert_eq!(style(b"newdir", true), State(Untracked));
+    assert_eq!(style(b"newdir/sub", true), State(Untracked));
+    assert_eq!(style(b"newdir/sub/file.txt", false), State(Untracked));
+    assert_eq!(style(b"newdir/sub/ignored.log", false), Ignored);
+    // `.git` gilt als gedämpfte Metadaten.
+    assert_eq!(style(b".git", true), Ignored);
+    assert_eq!(style(b".git/HEAD", false), Ignored);
+
+    // Geändertes Submodul (direkter Eintrag ohne Slash) färbt auch die Ordnerzeile selbst.
+    let submodule_status = parse_status(
+        b"1 .M S.M. 160000 160000 160000 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb deps/submod\0",
+    )
+    .unwrap();
+    let submodule_index = fastra_git::TreeGitIndex::from_status(&submodule_status);
+    assert_eq!(submodule_index.row_style(b"deps/submod", true, false), State(Modified));
+    assert_eq!(submodule_index.row_style(b"deps", true, false), State(Modified));
+
+    // Ein Symlink-Kindpfad mit Exit 128 darf gültige Ignore-Treffer anderer Ordner nicht verwerfen.
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("x.log"), "x\n").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("linkdir")).unwrap();
+    let mixed_ignored = repository
+        .check_ignored(
+            &[b"linkdir/x.log".to_vec(), b"debug.log".to_vec(), b"build/nested/out.o".to_vec()],
+            policy,
+            &cancel,
+        )
+        .unwrap();
+    assert!(mixed_ignored.contains(b"debug.log".as_slice()));
+    assert!(mixed_ignored.contains(b"build/nested/out.o".as_slice()));
+}

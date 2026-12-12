@@ -26,6 +26,9 @@ struct FileTreeSidebar: View {
     /// Asynchron festgestellte leere Ordner → deren Zeilen verlieren das
     /// Aufklapp-Chevron.
     @State private var emptiness = FolderEmptinessCache()
+    /// Asynchron per `git check-ignore` festgestellte gitignorierte Einträge je
+    /// sichtbarer Ordnerebene — ohne rekursiven Scan geschlossener Ordner.
+    @State private var gitIgnoreCache: FileTreeGitIgnoreCache
     @State private var listingIncludesHidden = false
 
     // Das Ergebnis des Dateinamens-Filters liegt in
@@ -44,6 +47,7 @@ struct FileTreeSidebar: View {
         self.defaults = defaults
         _watcher = StateObject(wrappedValue: ProjectFileWatcher(rootURL: rootURL))
         _expanded = State(initialValue: FileTreeExpansionStore.load(for: rootURL, defaults: defaults))
+        _gitIgnoreCache = State(initialValue: FileTreeGitIgnoreCache(rootURL: rootURL))
     }
 
     var body: some View {
@@ -289,10 +293,13 @@ struct FileTreeSidebar: View {
             } else {
                 ScrollView(.vertical) {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        FileTreeLevel(url: rootURL, depth: 0, expanded: $expanded,
+                        FileTreeLevel(url: rootURL, depth: 0,
+                                      parentIsIgnored: false,
+                                      expanded: $expanded,
                                       filter: activeFilterResult,
                                       childrenCache: childrenCache,
                                       emptiness: emptiness,
+                                      gitIgnoreCache: gitIgnoreCache,
                                       onMutation: handleTreeMutation)
                             .id(listingIncludesHidden)
                     }
@@ -324,12 +331,22 @@ struct FileTreeSidebar: View {
             // gecachten Listings im Hintergrund neu einlesen. Der alte Stand
             // bleibt bis zur Lieferung sichtbar — kein Flackern.
             childrenCache.invalidateAll()
+            if workspace.gitStatus != nil {
+                gitIgnoreCache.invalidateAll()
+            }
             // Externe Dateiänderungen bei aktivem Filter: denselben Scan
             // idempotent wiederholen — das Ergebnis hängt nur vom aktuellen
             // Plattenstand ab, nie von der Anzahl der Events.
             if !workspace.fileTreeFilterQuery.isEmpty {
                 scheduleFilterScan(query: workspace.fileTreeFilterQuery,
                                    debounced: false)
+            }
+        }
+        .onChange(of: workspace.gitStatus) { _, status in
+            if status == nil {
+                gitIgnoreCache.clear()
+            } else {
+                gitIgnoreCache.invalidateAll()
             }
         }
         .onChange(of: workspace.fileMutationRevision) { _, _ in
@@ -367,6 +384,7 @@ struct FileTreeSidebar: View {
 
     private func handleTreeMutation() {
         watcher.refresh()
+        gitIgnoreCache.invalidateAll()
         workspace.refreshGitStatus()
     }
 
@@ -389,6 +407,7 @@ struct FileTreeSidebar: View {
         }
         childrenCache = FileTreeChildrenCache(listChildren: listing)
         emptiness = FolderEmptinessCache(listChildren: listing)
+        gitIgnoreCache.invalidateAll()
         listingIncludesHidden = includesHidden
     }
 
@@ -789,6 +808,9 @@ struct GitActionMenu: View {
 private struct FileTreeLevel: View {
     let url: URL
     let depth: Int
+    /// Vorläufiger Hinweis für Kinder eines bereits als ignoriert erkannten
+    /// Ordners, bis `git check-ignore` für diese Ebene abgeschlossen ist.
+    let parentIsIgnored: Bool
     @Binding var expanded: Set<String>
     /// Aktiver Dateinamens-Filter: blendet Nicht-Treffer aus und
     /// klappt Treffer-Pfade zwangsweise auf — ohne `expanded` anzufassen,
@@ -798,6 +820,7 @@ private struct FileTreeLevel: View {
     /// sobald ein Hintergrund-Listing eintrifft.
     @ObservedObject var childrenCache: FileTreeChildrenCache
     @ObservedObject var emptiness: FolderEmptinessCache
+    @ObservedObject var gitIgnoreCache: FileTreeGitIgnoreCache
     @EnvironmentObject var workspace: Workspace
     let onMutation: () -> Void
 
@@ -809,8 +832,20 @@ private struct FileTreeLevel: View {
         return expanded.contains(node.id)
     }
 
+    private func rowStyle(for node: FileTreeNode) -> GitTreeRowStyle {
+        let ignored = gitIgnoreCache.isIgnored(
+            url: node.url,
+            in: url,
+            fallbackWhenUnchecked: parentIsIgnored
+        )
+        return workspace.gitTreeRowStyle(for: node.url,
+                                         isDirectory: node.isDirectory,
+                                         isIgnored: ignored)
+    }
+
     var body: some View {
         ForEach(visibleChildren) { node in
+            let style = rowStyle(for: node)
             FileTreeRow(node: node,
                         depth: depth,
                         isExpanded: isExpanded(node),
@@ -822,9 +857,7 @@ private struct FileTreeLevel: View {
                         // Hintergrund-Prüfung fertig ist, gilt der Ordner als
                         // aufklappbar (kein Blockieren auf langsamen Volumes).
                         showsChevron: !emptiness.isKnownEmpty(node.url),
-                        gitState: workspace.gitState(for: node.url),
-                        gitFolderChanged: node.isDirectory
-                            && workspace.gitFolderHasChanges(node.url),
+                        gitRowStyle: style,
                         onMutation: onMutation) {
                 if node.isDirectory {
                     openDirectory(node)
@@ -839,9 +872,11 @@ private struct FileTreeLevel: View {
             }
             if node.isDirectory && isExpanded(node) {
                 FileTreeLevel(url: node.url, depth: depth + 1,
+                              parentIsIgnored: style.isIgnored,
                               expanded: $expanded, filter: filter,
                               childrenCache: childrenCache,
                               emptiness: emptiness,
+                              gitIgnoreCache: gitIgnoreCache,
                               onMutation: onMutation)
             }
         }
@@ -897,6 +932,9 @@ private struct FileTreeLevel: View {
     /// Listing stößt das Hintergrund-Laden an und liefert vorerst [].
     private var visibleChildren: [FileTreeNode] {
         let children = childrenCache.children(of: url)
+        if workspace.gitStatus != nil, !children.isEmpty {
+            gitIgnoreCache.ensureChecked(directory: url, children: children)
+        }
         guard let filter else { return children }
         return children.filter { FileTreeFilter.isVisible(node: $0, result: filter) }
     }
@@ -918,19 +956,24 @@ private struct FileTreeRow: View {
     /// `false`, sobald die Hintergrund-Prüfung den Ordner als leer erkannt
     /// hat — dann Ordnersymbol ohne Aufklapp-Chevron, weiter selektierbar.
     let showsChevron: Bool
-    /// Git-Zustand dieser Datei (nil = unverändert / kein Repo).
-    let gitState: GitFileState?
-    /// Enthält dieser Ordner geänderte Dateien? (Rollup-Punkt an Ordnern.)
-    let gitFolderChanged: Bool
+    /// Visueller Git-Zustand der Zeile (normal = Primärtext, ignoriert = Grau,
+    /// geändert/unversioniert/Ordner-Rollup = Fastra-Git-Farbe).
+    let gitRowStyle: GitTreeRowStyle
     let onMutation: () -> Void
     let action: () -> Void
 
-    /// Textfarbe des Namens: geänderte Datei in ihrer Git-Farbe, aktive Datei
-    /// betont, sonst gedämpft. Git-Farbe schlägt den Aktiv-Zustand nicht —
-    /// die Aktiv-Hervorhebung reicht über den Hintergrund.
+    /// Textfarbe des Namens: Git-Farbe vor ignoriertem Grau vor Primärtext.
+    /// Aktiv-Hervorhebung kommt über den Zeilenhintergrund und das blaue Icon.
     private var nameColor: Color {
-        if let gitState { return Theme.gitColor(for: gitState) }
-        return isActive || isSelected ? Theme.textPrimary : Theme.textSecondary
+        switch gitRowStyle {
+        case .state(let state): return Theme.gitColor(for: state)
+        case .ignored:          return Theme.textSecondary
+        case .normal:           return Theme.textPrimary
+        }
+    }
+
+    private var mutedIconColor: Color {
+        gitRowStyle.isIgnored ? Theme.textSecondary.opacity(0.65) : Theme.textSecondary
     }
 
     var body: some View {
@@ -940,7 +983,7 @@ private struct FileTreeRow: View {
                     if showsChevron {
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                             .fastraFont(size: 8, weight: .semibold)
-                            .foregroundColor(Theme.textSecondary)
+                            .foregroundColor(mutedIconColor)
                             .frame(width: 10)
                     } else {
                         // Leerer Ordner: Platz bleibt reserviert, damit die
@@ -949,12 +992,12 @@ private struct FileTreeRow: View {
                     }
                     Image(systemName: isExpanded ? "folder.fill" : "folder")
                         .fastraFont(size: 11)
-                        .foregroundColor(Theme.textSecondary)
+                        .foregroundColor(mutedIconColor)
                 } else {
                     Spacer().frame(width: 10)
                     Image(systemName: "doc")
                         .fastraFont(size: 11)
-                        .foregroundColor(isActive ? Theme.accentReadable : Theme.textSecondary)
+                        .foregroundColor(isActive ? Theme.accentReadable : mutedIconColor)
                 }
                 Text(node.name)
                     .fastraFont(.small)
@@ -962,17 +1005,20 @@ private struct FileTreeRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
-                // Git-Badge rechts: Datei-Kürzel (M/U/A/…) oder ein dezenter
-                // Punkt am Ordner, dessen Inhalt Änderungen enthält.
-                if let gitState {
-                    Text(gitState.badge)
-                        .fastraFont(size: 10, weight: .semibold, design: .monospaced)
-                        .foregroundColor(Theme.gitColor(for: gitState))
-                        .help(gitState.tooltip)
-                } else if gitFolderChanged {
-                    Circle()
-                        .fill(Theme.accentReadable)
-                        .frame(width: 5, height: 5)
+                // Git-Indikator rechts: Datei-Kürzel (M/U/A/…) oder farbiger
+                // Rollup-Punkt am Ordner mit Änderungen im Unterbaum.
+                if case .state(let state) = gitRowStyle {
+                    if node.isDirectory {
+                        Circle()
+                            .fill(Theme.gitColor(for: state))
+                            .frame(width: 5, height: 5)
+                            .help(state.tooltip)
+                    } else {
+                        Text(state.badge)
+                            .fastraFont(size: 10, weight: .semibold, design: .monospaced)
+                            .foregroundColor(Theme.gitColor(for: state))
+                            .help(state.tooltip)
+                    }
                 }
             }
             .padding(.leading, 14 + CGFloat(depth) * 12)
@@ -1304,6 +1350,159 @@ final class FolderEmptinessCache: ObservableObject {
                     self.emptyFolders.remove(path)
                 }
             }
+        }
+    }
+}
+
+/// Merkt sich pro sichtbarer Ordnerebene asynchron per `git check-ignore`,
+/// welche Einträge gitignoriert sind.
+///
+/// Grundsätze (analog zu `FileTreeChildrenCache` und `FolderEmptinessCache`):
+/// - Nur sichtbare bzw. aufgeklappte Ebenen werden geprüft — geschlossene
+///   Ordner wie `node_modules` oder `target` verursachen keine Arbeit.
+/// - Der View-Body liest nur aus dem Speicher; fehlende/veraltete Prüfungen
+///   laufen im Hintergrund und publizieren erst bei wirklicher Änderung.
+/// - Invalidierung behält den letzten bekannten Stand bis zur Antwort (kein Flackern).
+@MainActor
+final class FileTreeGitIgnoreCache: ObservableObject {
+    typealias IgnoreRunner = @Sendable (_ relativePaths: [String],
+                                        _ completion: @escaping @Sendable (Set<String>) -> Void) -> Void
+    typealias ResultScheduler = (@escaping @MainActor @Sendable () -> Void) -> Void
+
+    private struct QuerySignature: Equatable {
+        let generation: Int
+        let relativePaths: [String]
+    }
+
+    /// Ignorierte projekt-relative Pfade je Verzeichnispfad.
+    @Published private(set) var ignoredByDirectory: [String: Set<String>] = [:]
+    private var checkedSignatures: [String: QuerySignature] = [:]
+    private var latestRelativePaths: [String: [String]] = [:]
+    /// Aktive Anfrage-ID je Verzeichnis; veraltete Antworten (z. B. nach `clear()`)
+    /// werden anhand der ID verworfen, ohne laufende Folgeanfragen zu löschen.
+    private var inFlightRequests: [String: Int] = [:]
+    private var nextRequestID = 0
+    private var generation = 0
+
+    private let rootPrefix: String
+    private let runCheck: IgnoreRunner
+    private let deliverResult: ResultScheduler
+
+    init(rootURL: URL,
+         runCheck: IgnoreRunner? = nil,
+         deliverResult: @escaping ResultScheduler = { work in
+             DispatchQueue.main.async { work() }
+         }) {
+        let path = rootURL.path
+        self.rootPrefix = path.hasSuffix("/") ? path : path + "/"
+        self.runCheck = runCheck ?? { relativePaths, completion in
+            GitIgnoreChecker.checkIgnored(relativePaths: relativePaths,
+                                          in: rootURL,
+                                          completion: completion)
+        }
+        self.deliverResult = deliverResult
+    }
+
+    func relativePath(for url: URL) -> String? {
+        guard url.path.hasPrefix(rootPrefix) else { return nil }
+        let relative = String(url.path.dropFirst(rootPrefix.count))
+        return relative.isEmpty ? nil : relative
+    }
+
+    func isIgnored(url: URL, in directoryURL: URL, fallbackWhenUnchecked: Bool = false) -> Bool {
+        guard let relative = relativePath(for: url) else { return false }
+        if GitIgnoreChecker.isGitMetadataPath(relative) { return true }
+        let dirPath = directoryURL.path
+        if let ignored = ignoredByDirectory[dirPath] {
+            return ignored.contains(relative)
+        }
+        return fallbackWhenUnchecked
+    }
+
+    /// Stößt bei Bedarf die Hintergrund-Prüfung für die direkten Kinder eines
+    /// Ordners an. Darf im View-Body aufgerufen werden: keine Platten-I/O und
+    /// keine synchrone `@Published`-Mutation.
+    func ensureChecked(directory: URL, children: [FileTreeNode]) {
+        let dirPath = directory.path
+        let relativePaths = children.compactMap { relativePath(for: $0.url) }
+            .filter { !GitIgnoreChecker.isGitMetadataPath($0) }
+        latestRelativePaths[dirPath] = relativePaths
+
+        let desired = QuerySignature(generation: generation, relativePaths: relativePaths)
+        if checkedSignatures[dirPath] == desired || inFlightRequests[dirPath] != nil {
+            return
+        }
+        startCheck(dirPath: dirPath, relativePaths: relativePaths, expectedGeneration: generation)
+    }
+
+    /// Invalidiert alle bekannten Ebenen (z. B. nach FSEvents oder Git-Status-Update).
+    /// Bisherige Ergebnisse bleiben bis zur Antwort sichtbar.
+    func invalidateAll() {
+        generation &+= 1
+        let expected = generation
+        for (dirPath, relativePaths) in latestRelativePaths {
+            if inFlightRequests[dirPath] == nil {
+                startCheck(dirPath: dirPath, relativePaths: relativePaths, expectedGeneration: expected)
+            }
+        }
+    }
+
+    /// Verwirft alle Ergebnisse (z. B. wenn das Projekt kein Git-Repo mehr ist).
+    func clear() {
+        generation &+= 1
+        inFlightRequests.removeAll()
+        checkedSignatures.removeAll()
+        latestRelativePaths.removeAll()
+        if !ignoredByDirectory.isEmpty {
+            ignoredByDirectory.removeAll()
+        }
+    }
+
+    private func startCheck(dirPath: String, relativePaths: [String], expectedGeneration: Int) {
+        nextRequestID &+= 1
+        let requestID = nextRequestID
+        inFlightRequests[dirPath] = requestID
+        let deliver = deliverResult
+        if relativePaths.isEmpty {
+            deliver { [weak self] in
+                self?.finishCheck(dirPath: dirPath,
+                                  relativePaths: relativePaths,
+                                  expectedGeneration: expectedGeneration,
+                                  requestID: requestID,
+                                  ignored: [])
+            }
+            return
+        }
+        runCheck(relativePaths) { [weak self] ignored in
+            deliver {
+                self?.finishCheck(dirPath: dirPath,
+                                  relativePaths: relativePaths,
+                                  expectedGeneration: expectedGeneration,
+                                  requestID: requestID,
+                                  ignored: ignored)
+            }
+        }
+    }
+
+    private func finishCheck(dirPath: String,
+                             relativePaths: [String],
+                             expectedGeneration: Int,
+                             requestID: Int,
+                             ignored: Set<String>) {
+        // Veraltete Antwort (nach `clear()` oder überholter Anfrage) still verwerfen.
+        guard inFlightRequests[dirPath] == requestID else { return }
+        inFlightRequests.removeValue(forKey: dirPath)
+        guard let currentPaths = latestRelativePaths[dirPath] else { return }
+        if generation != expectedGeneration || currentPaths != relativePaths {
+            startCheck(dirPath: dirPath,
+                       relativePaths: currentPaths,
+                       expectedGeneration: generation)
+            return
+        }
+        checkedSignatures[dirPath] = QuerySignature(generation: expectedGeneration,
+                                                    relativePaths: relativePaths)
+        if ignoredByDirectory[dirPath] != ignored {
+            ignoredByDirectory[dirPath] = ignored
         }
     }
 }

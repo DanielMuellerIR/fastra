@@ -10,6 +10,19 @@ enum GitFileState: Equatable {
     case renamed      // umbenannt
     case conflicted   // Merge-Konflikt (beide Seiten geändert)
 
+    /// Vorrang bei Ordner-Rollups: schwerwiegendere Zustände (Konflikt,
+    /// gelöscht, geändert) überdecken unkritischere (hinzugefügt, unversioniert).
+    var folderPriority: Int {
+        switch self {
+        case .conflicted: return 5
+        case .deleted:    return 4
+        case .modified:   return 3
+        case .renamed:    return 3
+        case .added:      return 2
+        case .untracked:  return 1
+        }
+    }
+
     /// Einbuchstabiges Kürzel für die Seitenleiste (VS-Code-Sprache).
     var badge: String {
         switch self {
@@ -86,6 +99,117 @@ struct GitChange: Equatable, Identifiable {
     var directory: String { (path as NSString).deletingLastPathComponent }
 }
 
+/// Visueller Git-Zustand einer Zeile im Projekt-Dateibaum.
+enum GitTreeRowStyle: Equatable {
+    /// Getrackte bzw. reguläre Datei/Ordner (oder kein Git-Repository) → Primärtext.
+    case normal
+    /// Von `.gitignore` (oder `.git`-Metadaten) erfasst → gedämpftes Grau.
+    case ignored
+    /// Geänderter/unversionierter Eintrag bzw. Ordner mit solchen Kindern → Git-Farbe.
+    case state(GitFileState)
+
+    var gitState: GitFileState? {
+        if case .state(let state) = self { return state }
+        return nil
+    }
+
+    var isIgnored: Bool {
+        self == .ignored
+    }
+}
+
+/// Vorberechneter Ordner-Index aus `GitStatusSummary.entries`, damit
+/// Dateibaum-Zeilen in O(Tiefe) ohne wiederholten Scan gerendert werden.
+struct GitStatusDirectoryIndex: Equatable {
+    /// Höchstpriorisierter Zustand je Ordnerpfad (ohne abschließenden `/`).
+    var folderStates: [String: GitFileState] = [:]
+    /// Komplett unversionierte Ordner aus `? ordner/` (ohne abschließenden `/`).
+    var untrackedDirectories: Set<String> = []
+
+    init(entries: [String: GitFileState] = [:], changes: [GitChange] = []) {
+        for (rawPath, state) in entries {
+            if rawPath.hasSuffix("/") {
+                let directory = String(rawPath.dropLast())
+                guard !directory.isEmpty else { continue }
+                if state == .untracked {
+                    untrackedDirectories.insert(directory)
+                }
+                record(state, forFolderAndAncestorsOf: directory)
+            } else {
+                recordAncestors(of: rawPath, state: state)
+            }
+        }
+        // Nicht-UTF-8-Dateipfade fehlen in `entries`, ihre gültigen UTF-8-
+        // Elternordner sollen im Dateibaum trotzdem den Rollup-Status tragen.
+        for change in changes where change.actionPath == nil {
+            let state = Self.combinedState(for: change)
+            guard let state else { continue }
+            recordValidUTF8Ancestors(of: change.rawPath, state: state)
+        }
+    }
+
+    private static func combinedState(for change: GitChange) -> GitFileState? {
+        switch (change.staged, change.unstaged) {
+        case (let s?, let u?):
+            return s.folderPriority >= u.folderPriority ? s : u
+        case (let s?, nil):
+            return s
+        case (nil, let u?):
+            return u
+        case (nil, nil):
+            return nil
+        }
+    }
+
+    private mutating func recordValidUTF8Ancestors(of rawPath: Data, state: GitFileState) {
+        var slice = rawPath[...]
+        if slice.last == 0x2F { // '/'
+            slice = slice.dropLast()
+        }
+        while let slash = slice.lastIndex(of: 0x2F) {
+            slice = slice[..<slash]
+            guard !slice.isEmpty else { break }
+            if let folder = String(data: Data(slice), encoding: .utf8) {
+                record(state, forFolder: folder)
+            }
+        }
+    }
+
+    private mutating func record(_ state: GitFileState, forFolder folder: String) {
+        if let existing = folderStates[folder], existing.folderPriority >= state.folderPriority {
+            return
+        }
+        folderStates[folder] = state
+    }
+
+    private mutating func record(_ state: GitFileState, forFolderAndAncestorsOf folder: String) {
+        record(state, forFolder: folder)
+        recordAncestors(of: folder, state: state)
+    }
+
+    private mutating func recordAncestors(of path: String, state: GitFileState) {
+        var current = path[...]
+        while let slash = current.lastIndex(of: "/") {
+            current = current[..<slash]
+            guard !current.isEmpty else { break }
+            record(state, forFolder: String(current))
+        }
+    }
+
+    func hasUntrackedAncestor(for relativePath: String) -> Bool {
+        guard !untrackedDirectories.isEmpty else { return false }
+        var current = relativePath[...]
+        while let slash = current.lastIndex(of: "/") {
+            current = current[..<slash]
+            guard !current.isEmpty else { break }
+            if untrackedDirectories.contains(String(current)) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
 /// Zusammenfassung von `git status` für die UI: Branch, Ahead/Behind-Zähler
 /// und der Zustand je Datei (Pfad relativ zum Repo-Root, wie git ihn liefert).
 struct GitStatusSummary: Equatable {
@@ -100,10 +224,29 @@ struct GitStatusSummary: Equatable {
     var behind: Int
     /// Repo-relativer Pfad → kombinierter Zustand. Für die Einfärbung im
     /// Dateibaum (eine Datei erscheint höchstens einmal).
-    var entries: [String: GitFileState]
+    var entries: [String: GitFileState] {
+        didSet { directoryIndex = GitStatusDirectoryIndex(entries: entries, changes: changes) }
+    }
     /// Getrennte Index-/Working-Tree-Zustände für die Änderungen-Ansicht,
     /// in git-Reihenfolge.
-    var changes: [GitChange]
+    var changes: [GitChange] {
+        didSet { directoryIndex = GitStatusDirectoryIndex(entries: entries, changes: changes) }
+    }
+    private(set) var directoryIndex: GitStatusDirectoryIndex
+
+    init(branch: String?, isDetached: Bool, headOID: String?,
+         upstream: String?, ahead: Int, behind: Int,
+         entries: [String: GitFileState], changes: [GitChange]) {
+        self.branch = branch
+        self.isDetached = isDetached
+        self.headOID = headOID
+        self.upstream = upstream
+        self.ahead = ahead
+        self.behind = behind
+        self.entries = entries
+        self.changes = changes
+        self.directoryIndex = GitStatusDirectoryIndex(entries: entries, changes: changes)
+    }
 
     static let empty = GitStatusSummary(branch: nil, isDetached: false,
                                         headOID: nil, upstream: nil,
@@ -114,6 +257,142 @@ struct GitStatusSummary: Equatable {
     var stagedChanges: [GitChange] { changes.filter { $0.staged != nil } }
     /// Nicht bereitgestellte Änderungen (Working-Tree, inkl. untracked).
     var unstagedChanges: [GitChange] { changes.filter { $0.unstaged != nil } }
+
+    /// Git-Zustand einer einzelnen Datei (inkl. Vererbung aus `? ordner/`).
+    /// Ignorierte Dateien erben keinen `untracked`-Zustand von einem neuen Elternordner.
+    func fileState(forRelativePath relativePath: String, isIgnored: Bool = false) -> GitFileState? {
+        guard !relativePath.isEmpty else { return nil }
+        if let direct = entries[relativePath] { return direct }
+        if !isIgnored, directoryIndex.hasUntrackedAncestor(for: relativePath) {
+            return .untracked
+        }
+        return nil
+    }
+
+    /// Höchstpriorisierter Git-Zustand eines Ordners (direkt als Submodul oder
+    /// unversionierter Ordner bzw. über enthaltene geänderte/unversionierte Dateien).
+    func folderState(forRelativePath relativePath: String, isIgnored: Bool = false) -> GitFileState? {
+        let normalized = relativePath.hasSuffix("/") ? String(relativePath.dropLast()) : relativePath
+        guard !normalized.isEmpty else { return nil }
+        let rollup = directoryIndex.folderStates[normalized]
+        let direct = entries[normalized]
+        if let best = Self.higherPriority(rollup, direct) { return best }
+        if !isIgnored, directoryIndex.hasUntrackedAncestor(for: normalized) {
+            return .untracked
+        }
+        return nil
+    }
+
+    private static func higherPriority(_ a: GitFileState?, _ b: GitFileState?) -> GitFileState? {
+        switch (a, b) {
+        case (let lhs?, let rhs?):
+            return lhs.folderPriority >= rhs.folderPriority ? lhs : rhs
+        case (let lhs?, nil):
+            return lhs
+        case (nil, let rhs?):
+            return rhs
+        case (nil, nil):
+            return nil
+        }
+    }
+
+    /// Bestimmt die vollständige Darstellungsrolle einer Dateibaum-Zeile.
+    func treeRowStyle(forRelativePath relativePath: String,
+                      isDirectory: Bool,
+                      isIgnored: Bool = false) -> GitTreeRowStyle {
+        let effectivelyIgnored = isIgnored || GitIgnoreChecker.isGitMetadataPath(relativePath)
+        if isDirectory {
+            if let state = folderState(forRelativePath: relativePath, isIgnored: effectivelyIgnored) {
+                return .state(state)
+            }
+            return effectivelyIgnored ? .ignored : .normal
+        }
+        if let state = fileState(forRelativePath: relativePath, isIgnored: effectivelyIgnored) {
+            return .state(state)
+        }
+        return effectivelyIgnored ? .ignored : .normal
+    }
+}
+
+/// Prüft sichtbare Dateibaum-Einträge asynchron per `git check-ignore --stdin -z`.
+/// Bewusst ohne `--no-index`, damit explizit per `git add -f` getrackte Dateien
+/// nicht fälschlich als ignoriert erscheinen.
+enum GitIgnoreChecker {
+    static let arguments = [
+        "--no-optional-locks",
+        "--no-literal-pathspecs",
+        "check-ignore",
+        "--stdin",
+        "-z",
+    ]
+
+    /// `.git` und sein Inhalt werden von `check-ignore` nicht gemeldet, sollen
+    /// bei eingeblendeten versteckten Dateien aber wie ignorierte Metadaten wirken.
+    static func isGitMetadataPath(_ relativePath: String) -> Bool {
+        relativePath == ".git" || relativePath.hasPrefix(".git/")
+    }
+
+    /// Kodiert relative Pfade NUL-getrennt mit `./`-Präfix (schützt führende `:`).
+    static func encodeInput(relativePaths: [String]) -> Data {
+        var data = Data()
+        for path in relativePaths where !path.isEmpty && !isGitMetadataPath(path) {
+            data.append(contentsOf: "./".utf8)
+            data.append(contentsOf: path.utf8)
+            data.append(0)
+        }
+        return data
+    }
+
+    /// Parst die NUL-getrennte Ausgabe von `git check-ignore --stdin -z`.
+    static func parseOutput(_ output: Data) -> Set<String> {
+        var result: Set<String> = []
+        for record in output.split(separator: 0, omittingEmptySubsequences: true) {
+            guard var path = String(data: Data(record), encoding: .utf8), !path.isEmpty else {
+                continue
+            }
+            if path.hasPrefix("./") {
+                path.removeFirst(2)
+            }
+            if path.hasSuffix("/") {
+                path.removeLast()
+            }
+            if !path.isEmpty {
+                result.insert(path)
+            }
+        }
+        return result
+    }
+
+    /// Fragt Git asynchron, welche der übergebenen projekt-relativen Pfade ignoriert sind.
+    /// Exit 1 bedeutet „nichts ignoriert“ (kein Fehler); andere Fehler degradieren still auf leer.
+    static func checkIgnored(relativePaths: [String],
+                             in rootURL: URL,
+                             completion: @escaping @Sendable (Set<String>) -> Void) {
+        let input = encodeInput(relativePaths: relativePaths)
+        guard !input.isEmpty else {
+            completion([])
+            return
+        }
+        // Erstauflösung von `GitRunner.isAvailable` nie synchron im UI-Layout starten.
+        DispatchQueue.global(qos: .utility).async {
+            guard GitRunner.isAvailable else {
+                completion([])
+                return
+            }
+            var policy = GitExecutionPolicy.default
+            policy.timeout = 10
+            policy.standardInput = input
+            _ = GitRunner.runDetailed(arguments, in: rootURL,
+                                      outputLimit: .default, policy: policy) { outcome in
+                guard case .completed(let result) = outcome,
+                      result.ok, !result.stdoutWasTruncated else {
+                    completion([])
+                    return
+                }
+                completion(parseOutput(result.stdoutData))
+            }
+        }
+    }
 }
 
 /// Parst die NUL-getrennte Ausgabe von `git status --porcelain=v2 --branch -z`.
@@ -125,7 +404,7 @@ enum GitStatusParser {
     // und nimmt dafür kurz `index.lock`. Da Fastra Status parallel zu echten
     // Aktionen lädt, verbieten wir diesen rein optionalen Schreibzugriff.
     static let arguments = ["--no-optional-locks", "status", "--porcelain=v2",
-                            "--branch", "-z"]
+                            "--branch", "--untracked-files=normal", "-z"]
 
     /// Data ist hier wichtig: Ein Dateiname darf jedes Byte außer NUL enthalten.
     /// Erst nachdem NUL die Datensätze sicher getrennt hat, dekodieren wir die
@@ -133,6 +412,8 @@ enum GitStatusParser {
     /// statt den gesamten Statuslauf zu verwerfen.
     static func parse(_ output: Data) -> GitStatusSummary {
         var summary = GitStatusSummary.empty
+        var entries: [String: GitFileState] = [:]
+        var changes: [GitChange] = []
         let records = output.split(separator: 0, omittingEmptySubsequences: true)
         var index = 0
         while index < records.count {
@@ -142,22 +423,29 @@ enum GitStatusParser {
             case 35: // #
                 applyHeader(String(decoding: record, as: UTF8.self), to: &summary)
             case 49: // 1
-                applyOrdinary(record, to: &summary)
+                applyOrdinary(record, entries: &entries, changes: &changes)
             case 50: // 2
                 let original = index + 1 < records.count
                     ? Data(records[index + 1]) : nil
-                applyRenamed(record, originalPath: original, to: &summary)
+                applyRenamed(record, originalPath: original, entries: &entries, changes: &changes)
                 if original != nil { index += 1 }
             case 117: // u
-                applyUnmerged(record, to: &summary)
+                applyUnmerged(record, entries: &entries, changes: &changes)
             case 63: // ?
-                applyUntracked(record, to: &summary)
+                applyUntracked(record, entries: &entries, changes: &changes)
             default:
                 break
             }
             index += 1
         }
-        return summary
+        return GitStatusSummary(branch: summary.branch,
+                                isDetached: summary.isDetached,
+                                headOID: summary.headOID,
+                                upstream: summary.upstream,
+                                ahead: summary.ahead,
+                                behind: summary.behind,
+                                entries: entries,
+                                changes: changes)
     }
 
     private static func applyHeader(_ line: String, to summary: inout GitStatusSummary) {
@@ -179,55 +467,66 @@ enum GitStatusParser {
         }
     }
 
-    private static func applyOrdinary(_ record: Data, to summary: inout GitStatusSummary) {
+    private static func applyOrdinary(_ record: Data,
+                                      entries: inout [String: GitFileState],
+                                      changes: inout [GitChange]) {
         let fields = record.split(separator: 32, maxSplits: 8,
                                   omittingEmptySubsequences: false)
         guard fields.count == 9 else { return }
         append(xy: String(decoding: fields[1], as: UTF8.self),
-               rawPath: Data(fields[8]), rawOriginalPath: nil, to: &summary)
+               rawPath: Data(fields[8]), rawOriginalPath: nil,
+               entries: &entries, changes: &changes)
     }
 
     private static func applyRenamed(_ record: Data, originalPath: Data?,
-                                     to summary: inout GitStatusSummary) {
+                                     entries: inout [String: GitFileState],
+                                     changes: inout [GitChange]) {
         let fields = record.split(separator: 32, maxSplits: 9,
                                   omittingEmptySubsequences: false)
         guard fields.count == 10 else { return }
         append(xy: String(decoding: fields[1], as: UTF8.self),
-               rawPath: Data(fields[9]), rawOriginalPath: originalPath, to: &summary)
+               rawPath: Data(fields[9]), rawOriginalPath: originalPath,
+               entries: &entries, changes: &changes)
     }
 
-    private static func applyUnmerged(_ record: Data, to summary: inout GitStatusSummary) {
+    private static func applyUnmerged(_ record: Data,
+                                      entries: inout [String: GitFileState],
+                                      changes: inout [GitChange]) {
         let fields = record.split(separator: 32, maxSplits: 10,
                                   omittingEmptySubsequences: false)
         guard fields.count == 11 else { return }
         append(xy: String(decoding: fields[1], as: UTF8.self),
-               rawPath: Data(fields[10]), rawOriginalPath: nil, to: &summary)
+               rawPath: Data(fields[10]), rawOriginalPath: nil,
+               entries: &entries, changes: &changes)
     }
 
-    private static func applyUntracked(_ record: Data, to summary: inout GitStatusSummary) {
+    private static func applyUntracked(_ record: Data,
+                                       entries: inout [String: GitFileState],
+                                       changes: inout [GitChange]) {
         let fields = record.split(separator: 32, maxSplits: 1,
                                   omittingEmptySubsequences: false)
         guard fields.count == 2 else { return }
         let rawPath = Data(fields[1])
         guard !rawPath.isEmpty else { return }
         if let path = String(data: rawPath, encoding: .utf8) {
-            summary.entries[path] = .untracked
+            entries[path] = .untracked
         }
-        summary.changes.append(GitChange(rawPath: rawPath, staged: nil,
-                                        unstaged: .untracked))
+        changes.append(GitChange(rawPath: rawPath, staged: nil,
+                                 unstaged: .untracked))
     }
 
     private static func append(xy: String, rawPath: Data, rawOriginalPath: Data?,
-                               to summary: inout GitStatusSummary) {
+                               entries: inout [String: GitFileState],
+                               changes: inout [GitChange]) {
         let characters = Array(xy)
         guard characters.count == 2, !rawPath.isEmpty else { return }
         let x = characters[0]
         let y = characters[1]
         if let path = String(data: rawPath, encoding: .utf8) {
-            summary.entries[path] = state(x: x, y: y)
+            entries[path] = state(x: x, y: y)
         }
-        summary.changes.append(change(x: x, y: y, rawPath: rawPath,
-                                     rawOriginalPath: rawOriginalPath))
+        changes.append(change(x: x, y: y, rawPath: rawPath,
+                              rawOriginalPath: rawOriginalPath))
     }
 
     /// Zerlegt die zwei Porcelain-Zeichen in getrennten Index-/Working-Tree-
