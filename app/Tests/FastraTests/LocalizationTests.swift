@@ -19,6 +19,47 @@ struct LocalizationTests {
         #expect(L10n.format("Zeile %ld · Spalte %ld", language: "en", 12, 4)
                 == "Line 12 · Column 4")
         #expect(L10n.string("demo.contacts", language: "en").contains("# Address Book"))
+        let englishContacts = L10n.string("demo.contacts", language: "en")
+        #expect(!englishContacts.lowercased().contains("mustermann"))
+        #expect(!englishContacts.contains("presse@"))
+        #expect(englishContacts.range(of: #"[äöüÄÖÜß]"#, options: .regularExpression) == nil)
+    }
+
+    @Test("Formatter-, tool4d-Framing-, Git- und Ripgrep-Fehler sind englisch übersetzt")
+    func formatterLspGitAndRipgrepErrors() throws {
+        let keys = [
+            "Dieses Dateiformat kann Fastra nicht formatieren.",
+            "Das ausgewählte JSON ist ungültig und wurde nicht verändert.",
+            "Das ausgewählte XML ist ungültig und wurde nicht verändert.",
+            "Der Language-Server sendete einen JSON-RPC-Header ohne Content-Length.",
+            "Der Language-Server sendete eine ungültige JSON-RPC-Nachrichtenlänge.",
+            "Der Language-Server sendete eine unerwartet große Diagnose-Nachricht.",
+            "Branchname",
+            "Fetch-Ziel",
+            "Git-Identität",
+            "Git-Vorgang",
+            "Push-Ziel",
+            "Ungültige rev-list-Zähler",
+            "stderr gekürzt",
+            "ripgrep lieferte kein Prozessergebnis",
+            "ripgrep lieferte einen ungültigen UTF-8-Pfad",
+        ]
+        for key in keys {
+            let translated = L10n.string(key, language: "en")
+            #expect(translated != key, "Englische Übersetzung fehlt: \(key)")
+        }
+        #expect(L10n.format("Push-Ziel %@", language: "en", "origin") == "Push Target origin")
+
+        let infoPlistURL = try #require(
+            AppResources.bundle.url(forResource: "InfoPlist", withExtension: "strings",
+                                    subdirectory: nil, localization: "en")
+                ?? AppResources.bundle.url(forResource: "en", withExtension: "lproj")?
+                    .appendingPathComponent("InfoPlist.strings")
+        )
+        let infoStrings = try #require(NSDictionary(contentsOf: infoPlistURL) as? [String: String])
+        let localNetwork = try #require(infoStrings["NSLocalNetworkUsageDescription"])
+        #expect(!localNetwork.isEmpty)
+        #expect(localNetwork.contains("Git remotes"))
     }
 
     @Test("Alle sichtbaren Enum-Werte besitzen eine englische Übersetzung")

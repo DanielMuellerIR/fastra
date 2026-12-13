@@ -1111,7 +1111,8 @@ extension Workspace {
 
     private func presentMissingPushTarget(_ failure: GitPushTargetResolutionFailure?) {
         if let failure {
-            let label = failure.remote.map { "Push-Ziel \($0)" } ?? "Push-Ziel"
+            let label = failure.remote.map { L10n.format("Push-Ziel %@", $0) }
+                ?? L10n.string("Push-Ziel")
             if case .completed(let result) = failure.outcome {
                 self.gitInteraction.presentGitError(label: label, result: result)
             } else {

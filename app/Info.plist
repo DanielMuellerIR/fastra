@@ -79,11 +79,11 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.243.74</string>
+	<string>1.243.75</string>
 	<key>CFBundleVersion</key>
-	<string>620</string>
+	<string>621</string>
 	<key>FastraVersionDate</key>
-	<string>2026-12-12</string>
+	<string>2026-12-13</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
@@ -91,7 +91,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Fastra ruft für Projekte mit einem Git-Remote im lokalen Netzwerk den aktuellen Stand ab. Ohne diese Erlaubnis funktionieren nur Remotes im Internet.</string>
+	<string>Fastra ruft für Projekte mit einem Git-Remote im lokalen Netzwerk den aktuellen Stand ab. Ohne diese Erlaubnis kann Fastra nicht auf Git-Remotes im lokalen Netzwerk zugreifen.</string>
 	<key>SUAllowsAutomaticUpdates</key>
 	<false/>
 	<key>SUAutomaticallyUpdate</key>

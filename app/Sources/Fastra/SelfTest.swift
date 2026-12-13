@@ -17808,9 +17808,16 @@ enum SelfTest {
         let scope = english.localizedString(forKey: "Suchbereich",
                                             value: "Suchbereich", table: nil)
         let infoURL = lproj.appendingPathComponent("InfoPlist.strings")
-        guard scope == "Search Scope", FileManager.default.fileExists(atPath: infoURL.path) else {
+        let localNetwork = english.localizedString(forKey: "NSLocalNetworkUsageDescription",
+                                                   value: "", table: "InfoPlist")
+        let hasLocalNetwork = !localNetwork.isEmpty
+            && localNetwork != "NSLocalNetworkUsageDescription"
+        guard scope == "Search Scope",
+              FileManager.default.fileExists(atPath: infoURL.path),
+              hasLocalNetwork else {
             finish(false, "Haupt-Bundle unvollständig: Suchbereich=\(scope), "
-                + "InfoPlist=\(FileManager.default.fileExists(atPath: infoURL.path))")
+                + "InfoPlist=\(FileManager.default.fileExists(atPath: infoURL.path)), "
+                + "LocalNetwork=\(hasLocalNetwork)")
         }
         guard L10n.string("Abbrechen", language: "en") == "Cancel" else {
             finish(false, "SwiftPM-Modulbundle löst Englisch nicht auf")

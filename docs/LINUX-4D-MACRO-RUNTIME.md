@@ -1,12 +1,15 @@
 # 4D-Makros unter Linux
 
+**🌐 Sprache / Language:** [English](LINUX-4D-MACRO-RUNTIME.en.md) · [Deutsch](LINUX-4D-MACRO-RUNTIME.md)
+
 Textmakros und die vier erkannten Varianten von `MAO_MethodeKomplettierenNeu`
 verwenden den vorhandenen Makrokatalog. Textmakros benötigen keine Runtime.
 Runtime-Makros benötigen eine vom Nutzer bereitgestellte Linux-Version von Tool4D
 mit benachbartem `Resources`-Verzeichnis sowie ein Engine-Projekt mit
 `Sources/Methods/MacroRun.4dm`. Fastra lädt keine Runtime herunter. Die Auswahl von
-Runtime und Engine-Projekt führt keinen fremden Code aus. Erst der sichtbare Knopf
-„Vorschau vorbereiten“ startet einen Makrolauf. Die Auswahl wird zusammen mit den
+Runtime und Engine-Projekt führt keinen fremden Code aus. Erst das ausdrückliche
+Vorbereiten einer Vorschau über „Vorschau vorbereiten“, ein Makrokürzel oder
+Strg+Eingabe startet einen Makrolauf. Die Auswahl wird zusammen mit den
 Makroquellen in der XDG-Konfiguration gespeichert. Alle vier Auswahlfelder und
 Reset teilen eine serielle Schreibqueue. Jeder Auftrag liest den aktuellen
 Diskstand, ändert ausschließlich sein beauftragtes Feld und speichert atomar.
@@ -35,13 +38,16 @@ Methodenname wird abgewiesen; er darf keine zusätzliche Parametergrenze erzeuge
 Ausschließlich `<output>.status` entscheidet über das fachliche Ergebnis:
 `OK` benötigt einen nicht leeren Ergebnistext, `UNVERAENDERT` bedeutet keine
 Änderung, und `FEHLER …` liefert den erklärenden Fehlertext. Exit 0 allein ist
-kein Erfolgsbeleg; ein anderer Exitcode entwertet einen vollständig geschriebenen
-Status nicht. Fehlender, leerer oder unbekannter Status wird abgewiesen.
-Ergebnis- und Statusdateien müssen reguläre, gültige UTF-8-Dateien sein; Symlinks,
-FIFOs und abgeschnittene Ergebnisse werden nicht übernommen. Ein UTF-8-BOM wird
-wie beim Foundation-Dateileser entfernt. Der Ergebnistext wird auf LF normalisiert.
-Ein Timeout, Prozessabbruch oder überschrittenes Prozessausgabelimit liefert auch
-bei einer vorher geschriebenen OK-Datei keine übernehmbare Vorschau.
+kein Erfolgsbeleg; ein regulärer anderer Exitcode entwertet einen vollständig
+geschriebenen Status nicht. Fehlender, leerer oder unbekannter Status wird
+abgewiesen. Ergebnis- und Statusdateien müssen reguläre, gültige UTF-8-Dateien
+innerhalb ihrer Bytegrenzen sein; Symlinks, FIFOs, zu große Dateien sowie
+Dateien, bei denen die gelesene Bytezahl von der anfänglich ermittelten
+Dateigröße abweicht, werden abgewiesen. Ein UTF-8-BOM
+wird wie beim Foundation-Dateileser entfernt. Der Ergebnistext wird auf LF
+normalisiert. Ein Timeout, Abbruch, Signalabbruch oder überschrittenes
+Prozessausgabelimit liefert auch bei einer vorher geschriebenen OK-Datei keine
+übernehmbare Vorschau.
 
 Vor dem Lauf entfernt der vorhandene Tokenkern die 4D-Suffixe aus dem sichtbaren
 Editorpuffer. Danach stellt derselbe Scanner gelernte Befehls-/Konstantensuffixe
@@ -115,22 +121,37 @@ OK-Protokoll umgeht diese Texteditorgrenze nicht.
 - Editorquelle: 4 MiB UTF-8; der vorhandene Tokenscanner hat ebenfalls 4 MiB
   Quellgrenze. Ergebnisdatei: höchstens 8 MiB; größere Ergebnisse werden vor der
   Rücktokenisierung abgewiesen, oberhalb der Tokenquellgrenze ebenfalls erklärt.
-- Status: 16 KiB; stdout/stderr von Tool4D: jeweils 32 KiB. Worker-JSON: 32 MiB.
+- Status: 16 KiB; stdout/stderr von Tool4D: jeweils 32 KiB. Worker-JSON:
+  höchstens 8 MiB für die Anfrage an den Worker, höchstens 32 MiB für die
+  Antwort.
 - Enginekopie: 32 MiB je Datei, 256 MiB insgesamt, 16.384 Einträge und Tiefe 32.
 - Tool4D: 60 Sekunden, äußere Workerreserve 5 Sekunden; 60 CPU-Sekunden,
   3 GiB virtueller Speicher, 8 MiB maximale geschriebene Datei, 128 Deskriptoren.
 - Vollständige gerenderte Diffansicht: 4 MiB für beide Seiten zusammen.
 
 Gezielte Tests sind `cargo test -p fastra-core --test four_d_macro_tokens
---test four_d_transform` und `cargo test -p fastra-linux four_d_macro_runtime::tests`.
-Der native Debug-Selbsttest `FASTRA_4D_MACRO_RUNTIME_SELFTEST=1` verlangt eine
-isolierte Anzeige (`FASTRA_ISOLATED_DISPLAY=1`), ein ausschließlich synthetisches
-Fixtureverzeichnis (`FASTRA_MACRO_FIXTURE`) und das synthetische Prüftool
-(`FASTRA_MACRO_TEST_TOOL`). Er prüft fehlende Konfiguration, echten isolierten
-Runtime-Start, gelernte Rücktokenisierung, sichtbaren Diff, stale-Apply-Sperre,
-ein Undo sowie den Abbruch bei Projekt A → B → A. `FASTRA_TOOL_SCREENSHOTS`
-und `FASTRA_TOOL_WIDTH` liefern die vorhandenen nativen DE/EN-Aufnahmen.
-Die LSP-Regressionssuite bleibt separat erforderlich, sobald ihr Ausführungspfad
+--test four_d_transform` und `cargo test -p fastra-four-d-runtime --lib
+macro_run::tests`. Für den nativen Debug-Selbsttest
+(`FASTRA_4D_MACRO_RUNTIME_SELFTEST=1`) ist der vorgesehene Runner
+`linux/test.sh macro-runtime` zu verwenden: Er legt eigene temporäre `HOME`- und
+XDG-Verzeichnisse an und setzt das synthetische Fixtureverzeichnis
+(`FASTRA_MACRO_FIXTURE`). Eine isolierte Anzeige (`DISPLAY`,
+`FASTRA_ISOLATED_DISPLAY=1`), `FASTRA_UI_TEST_ROOT` und das synthetische
+Prüftool (`FASTRA_MACRO_TEST_TOOL`) müssen vorab in der Umgebung bereitstehen.
+Außerdem müssen die ICU-78.3-Laufzeitbibliotheken (`libicuuc.so.78.3`,
+`libicui18n.so.78.3`, `libicudata.so.78.3`) samt ihrer zugehörigen SONAME-Symlinks
+(`libicuuc.so.78`, `libicui18n.so.78`, `libicudata.so.78`) im Geschwisterverzeichnis
+`lib/` neben `debug/` (also unter `${CARGO_TARGET_DIR:-target}/lib`) bereitliegen, da
+`linux/test.sh` das Debug-Binary startet, der Worker die ICU-Bibliotheken dort
+erwartet und `linux/common.sh` nur `PKG_CONFIG_PATH` und `LD_LIBRARY_PATH` setzt.
+`FASTRA_4D_MACRO_RUNTIME_SELFTEST=1` nicht gegen ein echtes Benutzer-XDG-Profil
+starten, da der Test `Runtime.xml` schreibt und die gespeicherte Runtime- und
+Engine-Auswahl in `4d-macros.json` dauerhaft überschreibt, ohne den
+ursprünglichen Zustand wiederherzustellen. Er prüft fehlende Konfiguration, echten isolierten Runtime-Start,
+gelernte Rücktokenisierung, sichtbaren Diff, stale-Apply-Sperre, ein Undo sowie
+den Abbruch bei Projekt A → B → A. `FASTRA_TOOL_SCREENSHOTS` und
+`FASTRA_TOOL_WIDTH` liefern die vorhandenen nativen DE/EN-Aufnahmen. Die
+LSP-Regressionssuite bleibt separat erforderlich, sobald ihr Ausführungspfad
 geändert wird.
 
 ## Aufruferidentität

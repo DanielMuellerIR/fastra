@@ -1,5 +1,7 @@
 # 4D-Textmakros unter Linux
 
+**🌐 Sprache / Language:** [English](FOUR-D-MACROS.en.md) · [Deutsch](FOUR-D-MACROS.md)
+
 Über **Werkzeuge → 4D-Makros …** öffnet Fastra den lokalen Macros-v2-Katalog
 für den aktiven, editierbaren `.4dm`-Tab. Normale Textmakros benötigen kein
 Tool4D. Der Katalog lässt sich nach Quelle und Namen filtern. **Neu laden**
@@ -25,10 +27,17 @@ zur Basissprache zurück, anschließend auf Deutsch, Englisch und den ersten
 vorhandenen Sprachordner. Linux durchsucht keine macOS-Library-Verzeichnisse.
 
 Die Auswahl wird atomar in `$XDG_CONFIG_HOME/fastra/4d-macros.json` beziehungsweise
-`$HOME/.config/fastra/4d-macros.json` gespeichert. **XDG-Vorgaben** setzt beide
-zusätzlichen Ordnerwahlen zurück. Symbolische Links und Spezialdateien werden beim Lesen
-nicht verfolgt. Ein defekter Fundort wird gemeldet; andere lesbare Quellen
-bleiben verfügbar. Ein ausgeschöpftes Gesamtbudget verweigert den Katalog,
+`$HOME/.config/fastra/4d-macros.json` gespeichert. **XDG-Vorgaben** setzt alle
+vier gespeicherten Einstellungen (Eigene Makros, 4D-Ordner, Tool4D-Runtime und
+Engine-Projekt) zurück. Explizite Komponentenpfade aus `dependencies.json`
+werden vorab kanonisiert; beim Öffnen der Makrodateien und -ordner während des
+Lesens werden symbolische Links und Spezialdateien nicht verfolgt. Fehlende
+optionale Suchverzeichnisse werden übersprungen; nicht auflösbare explizite
+Komponentenpfade aus `dependencies.json` sowie erkannte Lesefehler in
+zugänglichen Quellen werden gemeldet, während andere lesbare Quellen verfügbar
+bleiben. Bei unveränderten XML-Fingerprints liefert der Katalog-Cache den
+vorherigen Stand samt früheren Quellmeldungen; **Neu laden** erzwingt nach
+Änderungen an `dependencies.json` garantiert aktuelle Quellmeldungen. Ein ausgeschöpftes Gesamtbudget verweigert den Katalog,
 statt eine unbemerkt abgeschnittene Auswahl anzubieten.
 
 ## Vorschau und Übernahme
@@ -55,9 +64,9 @@ bleiben unterscheidbar vom normalen Textmakro. BOM/XML-Signatur und explizite
 XML-Encodingangaben bestimmen die Dekodierung; ungültiges UTF-8 wird nicht
 als andere Kodierung geraten.
 
-Ein Namenssuffix ` /x` bietet Ctrl+X an. Der erste Eintrag gewinnt bei doppelten
+Ein Namenssuffix ` /#` bietet Strg+# an. Der erste Eintrag gewinnt bei doppelten
 Makrotasten. Zentrale App- und Editorbefehle bleiben reserviert, darunter
-Ctrl+O/L/S/P/Q/W/N/F/G/H und die üblichen Bearbeitungstasten. Alt-, Super- und
+Ctrl+O/L/S/P/Q/W/N/F/G/H und die üblichen Bearbeitungstasten (etwa Strg+X/C/V/Z). Alt-, Super- und
 Meta-Kombinationen werden nicht von Makros übernommen. Ein Makrokürzel öffnet
 dieselbe vollständige Vorschau wie die Mausbedienung.
 

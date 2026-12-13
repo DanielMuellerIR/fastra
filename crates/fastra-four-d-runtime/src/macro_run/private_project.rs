@@ -33,7 +33,12 @@ fn open_at(parent: &fs::File, name: &OsStr, directory: bool) -> Result<fs::File,
         )
     };
     if fd < 0 {
-        Err(io(std::io::Error::last_os_error()))
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ELOOP) {
+            Err("Engine copy accepts only regular files and real directories; symlinks and special files are unsupported".into())
+        } else {
+            Err(io(error))
+        }
     } else {
         Ok(unsafe { fs::File::from_raw_fd(fd) })
     }

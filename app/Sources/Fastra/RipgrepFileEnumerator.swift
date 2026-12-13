@@ -81,7 +81,7 @@ enum RipgrepFileEnumerator {
             if shouldCancel() { token.cancel() }
         }
         guard let result = outcome.take() else {
-            throw Failure.captureFailed("ripgrep lieferte kein Prozessergebnis")
+            throw Failure.captureFailed(L10n.string("ripgrep lieferte kein Prozessergebnis"))
         }
         switch result {
         case .cancelled:
@@ -109,14 +109,15 @@ enum RipgrepFileEnumerator {
                 var message = processResult.stderr
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if processResult.stderrWasTruncated {
-                    message += message.isEmpty ? "stderr gekürzt" : "\n… stderr gekürzt"
+                    let truncated = L10n.string("stderr gekürzt")
+                    message += message.isEmpty ? truncated : "\n… " + truncated
                 }
                 throw Failure.failed(message)
             }
             var urls: [URL] = []
             for bytes in processResult.stdoutData.split(separator: 0) {
                 guard let path = String(bytes: bytes, encoding: .utf8) else {
-                    throw Failure.captureFailed("ripgrep lieferte einen ungültigen UTF-8-Pfad")
+                    throw Failure.captureFailed(L10n.string("ripgrep lieferte einen ungültigen UTF-8-Pfad"))
                 }
                 urls.append(URL(fileURLWithPath: path))
             }

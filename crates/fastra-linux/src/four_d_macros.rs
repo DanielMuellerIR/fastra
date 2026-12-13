@@ -103,6 +103,40 @@ fn capability_text(m: &Macro, lang: Language) -> String {
         }
     }
 }
+fn macro_core_error(lang: Language, error: core::Error) -> String {
+    match error {
+        core::Error::Cancelled => lang.text("Abgebrochen.", "Cancelled.").into(),
+        core::Error::InvalidRange => lang
+            .text(
+                "Ungültige Textauswahl für das Makro.",
+                "Invalid text selection for the macro.",
+            )
+            .into(),
+        core::Error::Locale => lang
+            .text(
+                "Datum oder Uhrzeit konnte für das Gebietsschema nicht formatiert werden.",
+                "Date or time could not be formatted for the locale.",
+            )
+            .into(),
+        core::Error::Limit("expanded macro bytes") => lang
+            .text("Makro-Ergebnisgrenze: 8 MiB", "Macro result limit: 8 MiB")
+            .into(),
+        core::Error::Limit(_) => lang
+            .text(
+                "Eine sichere Makro-Grenze wurde überschritten.",
+                "A safe macro limit was exceeded.",
+            )
+            .into(),
+        core::Error::Unsupported(reason) => format!(
+            "{} ({reason})",
+            lang.text("Makro wird nicht unterstützt.", "Macro is not supported.")
+        ),
+        core::Error::Xml(detail) => format!(
+            "{}: {detail}",
+            lang.text("Ungültige Makro-XML", "Invalid macro XML")
+        ),
+    }
+}
 fn macro_details(m: &Macro, lang: Language) -> String {
     let mut text = format!(
         "{}\n{}\n\n{}\n\n",
@@ -564,7 +598,13 @@ impl State {
             move || {
                 let millis = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map_err(|e| e.to_string())?
+                    .map_err(|_| {
+                        lang.text(
+                            "Systemzeit liegt vor der Unix-Epoche.",
+                            "System time is before the Unix epoch.",
+                        )
+                        .to_string()
+                    })?
                     .as_millis() as f64;
                 let locale = std::env::var("LC_ALL")
                     .or_else(|_| std::env::var("LC_TIME"))
@@ -581,14 +621,14 @@ impl State {
                         continue;
                     }
                     *s = core::date_time(millis, &locale, "", false, i as u8)
-                        .map_err(|e| format!("{e:?}"))?;
+                        .map_err(|e| macro_core_error(lang, e))?;
                 }
                 for (i, s) in times.iter_mut().enumerate() {
                     if !m.parts.contains(&core::Part::Time(i as i64)) {
                         continue;
                     }
                     *s = core::date_time(millis, &locale, "", true, i as u8)
-                        .map_err(|e| format!("{e:?}"))?;
+                        .map_err(|e| macro_core_error(lang, e))?;
                 }
                 let method = if m.parts.contains(&core::Part::MethodName) {
                     core::normalized_method_name(
@@ -596,15 +636,25 @@ impl State {
                             .path
                             .file_name()
                             .and_then(|n| n.to_str())
-                            .ok_or("UTF-8 method filename required for <method_name/>")?,
+                            .ok_or_else(|| {
+                                lang.text(
+                                    "Für <method_name/> ist ein UTF-8-Methodendateiname erforderlich",
+                                    "UTF-8 method filename required for <method_name/>",
+                                )
+                                .to_string()
+                            })?,
                     )
                 } else {
                     String::new()
                 };
                 let user = if m.parts.contains(&core::Part::UserOS) {
-                    glib::user_name()
-                        .into_string()
-                        .map_err(|_| "Operating-system username is not UTF-8")?
+                    glib::user_name().into_string().map_err(|_| {
+                        lang.text(
+                            "Der Betriebssystem-Benutzername ist kein gültiges UTF-8",
+                            "Operating-system username is not UTF-8",
+                        )
+                        .to_string()
+                    })?
                 } else {
                     String::new()
                 };
@@ -621,10 +671,12 @@ impl State {
                     core::Limits::default(),
                     &cancel,
                 )
-                .map_err(|e| format!("{e:?}"))?;
+                .map_err(|e| macro_core_error(lang, e))?;
                 let total = text.len() - (end - start) + insertion.text.len();
                 if total > core::Limits::default().output_bytes {
-                    return Err("Macro result limit: 8 MiB".into());
+                    return Err(lang
+                        .text("Makro-Ergebnisgrenze: 8 MiB", "Macro result limit: 8 MiB")
+                        .into());
                 }
                 let mut result = String::with_capacity(total);
                 result.push_str(&text[..start]);
@@ -643,13 +695,21 @@ impl State {
                     caret_chars += 1;
                 }
                 if consumed != caret_units {
-                    return Err("Invalid macro caret boundary".into());
+                    return Err(lang
+                        .text(
+                            "Ungültige Makro-Caret-Grenze",
+                            "Invalid macro caret boundary",
+                        )
+                        .into());
                 }
                 let caret = owner
                     .selection
                     .0
                     .checked_add(caret_chars)
-                    .ok_or("Macro caret overflow")?;
+                    .ok_or_else(|| {
+                        lang.text("Makro-Caret-Überlauf", "Macro caret overflow")
+                            .to_string()
+                    })?;
                 runtime::build_preview(
                     owner,
                     text,
@@ -689,10 +749,10 @@ impl State {
                         state.notebook.set_current_page(Some(1));
                         state.status.set_text(lang.text("Vollständigen Diff prüfen. Erst Übernehmen ändert den gebundenen Editor.","Review the complete diff. Only Apply changes the bound editor."));
                     }
-                    Err(e) => state.status.set_text(&format!(
+                    Err(e) => state.status.set_text(&runtime::sanitize_gtk_text(format!(
                         "{}: {e}",
                         lang.text("Keine Änderung", "No change")
-                    )),
+                    ))),
                 }
             },
         );

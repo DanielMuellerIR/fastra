@@ -24,9 +24,12 @@ enum DocumentFormatterError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .unsupportedFormat: return "Dieses Dateiformat kann Fastra nicht formatieren."
-        case .invalidJSON: return "Das ausgewählte JSON ist ungültig und wurde nicht verändert."
-        case .invalidXML: return "Das ausgewählte XML ist ungültig und wurde nicht verändert."
+        case .unsupportedFormat:
+            return L10n.string("Dieses Dateiformat kann Fastra nicht formatieren.")
+        case .invalidJSON:
+            return L10n.string("Das ausgewählte JSON ist ungültig und wurde nicht verändert.")
+        case .invalidXML:
+            return L10n.string("Das ausgewählte XML ist ungültig und wurde nicht verändert.")
         }
     }
 }

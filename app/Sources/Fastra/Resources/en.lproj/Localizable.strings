@@ -566,7 +566,7 @@
 "⌘F  Suchen" = "⌘F  Find";
 "Demo · noch nicht gespeichert" = "Demo · not saved yet";
 "noch nicht gespeichert" = "not saved yet";
-"demo.contacts" = "# Address Book — Team Q2\n\n## Sales\n\n- Anna Huber — anna.huber@gmail.com — Phone 030/12345\n- Max Mustermann — max@mustermann-firma.de — Phone 040/67890\n- Lisa Schäfer — lisa.schaefer@gmx.de — Phone 089/13579\n- Tom Mendel — tmendel@yahoo.com — Phone 040/24680\n- Petra Lang — petra.lang@web.de\n\n## Support\n\n- support@example.com — Main inbox\n- billing@example.com — Accounting\n- admin@example.de — Administration\n\n## Marketing\n\n- newsletter@example.com\n- presse@example.com";
+"demo.contacts" = "# Address Book — Team Q2\n\n## Sales\n\n- Anna Carter — anna.carter@example.com — Phone 555-0101\n- Alex Morgan — alex.morgan@example.org — Phone 555-0102\n- Lisa Parker — lisa.parker@example.net — Phone 555-0103\n- Tom Reed — tom.reed@example.com — Phone 555-0104\n- Maya Patel — maya.patel@example.org\n\n## Support\n\n- support@example.com — Main inbox\n- billing@example.com — Accounting\n- admin@example.com — Administration\n\n## Marketing\n\n- newsletter@example.com\n- press@example.com";
 "demo.placeholder.%@" = "// File: %@\n\nThis is a placeholder. The real editor (CodeEditSourceEditor + tree-sitter) is integrated in phase 2.";
 "Commit %@ anzeigen (git show)" = "Show commit %@ (git show)";
 "Z %@ · Sp %@" = "Ln %@ · Col %@";
@@ -2640,3 +2640,19 @@
 "Öffne den Index-Diff für jede Datei." = "Open the index diff for each file.";
 
 "Die Freigabevorschau ist auf %ld Trefferdateien begrenzt. Verfeinere die Suche." = "The approval preview is limited to %ld matching files. Refine the search.";
+
+"Dieses Dateiformat kann Fastra nicht formatieren." = "Fastra cannot format this file format.";
+"Das ausgewählte JSON ist ungültig und wurde nicht verändert." = "The selected JSON is invalid and was not modified.";
+"Das ausgewählte XML ist ungültig und wurde nicht verändert." = "The selected XML is invalid and was not modified.";
+"Der Language-Server sendete einen JSON-RPC-Header ohne Content-Length." = "The language server sent a JSON-RPC header without Content-Length.";
+"Der Language-Server sendete eine ungültige JSON-RPC-Nachrichtenlänge." = "The language server sent an invalid JSON-RPC message length.";
+"Der Language-Server sendete eine unerwartet große Diagnose-Nachricht." = "The language server sent an unexpectedly large diagnostic message.";
+"Branchname" = "Branch Name";
+"Fetch-Ziel" = "Fetch Target";
+"Git-Identität" = "Git Identity";
+"Git-Vorgang" = "Git Operation";
+"Push-Ziel %@" = "Push Target %@";
+"Ungültige rev-list-Zähler" = "Invalid rev-list counters";
+"stderr gekürzt" = "stderr truncated";
+"ripgrep lieferte kein Prozessergebnis" = "ripgrep returned no process result";
+"ripgrep lieferte einen ungültigen UTF-8-Pfad" = "ripgrep returned an invalid UTF-8 path";

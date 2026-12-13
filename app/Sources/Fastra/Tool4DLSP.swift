@@ -31,11 +31,11 @@ enum Tool4DJSONRPCFraming {
         var errorDescription: String? {
             switch self {
             case .missingContentLength:
-                return "Der Language-Server sendete einen JSON-RPC-Header ohne Content-Length."
+                return L10n.string("Der Language-Server sendete einen JSON-RPC-Header ohne Content-Length.")
             case .invalidContentLength:
-                return "Der Language-Server sendete eine ungültige JSON-RPC-Nachrichtenlänge."
+                return L10n.string("Der Language-Server sendete eine ungültige JSON-RPC-Nachrichtenlänge.")
             case .bodyTooLarge:
-                return "Der Language-Server sendete eine unerwartet große Diagnose-Nachricht."
+                return L10n.string("Der Language-Server sendete eine unerwartet große Diagnose-Nachricht.")
             }
         }
     }

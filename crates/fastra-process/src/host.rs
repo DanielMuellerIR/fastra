@@ -16,6 +16,13 @@ static CLIENT: OnceLock<Result<Option<UnixStream>, String>> = OnceLock::new();
 thread_local! {
     static HOST_CHILD_MASK: std::cell::Cell<Option<libc::sigset_t>> = const { std::cell::Cell::new(None) };
 }
+fn invoke_transport_error(error: io::Error, cancel: &Cancellation) -> Error {
+    if cancel.is_cancelled() {
+        Error::Cancelled(Output::empty())
+    } else {
+        io_error(error)
+    }
+}
 fn io_error(e: io::Error) -> Error {
     Error::Capture {
         message: format!("private host channel: {e}"),
@@ -93,7 +100,10 @@ fn send_fd(socket: &UnixStream, fd: RawFd) -> io::Result<()> {
     }
     loop {
         if Instant::now() >= deadline {
-            return Err(io::ErrorKind::TimedOut.into());
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "host descriptor handoff timed out",
+            ));
         }
         let n = unsafe { libc::sendmsg(socket.as_raw_fd(), &msg, libc::MSG_NOSIGNAL) };
         if n == 1 {
@@ -166,7 +176,12 @@ fn transfer(
             ));
         }
         match stream.write(&bytes[at..]) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "host channel closed during write",
+                ))
+            }
             Ok(n) => at += n,
             Err(e)
                 if matches!(
@@ -193,7 +208,12 @@ fn exact(
             return Err(io::Error::new(io::ErrorKind::TimedOut, "host read stopped"));
         }
         match stream.read(&mut bytes[at..]) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "host channel closed during read",
+                ))
+            }
             Ok(n) => at += n,
             Err(e)
                 if matches!(
@@ -262,10 +282,18 @@ fn exact_client(
         if Instant::now() >= deadline
             || stopped.is_some_and(|t| t.elapsed() > grace + Duration::from_secs(6))
         {
-            return Err(io::ErrorKind::TimedOut.into());
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "host client response timed out",
+            ));
         }
         match stream.read(&mut bytes[at..]) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "host channel closed during read",
+                ))
+            }
             Ok(n) => at += n,
             Err(e)
                 if matches!(
@@ -313,7 +341,10 @@ struct Decoder<'a>(&'a [u8]);
 impl<'a> Decoder<'a> {
     fn read_u64(&mut self) -> io::Result<u64> {
         if self.0.len() < 8 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated host message",
+            ));
         }
         let n = u64::from_le_bytes(self.0[..8].try_into().unwrap());
         self.0 = &self.0[8..];
@@ -366,7 +397,9 @@ fn encode_output(result: Result<Output, Error>) -> Vec<u8> {
     e.0
 }
 fn decode_output(bytes: &[u8]) -> io::Result<Result<Output, Error>> {
-    let (&tag, rest) = bytes.split_first().ok_or(io::ErrorKind::UnexpectedEof)?;
+    let (&tag, rest) = bytes
+        .split_first()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "truncated host message"))?;
     let mut d = Decoder(rest);
     let message = String::from_utf8(d.read_bytes(64 * 1024)?)
         .map_err(|_| io::Error::other("invalid host error"))?;
@@ -504,13 +537,7 @@ pub(super) fn invoke(
             Instant::now() + policy.timeout + policy.termination_grace + Duration::from_secs(2);
         if let Err(error) = frame(&mut stream, 1, &e.0, deadline, Some(cancel)) {
             let _ = stream.shutdown(Shutdown::Both);
-            return Err(if cancel.is_cancelled() {
-                Error::Cancelled(Output::empty())
-            } else if Instant::now() >= deadline {
-                Error::TimedOut(Output::empty())
-            } else {
-                io_error(error)
-            });
+            return Err(invoke_transport_error(error, cancel));
         }
         let mut stopped = None;
         loop {
@@ -531,13 +558,7 @@ pub(super) fn invoke(
                 Ok(_) => return Err(io_error(io::Error::other("invalid host response"))),
                 Err(e) => {
                     let _ = stream.shutdown(Shutdown::Both);
-                    return Err(if cancel.is_cancelled() {
-                        Error::Cancelled(Output::empty())
-                    } else if Instant::now() >= deadline {
-                        Error::TimedOut(Output::empty())
-                    } else {
-                        io_error(e)
-                    });
+                    return Err(invoke_transport_error(e, cancel));
                 }
             }
         }
@@ -1124,4 +1145,44 @@ pub fn launch(arguments: &[OsString]) -> io::Result<i32> {
         || status.code().unwrap_or(128 + status.signal().unwrap_or(0)),
         |signal| 128 + signal,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_host_peer_reports_channel_response_timeout() {
+        let (mut client, _silent_peer) = UnixStream::pair().unwrap();
+        let cancel = Cancellation::default();
+        let mut stopped = None;
+        let deadline = Instant::now() + Duration::from_millis(30);
+        let err = client_response(
+            &mut client,
+            deadline,
+            &cancel,
+            &mut stopped,
+            Duration::from_millis(50),
+        )
+        .unwrap_err();
+        assert!(Instant::now() >= deadline);
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        match invoke_transport_error(err, &cancel) {
+            Error::Capture { message, .. } => {
+                assert_eq!(
+                    message,
+                    "private host channel: host client response timed out"
+                );
+            }
+            other => panic!("unexpected host error: {other:?}"),
+        }
+        cancel.cancel();
+        assert!(matches!(
+            invoke_transport_error(
+                io::Error::new(io::ErrorKind::TimedOut, "host client response timed out"),
+                &cancel
+            ),
+            Error::Cancelled(_)
+        ));
+    }
 }

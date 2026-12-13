@@ -79,7 +79,7 @@ Für Linux x86-64 stehen DEB und portable Archive auf derselben Release-Seite be
   Einzelne Blöcke lassen sich nach genauer Vorschau in einen zugeordneten
   editierbaren Tab übernehmen, mit nativem Undo/Redo; gespeichert wird separat.
   Andere Programme öffnen über den mitgelieferten
-  [Helfer `fastra-diff`](docs/EXTERNAL-DIFF.md) einen schreibgeschützten
+  [Helfer `fastra-diff`](docs/EXTERNAL-DIFF.de.md) einen schreibgeschützten
   Vergleich mit eigenen Seitennamen in einem separaten Fenster.
 - **Lokale Ordner schreibgeschützt vergleichen**: Relative Pfade filtern,
   einseitige, identische, verschiedene oder nicht prüfbare Einträge ansehen

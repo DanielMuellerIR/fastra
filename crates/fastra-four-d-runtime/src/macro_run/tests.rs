@@ -56,6 +56,102 @@ fn original_status_is_authoritative_and_missing_empty_or_foreign_status_fails() 
         interpret(Some(" FEHLER details "), None).unwrap_err(),
         "details"
     );
+    assert_eq!(
+        interpret_detailed(Some("FEHLER runtime configuration invalid"), None).unwrap_err(),
+        Failure::External("runtime configuration invalid".into())
+    );
+    assert_eq!(
+        interpret_detailed(Some("FEHLER Anfang\0Ende"), None).unwrap_err(),
+        Failure::External("Anfang\0Ende".into())
+    );
+    assert_eq!(
+        interpret_detailed(Some("unexpected"), None).unwrap_err(),
+        Failure::UnrecognizedStatus("unexpected".into())
+    );
+    assert_eq!(
+        process_failure(process::Error::TimedOut(process::Output::empty()), 60),
+        Failure::TimedOut(60)
+    );
+    assert_eq!(
+        process_failure(process::Error::TimedOut(process::Output::empty()), 65),
+        Failure::TimedOut(65)
+    );
+    assert_eq!(
+        worker_discovery_failure(process::Error::TimedOut(process::Output::empty()), 65),
+        Failure::Internal("Worker discovery timed out".into())
+    );
+    assert_eq!(
+        process_failure(
+            process::Error::Launch("invalid private host descriptor".into()),
+            65
+        ),
+        Failure::ProcessLaunch("invalid private host descriptor".into())
+    );
+    assert_eq!(
+        core_failure(fastra_core::Error::Engine(7)),
+        Failure::CoreEngine(7)
+    );
+    assert_eq!(
+        core_failure(fastra_core::Error::Regex { code: 3, offset: 9 }),
+        Failure::CoreRegex { code: 3, offset: 9 }
+    );
+    assert_eq!(
+        runtime_read_failure(runtime::Error {
+            kind: runtime::ErrorKind::Stale,
+            detail: "Mounted runtime binding changed: tool4d".into(),
+        }),
+        Failure::RuntimeBindingChanged("tool4d".into())
+    );
+    let mut capture_out = process::Output::empty();
+    capture_out.stderr = b"  indented\n  second line  ".to_vec();
+    assert_eq!(
+        process_failure(
+            process::Error::Capture {
+                message: "child exited before complete stdin".into(),
+                output: capture_out,
+            },
+            65
+        ),
+        Failure::ProcessCapture {
+            message: "child exited before complete stdin".into(),
+            stderr: "  indented\n  second line  ".into(),
+        }
+    );
+    let mut signaled_out = process::Output::empty();
+    signaled_out.signal = Some(9);
+    signaled_out.stderr = b"  killed mid-write".to_vec();
+    assert_eq!(
+        finish_worker_process(&signaled_out, || {
+            panic!("must not read status or output files after signal termination")
+        })
+        .unwrap_err(),
+        Failure::Signaled {
+            signal: 9,
+            stderr: "  killed mid-write".into(),
+        }
+    );
+    let mut nonzero_out = process::Output::empty();
+    nonzero_out.exit_code = Some(1);
+    assert_eq!(
+        finish_worker_process(&nonzero_out, || Ok((
+            Some("OK".into()),
+            Some("complete".into())
+        )))
+        .unwrap(),
+        Outcome::Changed("complete".into())
+    );
+    let envelope = Envelope {
+        version: 1,
+        token: "1-1".into(),
+        result: Err(Failure::MissingStatus {
+            exit_code: Some(1),
+            signal: None,
+            stderr: "tool4d stderr".into(),
+        }),
+    };
+    let encoded = serde_json::to_vec(&envelope).unwrap();
+    let decoded: Envelope = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(decoded.result, envelope.result);
     for status in [None, Some(""), Some("unexpected"), Some("FEHLER")] {
         assert!(interpret(status, None).is_err());
     }
@@ -116,8 +212,12 @@ fn engine_copy_preserves_original_watches_and_rejects_symlink_escape_and_large_f
         "// synthetic"
     );
     symlink("/etc/passwd", root.join("outside")).unwrap();
-    assert!(
-        private_project::copy(&root, &dir.path().join("escape"), &Cancellation::default()).is_err()
+    let symlink_err =
+        private_project::copy(&root, &dir.path().join("escape"), &Cancellation::default())
+            .unwrap_err();
+    assert_eq!(
+        symlink_err,
+        "Engine copy accepts only regular files and real directories; symlinks and special files are unsupported"
     );
     fs::remove_file(root.join("outside")).unwrap();
     let f = fs::File::create(root.join("large")).unwrap();
@@ -171,6 +271,41 @@ fn stale_owner_is_rechecked_after_queue_before_any_files_or_runtime_are_opened()
         .unwrap()
         .contains("changed before MacroRun"));
     waiting.join().unwrap();
+}
+#[test]
+fn invalid_worker_request_preserves_valid_token_for_authenticated_error_envelope() {
+    let mut token = String::new();
+    let err = worker::parse_request(br#"{"token":"tok-123","unexpected":true}"#, &mut token)
+        .err()
+        .unwrap();
+    assert_eq!(token, "tok-123");
+    assert_eq!(err, Failure::Internal("Invalid macro worker request".into()));
+
+    let mut unauthenticated = String::new();
+    let err = worker::parse_request(b"not-json", &mut unauthenticated)
+        .err()
+        .unwrap();
+    assert!(unauthenticated.is_empty());
+    assert_eq!(err, Failure::Internal("Invalid macro worker request".into()));
+
+    let mut too_long = String::new();
+    let payload = format!(r#"{{"token":"{}"}}"#, "x".repeat(129));
+    let _ = worker::parse_request(payload.as_bytes(), &mut too_long);
+    assert!(too_long.is_empty());
+}
+#[test]
+fn runtime_read_layout_errors_keep_expected_layout_prefix() {
+    for detail in [
+        "Runtime parent missing",
+        "Runtime executable name",
+        "Runtime binding has wrong file type",
+    ] {
+        let failure = runtime_read_failure(runtime::Error {
+            kind: runtime::ErrorKind::Layout,
+            detail: detail.into(),
+        });
+        assert_eq!(failure, Failure::Internal(format!("Layout: {detail}")));
+    }
 }
 
 #[test]

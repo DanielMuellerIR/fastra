@@ -7,6 +7,14 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.75] — 2026-12-13
+
+### Behoben
+
+- macOS: Verbleibende englische Lokalisierungslücken geschlossen — `NSLocalNetworkUsageDescription` in `en.lproj/InfoPlist.strings`, Fehlermeldungen für JSON-/XML-Formatierung (`DocumentFormatterError`), `tool4d`-JSON-RPC-Framing (`FramingError`), Git-Fehlerdialog-Labels (`Branchname`, `Fetch-Ziel`, `Git-Identität`, `Git-Vorgang`, `Push-Ziel`), `rev-list`-/`ripgrep`-Diagnosen sowie neutralisierte englische Demo-Kontakte (`demo.contacts`).
+- Linux: Verbleibende englische Fehlerdetails bei 4D-Makro-Vorschauen (Ergebnis-/Diff-Grenzen, Dateinamen-, Benutzer- und Caret-Fehler) auf Deutsch und Englisch lokalisiert.
+- Dokumentation: Zweisprachige Nutzerdokumentation für `fastra-diff` (`docs/EXTERNAL-DIFF.de.md`), `fastra-control` (`docs/LOCAL-CONTROL.en.md`) und Linux-4D-Makros (`docs/FOUR-D-MACROS.en.md`, `docs/LINUX-4D-MACRO-RUNTIME.en.md`) ergänzt und in `README.md` bzw. `README.de.md` verlinkt.
+
 ## [v1.243.74] — 2026-12-12
 
 ### Geändert

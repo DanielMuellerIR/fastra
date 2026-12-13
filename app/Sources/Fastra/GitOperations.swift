@@ -304,7 +304,7 @@ private final class GitRemoteTrackingFallbackCounter: GitCancelling {
                 } else if firstFailure == nil {
                     firstFailure = .completed(GitResult(
                         exitCode: 1, stdout: result.stdout,
-                        stderr: "Ungültige rev-list-Zähler"
+                        stderr: L10n.string("Ungültige rev-list-Zähler")
                     ))
                 }
             } else if !cancelled, firstFailure == nil {

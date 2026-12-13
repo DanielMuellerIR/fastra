@@ -22,6 +22,7 @@ mod worker;
 const SOURCE_LIMIT: usize = 4 * 1024 * 1024;
 const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 const STATUS_LIMIT: usize = 16 * 1024;
+const WORKER_INPUT_LIMIT: usize = process::MAX_INPUT_BYTES;
 const JSON_LIMIT: usize = 32 * 1024 * 1024;
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(60);
 const VARIANTS: [&str; 4] = [
@@ -48,12 +49,167 @@ struct Request {
     method: String,
     token: String,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
+pub enum Failure {
+    /// Externes Fehlerdetail direkt aus `MacroRun.4dm` (`FEHLER <detail>`).
+    External(String),
+    /// Laufzeitüberschreitung mit konkreter Frist in Sekunden (60 s Tool4D, 65 s äußerer Worker).
+    TimedOut(u64),
+    /// Tool4D wurde durch ein Signal abgebrochen; auch ein frühes OK wird nicht übernommen.
+    Signaled {
+        signal: i32,
+        stderr: String,
+    },
+    /// Tool4D schrieb keine Statusdatei; Prozessstatus und fremdes stderr bleiben getrennt.
+    MissingStatus {
+        exit_code: Option<i32>,
+        signal: Option<i32>,
+        stderr: String,
+    },
+    /// Unbekannte Statuszeile aus `<output>.status`.
+    UnrecognizedStatus(String),
+    /// Externe Sandbox-Fehlermeldung (nur das eigentliche fremde stderr).
+    SandboxStderr(String),
+    /// Fehler beim Starten eines Prozesses oder beim Öffnen des privaten Host-Kanals.
+    ProcessLaunch(String),
+    /// Interner Prozess-Capture-Fehler getrennt von eventuell bereits erfasstem stderr.
+    ProcessCapture {
+        message: String,
+        stderr: String,
+    },
+    /// Zugriffsfehler auf die gewählte Tool4D-Runtime oder ihr Resources-Verzeichnis.
+    RuntimeAccess(String),
+    /// Die geprüfte Mount-Bindung der Tool4D-Runtime wurde geändert.
+    RuntimeBindingChanged(String),
+    /// Interner Engine-Fehler aus `fastra_core`.
+    CoreEngine(i32),
+    /// Interner Regex-Fehler aus `fastra_core`.
+    CoreRegex {
+        code: i32,
+        offset: i32,
+    },
+    /// Anwendungseigener Fehlercode aus Fastra.
+    Internal(String),
+}
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self::Internal(message)
+    }
+}
+impl From<&'static str> for Failure {
+    fn from(message: &'static str) -> Self {
+        Self::Internal(message.to_owned())
+    }
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::External(detail) => write!(f, "{detail}"),
+            Self::TimedOut(seconds) => {
+                write!(f, "MacroRun timed out after {seconds} seconds and was stopped")
+            }
+            Self::Signaled { signal, stderr } => {
+                if stderr.trim().is_empty() {
+                    write!(f, "Tool4D was terminated by signal {signal}")
+                } else {
+                    write!(f, "Tool4D was terminated by signal {signal}\n{stderr}")
+                }
+            }
+            Self::MissingStatus {
+                exit_code,
+                signal,
+                stderr,
+            } => write!(
+                f,
+                "Tool4D did not write a status file. The selected engine project requires MacroRun.\nTool4D exit {exit_code:?}, signal {signal:?}: {stderr}"
+            ),
+            Self::UnrecognizedStatus(line) => write!(f, "Unrecognized MacroRun status: {line}"),
+            Self::SandboxStderr(stderr) => write!(f, "Macro sandbox failed: {stderr}"),
+            Self::ProcessLaunch(message) => write!(f, "Macro process launch failed: {message}"),
+            Self::ProcessCapture { message, stderr } => {
+                if stderr.trim().is_empty() {
+                    write!(f, "Macro process capture failed: {message}")
+                } else {
+                    write!(f, "Macro process capture failed: {message}\n{stderr}")
+                }
+            }
+            Self::RuntimeAccess(detail) => write!(f, "Tool4D runtime access failed: {detail}"),
+            Self::RuntimeBindingChanged(name) => {
+                if name.is_empty() {
+                    write!(f, "Mounted runtime binding changed")
+                } else {
+                    write!(f, "Mounted runtime binding changed: {name}")
+                }
+            }
+            Self::CoreEngine(code) => write!(f, "Core engine error {code}"),
+            Self::CoreRegex { code, offset } => {
+                write!(f, "Core regex error {code} at offset {offset}")
+            }
+            Self::Internal(message) => write!(f, "{message}"),
+        }
+    }
+}
+fn process_failure(error: process::Error, timeout_seconds: u64) -> Failure {
+    match error {
+        process::Error::TimedOut(_) => Failure::TimedOut(timeout_seconds),
+        process::Error::Cancelled(_) => Failure::Internal("MacroRun was cancelled".into()),
+        process::Error::OutputLimit(_) => {
+            Failure::Internal("MacroRun exceeded its process output limit and was stopped".into())
+        }
+        process::Error::Unavailable => Failure::Internal("Macro sandbox process unavailable".into()),
+        process::Error::InvalidPolicy => {
+            Failure::Internal("Macro sandbox invalid process policy".into())
+        }
+        process::Error::Launch(message) => Failure::ProcessLaunch(message),
+        process::Error::Capture { message, output } => Failure::ProcessCapture {
+            message,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        },
+    }
+}
+fn worker_discovery_failure(error: process::Error, timeout_seconds: u64) -> Failure {
+    match error {
+        process::Error::TimedOut(_) => Failure::Internal("Worker discovery timed out".into()),
+        other => process_failure(other, timeout_seconds),
+    }
+}
+fn core_failure(error: fastra_core::Error) -> Failure {
+    match error {
+        fastra_core::Error::Cancelled => Failure::Internal("MacroRun was cancelled".into()),
+        fastra_core::Error::Limit => Failure::Internal("Limit".into()),
+        fastra_core::Error::InvalidRange => Failure::Internal("InvalidRange".into()),
+        fastra_core::Error::Stale => Failure::Internal("CoreStale".into()),
+        fastra_core::Error::InvalidApproval => Failure::Internal("CoreInvalidApproval".into()),
+        fastra_core::Error::Engine(code) => Failure::CoreEngine(code),
+        fastra_core::Error::Regex { code, offset } => Failure::CoreRegex { code, offset },
+    }
+}
+fn runtime_read_failure(error: runtime::Error) -> Failure {
+    match error.kind {
+        runtime::ErrorKind::Cancelled => Failure::Internal("MacroRun was cancelled".into()),
+        runtime::ErrorKind::Limit => Failure::Internal("Limit".into()),
+        runtime::ErrorKind::Stale => {
+            let name = error
+                .detail
+                .strip_prefix("Mounted runtime binding changed: ")
+                .unwrap_or(&error.detail);
+            Failure::RuntimeBindingChanged(name.to_owned())
+        }
+        runtime::ErrorKind::Layout
+        | runtime::ErrorKind::Isolation
+        | runtime::ErrorKind::Unavailable => {
+            Failure::Internal(format!("{:?}: {}", error.kind, error.detail))
+        }
+        _ => Failure::RuntimeAccess(error.detail),
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Envelope {
     version: u32,
     token: String,
-    result: Result<Outcome, String>,
+    result: Result<Outcome, Failure>,
 }
 fn check(cancel: &Cancellation) -> Result<(), String> {
     cancel.check().map_err(|e| e.to_string())
@@ -100,7 +256,7 @@ fn arguments(
         format!("{input}|{output}|{variant}|{method}").into(),
     ])
 }
-fn interpret(status: Option<&str>, output: Option<String>) -> Result<Outcome, String> {
+fn interpret_detailed(status: Option<&str>, output: Option<String>) -> Result<Outcome, Failure> {
     let line = status
         .ok_or(
             "Tool4D did not write a status file. The selected engine project requires MacroRun.",
@@ -110,19 +266,45 @@ fn interpret(status: Option<&str>, output: Option<String>) -> Result<Outcome, St
         return output
             .filter(|s| !s.is_empty())
             .map(Outcome::Changed)
-            .ok_or("Status OK, but result file is missing or empty".into());
+            .ok_or_else(|| {
+                Failure::Internal("Status OK, but result file is missing or empty".into())
+            });
     }
     if line == "UNVERAENDERT" {
         return Ok(Outcome::Unchanged);
     }
     if let Some(detail) = line.strip_prefix("FEHLER") {
         return Err(if detail.trim().is_empty() {
-            "MacroRun reported an error without details".into()
+            Failure::Internal("MacroRun reported an error without details".into())
         } else {
-            detail.trim().into()
+            Failure::External(detail.trim().into())
         });
     }
-    Err(format!("Unrecognized MacroRun status: {line}"))
+    Err(Failure::UnrecognizedStatus(line.into()))
+}
+#[cfg(test)]
+fn interpret(status: Option<&str>, output: Option<String>) -> Result<Outcome, String> {
+    interpret_detailed(status, output).map_err(|e| e.to_string())
+}
+fn finish_worker_process<F>(process: &process::Output, read_files: F) -> Result<Outcome, Failure>
+where
+    F: FnOnce() -> Result<(Option<String>, Option<String>), Failure>,
+{
+    if let Some(signal) = process.signal {
+        return Err(Failure::Signaled {
+            signal,
+            stderr: String::from_utf8_lossy(&process.stderr).into_owned(),
+        });
+    }
+    let (status, output) = read_files()?;
+    if status.is_none() {
+        return Err(Failure::MissingStatus {
+            exit_code: process.exit_code,
+            signal: process.signal,
+            stderr: String::from_utf8_lossy(&process.stderr).into_owned(),
+        });
+    }
+    interpret_detailed(status.as_deref(), output)
 }
 fn bounded_file(path: &Path, limit: usize) -> Result<Option<String>, String> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -197,7 +379,7 @@ pub struct Query<'a> {
     pub should_start: &'a (dyn Fn() -> bool + Sync),
 }
 /// Auf einer Hintergrundqueue. Die UI bestätigt die vollständige Lease nach Erhalt des seriellen Slots erneut.
-pub fn execute(query: Query<'_>) -> Result<Outcome, String> {
+pub fn execute_detailed(query: Query<'_>) -> Result<Outcome, Failure> {
     validate(query.variant, query.method)?;
     check(query.cancel)?;
     if query.original.len() > SOURCE_LIMIT {
@@ -214,16 +396,16 @@ pub fn execute(query: Query<'_>) -> Result<Outcome, String> {
         Ok(())
     };
     verify()?;
-    let learned =
-        four_d::learned_suffixes(query.original, Limits::default(), query.cancel).map_err(io)?;
+    let learned = four_d::learned_suffixes(query.original, Limits::default(), query.cancel)
+        .map_err(core_failure)?;
     let code = four_d::transform_tokens(
         query.original,
         four_d::TokenTransform::Detokenize,
         Limits::default(),
         query.cancel,
     )
-    .map_err(io)?;
-    let runtime = runtime::runtime(query.runtime).map_err(io)?;
+    .map_err(core_failure)?;
+    let runtime = runtime::runtime(query.runtime).map_err(runtime_read_failure)?;
     let directory = tempfile::Builder::new()
         .prefix("fastra-macro-")
         .tempdir()
@@ -252,6 +434,9 @@ pub fn execute(query: Query<'_>) -> Result<Outcome, String> {
     match result {
         Outcome::Changed(text) => {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
+            if text.len() > four_d::MAX_SOURCE_BYTES {
+                return Err("MacroRun retokenize source limit: 4 MiB".into());
+            }
             let result = four_d::retokenize(
                 &text,
                 &learned,
@@ -261,7 +446,7 @@ pub fn execute(query: Query<'_>) -> Result<Outcome, String> {
                 },
                 query.cancel,
             )
-            .map_err(io)?;
+            .map_err(core_failure)?;
             Ok(if result == query.original {
                 Outcome::Unchanged
             } else {
@@ -270,6 +455,9 @@ pub fn execute(query: Query<'_>) -> Result<Outcome, String> {
         }
         other => Ok(other),
     }
+}
+pub fn execute(query: Query<'_>) -> Result<Outcome, String> {
+    execute_detailed(query).map_err(|e| e.to_string())
 }
 pub fn worker_entry() -> Option<i32> {
     (std::env::args_os().nth(1).as_deref()

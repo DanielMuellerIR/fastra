@@ -15,7 +15,7 @@ to see what changed. For replacements across multiple files, review the
 complete preview before Fastra writes.
 
 [Markdown](#markdown-that-stays-local) · [Projects and Git](#projects-and-git-in-the-editor) ·
-[4D](#4d-projects) · [Saved code explanations](docs/LOCAL-CONTROL.md#gespeicherte-codefrage-ab-11290) ·
+[4D](#4d-projects) · [Saved code explanations](docs/LOCAL-CONTROL.en.md#saved-code-explanations-from-11290) ·
 [Technical data and benchmarks (German)](docs/TECHNICAL-DATA.md)
 
 ![Fastra in light mode with the visible Home button](screenshots/editor-light.en.png)
@@ -30,13 +30,13 @@ opens it without warnings. Fastra must first be installed from a DMG; signed
 in-app updates are available from version 1.19.1 onward under **Fastra → Check
 for Updates…**. Requires macOS 14+ (Apple Silicon).
 
-For Linux x86-64, get the DEB or a portable archive from the same releases page. The [Linux packaging guide](docs/linux-port/F16-PACKAGING.md) lists the requirements.
+For Linux x86-64, get the DEB or a portable archive from the same releases page. The [Linux packaging guide (German)](docs/linux-port/F16-PACKAGING.md) lists the requirements.
 
 ## Features
 
 - **Text snippets:** Manage local named templates with fillable placeholders, preview the complete result, and insert into source or formatted Markdown with one Undo step. Bounded JSON import and export preserve existing snippets.
 - **Split source editor:** Edit two independent views of the same text with a shared document undo history.
-- **Local snapshot control**: The bundled [`fastra-control` helper](docs/LOCAL-CONTROL.md)
+- **Local snapshot control**: The bundled [`fastra-control` helper](docs/LOCAL-CONTROL.en.md)
   opens bounded read-only text in a separate session and reports confirmed
   content and selection through jobs. AppleScript uses the same controller. Handoffs with
   provenance adopt an owned session copy and show the archive chain and binding limits.
@@ -209,7 +209,7 @@ Macros v2 files in user and component locations. Simple text macros insert
 directly on macOS and show a diff before adoption on Linux. Supported
 method-completion macros require `tool4d` and a compatible MacroRun project,
 and show a diff before adoption on both platforms.
-[Linux macro sources](docs/FOUR-D-MACROS.md) · [Runtime macros](docs/LINUX-4D-MACRO-RUNTIME.md)
+[Linux macro sources](docs/FOUR-D-MACROS.en.md) · [Runtime macros](docs/LINUX-4D-MACRO-RUNTIME.en.md)
 
 ## Saved text workflows
 
@@ -416,7 +416,7 @@ TOML, TypeScript/TSX and YAML. Everything else opens as plain text.
 
 ## Linux
 
-DEB packages and portable archives are available for Linux x86-64. The native Rust/GTK app supports visual Markdown, projects, Git, diffs, and replacement previews. See the [Linux implementation notes](docs/linux-port/F07-LINUX.md) and [acceptance matrix](docs/linux-port/F00-MATRIX.md) for platform-specific details.
+DEB packages and portable archives are available for Linux x86-64. The native Rust/GTK app supports visual Markdown, projects, Git, diffs, and replacement previews. See the [Linux implementation notes (German)](docs/linux-port/F07-LINUX.md) and [acceptance matrix (German)](docs/linux-port/F00-MATRIX.md) for platform-specific details.
 
 Linux builds also have convenience scripts. `./build.sh` builds the native GTK
 application and the GTK-free `fastra-control` helper; use `--release` for an
@@ -435,7 +435,7 @@ PACKAGE_DIRECTORY` signs an existing package set.
 manifest and installs it under `~/.local`, retaining previous versions. Keep
 `SHA256SUMS` beside the archive; add `--key FINGERPRINT` to require its OpenPGP
 signature. All entry scripts provide `--help`. See the
-[Linux build and packaging instructions](docs/linux-port/F16-PACKAGING.md).
+[Linux build and packaging instructions (German)](docs/linux-port/F16-PACKAGING.md).
 
 Linux user installations include **Updates …**: automatic daily GitHub checks can be disabled there. New stable Linux packages are downloaded only after approval and verified against the publisher-signed Linux manifest and the runtime manifest before an atomic version switch. Quit and reopen Fastra to use the new version; the running session is preserved. Source builds, system packages and the optional toolkit channel retain their original update method.
 
@@ -456,7 +456,7 @@ cd app
 ./selftest.sh        # in-app self-tests
 ```
 
-Details: [Build and test](docs/BUILD-AND-TEST.md) ·
+Details (German): [Build and test](docs/BUILD-AND-TEST.md) ·
 [dependency lessons](app/LESSONS-LEARNED.md) ·
 [AGENTS.md](AGENTS.md) (architecture & product principles) ·
 [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md)

@@ -43,9 +43,15 @@ pub(super) fn execute(
     cancel: &Cancellation,
     process_cancel: &process::Cancellation,
     verify: &dyn Fn() -> Result<(), String>,
-) -> Result<Outcome, String> {
+) -> Result<Outcome, Failure> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let (app, app_lib) = crate::worker_layout()?;
+    let worker_timeout = TIMEOUT + Duration::from_secs(5);
+    let (app, app_lib) = crate::worker_layout().map_err(|e| match e {
+        crate::WorkerLayoutError::Process(error) => {
+            worker_discovery_failure(error, worker_timeout.as_secs())
+        }
+        crate::WorkerLayoutError::Message(message) => Failure::Internal(message),
+    })?;
     for name in [
         "libicuuc.so.78.3",
         "libicui18n.so.78.3",
@@ -105,8 +111,8 @@ pub(super) fn execute(
         token: token.into(),
     };
     let input = serde_json::to_vec(&request).map_err(io)?;
-    if input.len() > JSON_LIMIT {
-        return Err("Macro worker input limit".into());
+    if input.len() > WORKER_INPUT_LIMIT {
+        return Err("Macro worker input limit: 8 MiB".into());
     }
     let mut args: Vec<OsString> = [
         "--as=3221225472",
@@ -202,7 +208,7 @@ pub(super) fn execute(
         &args,
         &input,
         Policy {
-            timeout: TIMEOUT + Duration::from_secs(5),
+            timeout: worker_timeout,
             termination_grace: Duration::from_millis(100),
             stdout_bytes: JSON_LIMIT,
             stderr_bytes: 32 * 1024,
@@ -213,16 +219,15 @@ pub(super) fn execute(
             set: vec![],
         },
     )
-    .map_err(io)?;
+    .map_err(|e| process_failure(e, worker_timeout.as_secs()))?;
     check(cancel)?;
     if !output.success() {
-        return Err(format!(
-            "Macro sandbox failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+        return Err(Failure::SandboxStderr(
+            String::from_utf8_lossy(&output.stderr).into_owned(),
         ));
     }
     let envelope: Envelope = serde_json::from_slice(&output.stdout)
-        .map_err(|_| "Invalid MacroRun worker response".to_owned())?;
+        .map_err(|_| Failure::Internal("Invalid MacroRun worker response".to_owned()))?;
     if envelope.version != 1 || envelope.token != token {
         return Err("Foreign MacroRun worker response".into());
     }

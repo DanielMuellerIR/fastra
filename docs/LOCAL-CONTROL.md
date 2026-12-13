@@ -1,5 +1,7 @@
 # Lokale Snapshot-Steuerung
 
+**🌐 Sprache / Language:** [English](LOCAL-CONTROL.en.md) · [Deutsch](LOCAL-CONTROL.md)
+
 Ab Fastra 1.128.0. Protokollversion 1, unabhängig von der Produktversion.
 Die Grundprobe zeigt begrenzte Textdateien in eigenen schreibgeschützten
 Sitzungen. Sie verändert keine normalen Dokumente oder globalen Einstellungen.
@@ -48,8 +50,10 @@ Laufzeit wird vor jeder Operation mit `invalidID` abgewiesen.
 | Operation | Zusätzliche Pflichtfelder | Ergebnis |
 | --- | --- | --- |
 | `capabilities` | keine | Fähigkeiten, Grenzen, laufende Produktversion |
-| `objects` | keine | Fenster, Dokumente, Sitzungen und aktuelle Jobs |
+| `objects` | keine | Fenster, Dokumente, Sitzungen und alle noch aufbewahrten Jobs |
 | `snapshot` | `path`, `sha256`, `location`, `length` | angenommener Job für eine neue Sitzung |
+| `sourceSnapshot` | `path`, `sha256`, `location`, `length`, `provenance` (optional `textEncoding`) | angenommener Job für eine herkunftsgebundene Sitzungskopie |
+| `explanation` | `path` zum lokalen Erklärungsmanifest | angenommener Job für eine gespeicherte Code-Erklärung |
 | `commitReview` | `path` zum lokalen Review-Manifest | angenommener Job für einen schreibgeschützten Git-Vergleich |
 | `navigate` | `sessionID`, `documentID`, `sha256`, `location`, `length` | angenommener Navigationsjob im bestehenden Snapshot |
 | `status` | `jobID` | aktueller Jobzustand |
@@ -88,9 +92,13 @@ Tastatur-/Mauseingaben, Live-Scrollen, neuere Navigation, Abbruch oder
 Fensterende entwerten ausstehende Antworten. Ein später abgeschlossener
 Ladevorgang darf dann keinen Inhalt oder Sprung mehr anwenden.
 
-Eine neue Operation bekommt eine neue Request-ID. Nach verlorener Antwort
-denselben JSON-Auftrag unverändert wiederholen: gleiche ID und anderer Inhalt
-werden abgewiesen. Bekannte Präsentationsaufträge bleiben während
+Eine neue Operation bekommt eine neue Request-ID. Nach einer verlorenen Antwort
+auf einen zustandsändernden Auftrag (`snapshot`, `sourceSnapshot`,
+`explanation`, `commitReview`, `navigate`, `cancel`, `close`) denselben
+JSON-Auftrag unverändert wiederholen: Eine noch aufbewahrte Request-ID mit
+abweichendem Inhalt wird innerhalb der Aufbewahrungsfrist abgewiesen
+(reine Leseabfragen wie `capabilities`, `objects` und `status` durchlaufen
+diese Wiederholungsprüfung nicht). Bekannte Präsentationsaufträge bleiben während
 der Aufbewahrung auch nach ihrer Request-Frist idempotent abfragbar. Eine neue
 abgelaufene Anfrage wird nicht angenommen. Eine bekannte Job-ID kann separat
 mit einem frischen `status` abgefragt werden.
@@ -98,8 +106,11 @@ mit einem frischen `status` abgefragt werden.
 Fenster-IDs sind UUIDs, keine Titel oder Listenpositionen. Dokumentidentität
 stammt bei normalen Tabs aus `documentID`, nicht aus einem wiederverwendeten
 Tabplatz. Die normalen Fenster sind nur inventarisierbar; `navigate` und
-`close` nehmen ausschließlich eigene Sitzungen an. IDs verfallen nach Neustart
-beziehungsweise Schließen. Sitzungen werden nicht restauriert.
+`close` nehmen ausschließlich eigene Sitzungen an. Fenster-, Dokument- und
+Sitzungs-IDs verfallen nach Neustart beziehungsweise Schließen; aufbewahrte
+Job-IDs (einschließlich `ready`, `failed` und `cancelled`) bleiben auch nach dem
+Schließen der Sitzung bis zum Ablauf der 300-Sekunden-Aufbewahrungsfrist oder
+bis zum App-Neustart abfragbar. Sitzungen werden nicht restauriert.
 
 ### Minimales Beispiel
 
@@ -152,10 +163,10 @@ exportiert. macOS kann für externe Sender eine Automation-Freigabe verlangen.
 
 | Fehlercode | AppleScript-Nummer |
 | --- | --- |
-| `invalidRequest` | -1700 |
+| `invalidRequest`, `invalidReview` | -1700 |
 | `unsupported` | -1708 |
 | `invalidID` | -1728 |
-| `stale`, `invalidRange`, `sourceUnavailable`, `capacity`, `expired`, `interrupted`, `delivery` | -2700 |
+| `stale`, `reviewRepository`, `reviewParent`, `reviewSource`, `reviewLimit`, `invalidRange`, `sourceUnavailable`, `capacity`, `expired`, `interrupted`, `delivery` | -2700 |
 
 Direkte Aufruffehler liefern diese nativen Nummern; Fehler eines angenommenen
 Jobs stehen in dessen Status-JSON. Ein readonly-Property-Setter wird durch das
@@ -262,32 +273,42 @@ auf die tatsächlich bestätigte Auswahl.
 
 Das Manifestschema 1 verlangt genau folgende Felder:
 
-- `schemaVersion: 1`, `id`, `title`, `question`, `language` (`de` oder `en`),
-  `createdAt` (ISO-8601), `projectID` und `projectName`;
-- `sources`: eine bis fünf Quellen mit `id`, relativem `path`,
+- `schemaVersion: 1`, `id` (UUID), `title`, `question`, `language` (`de` oder `en`),
+  `createdAt` (ISO-8601 mit Zeitzone und ganzen Sekunden, z. B.
+  `2026-12-13T10:30:00Z`; Sekundenbruchteile werden abgewiesen), `projectID`
+  (UUID) und `projectName`;
+- `sources`: eine bis fünf Quellen mit eindeutiger UUID `id`, relativem `path`,
   `encoding: "utf8"` und kleingeschriebenem SHA-256 der Originalbytes in `sha256`;
-- `steps`: zwei bis fünf Schritte mit `id`, `title`, `text`, `sourceID`,
-  `location` und `length` als nullbasierte UTF-16-Range auf vollständigen Zeichen;
+- `steps`: zwei bis fünf Schritte mit eindeutiger UUID `id`, `title`, `text`,
+  `sourceID` (UUID einer Quelle aus `sources`), `location` und `length` als
+  nullbasierte UTF-16-Range auf vollständigen Zeichen;
 - `codeFontSize` und `explanationFontSize`: jeweils 8 bis 32 pt.
 
 Manifest höchstens 64 KiB, jede Quelle höchstens 256 KiB, alle Quellen zusammen
-höchstens 1 MiB. Titel höchstens 200 Zeichen, Frage 2.000, Erklärung je Schritt
-4.096. Unbekannte Felder, ungültige IDs/Bereiche, fehlende Quellen, Binärdaten,
-Symlinks im Paket sowie absolute oder ausbrechende Quellenpfade werden
+höchstens 1 MiB. Nichtleere Textgrenzen: `title` höchstens 200 Zeichen, `question`
+2.000, `projectName` 200, je Schritt `title` 200 und `text` 4.096. Unbekannte
+Felder, ungültige IDs/Bereiche, fehlende Quellen, Binärdaten, fremde BOMs,
+Nullbytes (Quellen müssen echtes UTF-8 mit höchstens optionaler UTF-8-BOM sein),
+Symlinks im Paket sowie absolute, ausbrechende oder ungültige relative
+Quellenpfade (einschließlich `.`, `..` oder leerer Pfadkomponenten) werden
 abgewiesen. Die Quellen werden über komponentenweise geöffnete Deskriptoren
 gelesen; Hash und Inhalt stammen aus denselben Bytes. Die Grenze gilt auch
 für Dateien, die während des Lesens wachsen.
 
-Das Menü **Datei → Code-Erklärung öffnen…** öffnet denselben Controllerauftrag.
-Schrittliste, Zurück, Weiter, Pause, Beenden und bewusste Rückkehr sind sichtbar.
+Unter macOS öffnet **Datei → Code-Erklärung öffnen…** denselben
+Controllerauftrag (unter Linux: **Werkzeuge → Gespeicherte Codefrage öffnen …**).
+Schrittliste, **Zurück**, **Weiter**, **Pause**, **Beenden** und **Zur Stelle**
+sind sichtbar.
 Eigene Auswahl oder Scrollen pausiert und entwertet ausstehende Navigation.
 Code- und Erklärungsschrift bleiben getrennt und lokal. Wiederöffnung startet
 bei Schritt eins mit neuen Laufzeit-IDs; sie benötigt das Paket, keine KI,
 keinen Checkout und keine Änderung der Arbeitskopie. Die Sprache des gespeicherten
 Inhalts bleibt die Sprache des Pakets; die Bedienoberfläche folgt der App-Sprache.
 
-Ab 1.243.20 bietet eine über das Dateimenü eines geladenen Projekts geöffnete
-Erklärung die ausdrückliche Wahl einer aktuellen Projektdatei. Der relative
+Ab 1.243.20 bietet eine über das jeweilige Anwendungsmenü eines geladenen
+Projekts geöffnete Erklärung (**Datei → Code-Erklärung öffnen…** unter macOS,
+**Werkzeuge → Gespeicherte Codefrage öffnen …** unter Linux) die ausdrückliche
+Wahl einer aktuellen Projektdatei. Der relative
 Paketpfad ist nur ein Name im Snapshot. Der Sprung bindet sich an das
 ursprüngliche Projekt, dieselben Originalbytes und den übereinstimmenden
 Editorpuffer. Bei abweichenden Bytes zeigt Fastra einen schreibgeschützten

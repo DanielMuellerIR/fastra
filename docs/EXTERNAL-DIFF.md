@@ -1,5 +1,7 @@
 # Fastra as an external file comparison tool
 
+**🌐 Sprache / Language:** [English](EXTERNAL-DIFF.md) · [Deutsch](EXTERNAL-DIFF.de.md)
+
 Fastra 1.119.0 and later include an executable helper inside the app bundle:
 
 ```sh

@@ -5,3 +5,4 @@
 "Textdatei" = "Text File";
 "Ordner" = "Folder";
 "Alle Dateien" = "All Files";
+"NSLocalNetworkUsageDescription" = "Fastra checks local-network Git remotes for project updates. Without this permission, Fastra cannot access Git remotes on your local network.";
