@@ -235,7 +235,8 @@ struct MarkdownSaveAsTests {
     func formulaLineEndings(_ eol: String) throws {
         let (root, source, target) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        let bytes = Data("image".utf8)
+        let bytes = try #require(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
         try bytes.write(to: source.deletingLastPathComponent().appendingPathComponent("images/1.png"))
         let content = "one $a\(eol)![A](images/1.png)\(eol)b$ end"
         #expect(MarkdownVisualDocument.render(content, documentURL: source).fragment.imageURLs.count == 1)
@@ -246,7 +247,8 @@ struct MarkdownSaveAsTests {
         #expect(try Data(contentsOf: target.deletingLastPathComponent().appendingPathComponent("images/1.png")) == bytes)
         let images = try MarkdownSaveAs.clipboardImages(content: content, sourceURL: source)
         try FileManager.default.removeItem(at: source.deletingLastPathComponent().appendingPathComponent("images/1.png"))
-        let pasted = try MarkdownSaveAs.prepare(content: content, sourceURL: source, targetURL: target, copyImagesInSameDirectory: true, imageData: images)
+        let pasted = try MarkdownSaveAs.prepareClipboard(content: content, sourceURL: source, targetURL: target,
+            encodedImages: JSONEncoder().encode(images).base64EncodedString())
         defer { pasted.rollback() }
         #expect(pasted.createdImages.count == 1)
         #expect(pasted.content == content.replacingOccurrences(of: "images/1.png", with: "images/2.png"))
@@ -397,6 +399,42 @@ struct MarkdownSaveAsTests {
         #expect(FileManager.default.fileExists(atPath: target.deletingLastPathComponent().appendingPathComponent("images/1.png").path))
         #expect(ws.activeTab?.content.hasSuffix(" neu") == true)
         #expect(ws.activeTab?.isDirty == true)
+    }
+
+    @Test("Symlink-Zielordner schreibt Bildpfade um statt verwaiste Kopien zu hinterlassen")
+    func symlinkTargetDirectoryRewritesLinks() throws {
+        let (root, source, target) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("one".utf8).write(to: source.deletingLastPathComponent().appendingPathComponent("images/a.png"))
+        let symlinkDir = root.appendingPathComponent("target-link")
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: target.deletingLastPathComponent())
+        let linkedTarget = symlinkDir.appendingPathComponent("copy.md")
+        let prepared = try MarkdownSaveAs.prepare(content: "![A](images/a.png)", sourceURL: source, targetURL: linkedTarget)
+        defer { prepared.rollback() }
+        #expect(prepared.content == "![A](images/1.png)")
+        #expect(prepared.createdImages.count == 1)
+    }
+
+    @Test("Verschachteltes HTML-img im Alt-Text eines Markdown-Bildes stürzt nicht ab")
+    func nestedHtmlImgInsideMarkdownImageAltDoesNotCrash() throws {
+        let (root, source, target) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("inner".utf8).write(to: source.deletingLastPathComponent().appendingPathComponent("images/very-long-inner-name.png"))
+        try Data("outer".utf8).write(to: source.deletingLastPathComponent().appendingPathComponent("images/b.png"))
+        let content = "![<img src=\"images/very-long-inner-name.png\">](images/b.png)"
+        let prepared = try MarkdownSaveAs.prepare(content: content, sourceURL: source, targetURL: target)
+        defer { prepared.rollback() }
+        #expect(prepared.content.contains("images/1.png"))
+        #expect(prepared.createdImages.count == 1)
+    }
+
+    @Test("Lokale Bildverweise in Textbausteinen werden ohne Ziel-URL erkannt")
+    func hasLocalImageReferencesDetectsRelativeImagesOnly() {
+        #expect(MarkdownSaveAs.hasLocalImageReferences("Text ![Bild](images/a.png)"))
+        #expect(MarkdownSaveAs.hasLocalImageReferences("<img src=\"images/a.png\">"))
+        #expect(!MarkdownSaveAs.hasLocalImageReferences("Text ![Extern](https://example.com/a.png)"))
+        #expect(!MarkdownSaveAs.hasLocalImageReferences("```md\n![Code](images/a.png)\n```"))
+        #expect(!MarkdownSaveAs.hasLocalImageReferences("Nur Text ohne Bilder"))
     }
 
 }

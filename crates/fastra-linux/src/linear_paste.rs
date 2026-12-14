@@ -1,6 +1,6 @@
 //! Lineare Clipboardpaste prüft den vollständigen Ersatz vor der nativen Auswahl-Löschung.
 use super::{buffer_text, rectangle, text_limits, Document, Ui};
-use gtk::{glib, prelude::*};
+use gtk::{gio, glib, prelude::*};
 use sourceview5::prelude::BufferExt;
 use std::{
     cell::{Cell, RefCell},
@@ -14,19 +14,45 @@ pub(super) fn test_counts() -> (u64, u64) {
     TEST_COUNTS.with(Cell::get)
 }
 
+struct PasteCancellation {
+    clipboard: Rc<Cell<bool>>,
+    images: crate::viewer::Cancellation,
+}
+
 struct Binding {
     ui: crate::DocumentOwner,
     doc: Weak<Document>,
     views: [glib::WeakRef<sourceview5::View>; 2],
     pane: Cell<usize>,
     serial: Cell<u64>,
-    pending: RefCell<Option<Rc<Cell<bool>>>>,
+    pending: RefCell<Option<PasteCancellation>>,
 }
+
+// Alle Rückwege räumen nur den eigenen Auftrag auf, auch nach Fehler oder Rücknahme.
+struct PasteRequest {
+    binding: Weak<Binding>,
+    serial: u64,
+}
+
+impl Drop for PasteRequest {
+    fn drop(&mut self) {
+        if let Some(binding) = self.binding.upgrade().filter(|b| b.serial.get() == self.serial) {
+            binding.pending.borrow_mut().take();
+        }
+        #[cfg(debug_assertions)]
+        TEST_COUNTS.with(|counts| {
+            let (started, ended) = counts.get();
+            counts.set((started, ended + 1));
+        });
+    }
+}
+
 impl Binding {
     fn invalidate(&self) {
         self.serial.set(self.serial.get().wrapping_add(1));
         if let Some(cancel) = self.pending.borrow_mut().take() {
-            cancel.set(true);
+            cancel.clipboard.set(true);
+            cancel.images.cancel();
         }
     }
     fn owner(&self, index: usize) -> Option<(Rc<Ui>, Rc<Document>, sourceview5::View)> {
@@ -93,16 +119,14 @@ impl Binding {
         let selection = selection(&target);
         let ticket = ui.close_ticket.borrow().clone();
         let origin = Rc::downgrade(&ui);
-        let initial_source = buffer_text(&doc.buffer);
         let is_empty_untitled_auto = primary_at.is_none()
-            && initial_source.is_empty()
+            && doc.buffer.char_count() == 0
             && super::editor_options::is_auto_untitled(&doc);
         let is_markdown_source = primary_at.is_none()
-            && (doc
+            && doc
                 .buffer
                 .language()
-                .is_some_and(|language| language.id() == "markdown")
-                || doc.markdown_detected.get());
+                .is_some_and(|language| language.id() == "markdown");
         let wants_fastra_markdown = (is_empty_untitled_auto || is_markdown_source)
             && view
                 .clipboard()
@@ -119,9 +143,14 @@ impl Binding {
             fastra_document::EDITABLE_BYTES,
         );
         let cancel = request.cancellation();
-        *self.pending.borrow_mut() = Some(cancel.clone());
+        let images = crate::viewer::Cancellation::default();
+        *self.pending.borrow_mut() = Some(PasteCancellation {
+            clipboard: cancel.clone(),
+            images: images.clone(),
+        });
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
+            let _request = PasteRequest { binding: weak.clone(), serial };
             #[cfg(debug_assertions)]
             if let Ok(delay) = std::env::var("FASTRA_LINEAR_PASTE_DELAY_MS") {
                 assert_eq!(std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(), Ok("1"));
@@ -129,59 +158,122 @@ impl Binding {
                 assert!(delay <= 1500);
                 glib::timeout_future(std::time::Duration::from_millis(delay)).await;
             }
-            let (result, from_fastra_markdown) = if let Some(clipboard) = markdown_clipboard {
+            enum PastePayload {
+                Plain(Result<String, rectangle::Error>),
+                FastraMarkdown(crate::rich_editor::clipboard::RawMarkdownPackage),
+                FastraMarkdownFailed(&'static str),
+            }
+            let payload = if let Some(clipboard) = markdown_clipboard {
                 match crate::rich_editor::clipboard::read_fastra_markdown(clipboard, cancel).await {
-                    crate::rich_editor::clipboard::FastraMarkdownRead::Found(markdown) => {
-                        (Ok(markdown), true)
+                    crate::rich_editor::clipboard::FastraMarkdownRead::Found(package) => {
+                        PastePayload::FastraMarkdown(package)
                     }
                     crate::rich_editor::clipboard::FastraMarkdownRead::Absent => {
-                        (request.read().await, false)
+                        PastePayload::Plain(request.read().await)
                     }
-                    crate::rich_editor::clipboard::FastraMarkdownRead::Aborted => {
-                        #[cfg(debug_assertions)]
-                        TEST_COUNTS.with(|counts| {
-                            let (started, ended) = counts.get();
-                            counts.set((started, ended + 1));
-                        });
-                        if let Some(binding) = weak.upgrade().filter(|b| b.serial.get() == serial) {
-                            binding.pending.borrow_mut().take();
-                        }
-                        return;
+                    crate::rich_editor::clipboard::FastraMarkdownRead::Failed(reason) => {
+                        PastePayload::FastraMarkdownFailed(reason)
                     }
+                    crate::rich_editor::clipboard::FastraMarkdownRead::Aborted => return,
                 }
             } else {
-                (request.read().await, false)
+                PastePayload::Plain(request.read().await)
             };
-            #[cfg(debug_assertions)]
-            TEST_COUNTS.with(|counts| {
-                let (started, ended) = counts.get();
-                counts.set((started, ended + 1));
-            });
-            let Some(binding) = weak.upgrade().filter(|binding| binding.serial.get() == serial) else {
+            // Nach jedem await und nach synchronen GTK-Fokussignalen dieselbe Bindung prüfen.
+            let current = || {
+                let binding = weak.upgrade().filter(|b| b.serial.get() == serial)?;
+                let (ui, doc, view) = binding.owner(index)?;
+                let same_ticket = match (&ticket, ui.close_ticket.borrow().as_ref()) {
+                    (None, None) => true,
+                    (Some(before), Some(after)) => Weak::ptr_eq(before, after),
+                    _ => false,
+                };
+                (origin.as_ptr() == Rc::as_ptr(&ui)
+                    && doc.revision.get() == revision && view.buffer() == target
+                    && selection == self::selection(&target) && same_ticket)
+                    .then_some((binding, ui, doc, view))
+            };
+            let Some((_, ui, doc, _)) = current() else {
                 return;
             };
-            let Some((ui, doc, view)) = binding.owner(index) else {
-                return;
-            };
-            let same_ticket = match (&ticket, ui.close_ticket.borrow().as_ref()) {
-                (None, None) => true,
-                (Some(before), Some(after)) => Weak::ptr_eq(before, after),
-                _ => false,
-            };
-            if origin.as_ptr() != Rc::as_ptr(&ui) || doc.revision.get() != revision || view.buffer() != target || selection != self::selection(&target) || !same_ticket {
-                return;
-            }
-            binding.pending.borrow_mut().take();
-            let value = match result {
-                Ok(value) => value,
-                Err(error) => {
+            let (value, from_fastra_markdown, prepared_assets) = match payload {
+                PastePayload::Plain(Ok(value)) => (value, false, None),
+                PastePayload::Plain(Err(error)) => {
                     ui.status.set_text(match error {
                         rectangle::Error::Limit => ui.lang.text("Die Zwischenablage überschreitet 32 MiB. Quelltext unverändert.", "Clipboard exceeds 32 MiB. Source unchanged."),
                         _ => ui.lang.text("Die Zwischenablage konnte nicht vollständig als UTF-8-Text ohne Nullzeichen übernommen werden. Quelltext unverändert.", "The clipboard could not be transferred completely as UTF-8 text without NUL. Source unchanged."),
                     });
                     return;
                 }
+                PastePayload::FastraMarkdownFailed(reason) => {
+                    ui.status.set_text(match reason {
+                        "timeout" => ui.lang.text("Zwischenablage antwortet nicht rechtzeitig. Nichts eingefügt.", "Clipboard did not respond in time. Nothing inserted."),
+                        "size" => ui.lang.text("Die Zwischenablage überschreitet 32 MiB oder eine Sicherheitsgrenze. Quelltext unverändert.", "Clipboard exceeds 32 MiB or a safety limit. Source unchanged."),
+                        "read" => ui.lang.text("Zwischenablage konnte nicht gelesen werden. Nichts eingefügt.", "Clipboard could not be read. Nothing inserted."),
+                        _ => ui.lang.text("Zwischenablageformat wird nicht unterstützt. Quelltext unverändert.", "Clipboard format is unsupported. Source unchanged."),
+                    });
+                    return;
+                }
+                PastePayload::FastraMarkdown(package) => {
+                    let has_local_images = match crate::rich_editor::asset_flow::source_markdown_has_local_images(&package.source) {
+                        Ok(flag) => flag,
+                        Err(_) => {
+                            ui.status.set_text(ui.lang.text(
+                                "Bilddaten fehlen, sind nicht geprüft oder können nicht sicher übernommen werden. Nichts eingefügt.",
+                                "Image data is missing, unverified or cannot be imported safely. Nothing inserted.",
+                            ));
+                            return;
+                        }
+                    };
+                    if !has_local_images {
+                        (package.source, true, None)
+                    } else {
+                        let Some(target_path) = doc.disk_path() else {
+                            ui.status.set_text(ui.lang.text(
+                                "Das Markdown-Dokument vor dem Einfügen von Bildern zuerst speichern.",
+                                "Save the Markdown document before inserting images.",
+                            ));
+                            return;
+                        };
+                        let owner = fastra_io::markdown_assets::Owner {
+                            document: glib::uuid_string_random().to_string(),
+                            revision,
+                            generation: ui.generation.get(),
+                        };
+                        let asset_owner = owner.clone();
+                        let target_for_bg = target_path.clone();
+                        let viewer_cancel = images.clone();
+                        let prepared = gio::spawn_blocking(move || {
+                            crate::rich_editor::asset_flow::prepare_source_markdown_assets(
+                                &package,
+                                &target_for_bg,
+                                asset_owner,
+                                &viewer_cancel,
+                            )
+                        })
+                        .await;
+                        let Some((_, ui, _, _)) = current().filter(|(_, _, doc, _)| {
+                            doc.disk_path().as_deref() == Some(target_path.as_path())
+                        }) else {
+                            return;
+                        };
+                        match prepared {
+                            Ok(Ok(Some(prepared))) => {
+                                (prepared.snippet, true, Some((prepared.plan, owner, target_path)))
+                            }
+                            Ok(Ok(None)) => return,
+                            Ok(Err(_)) | Err(_) => {
+                                ui.status.set_text(ui.lang.text(
+                                    "Bilddaten fehlen, sind nicht geprüft oder können nicht sicher übernommen werden. Nichts eingefügt.",
+                                    "Image data is missing, unverified or cannot be imported safely. Nothing inserted.",
+                                ));
+                                return;
+                            }
+                        }
+                    }
+                }
             };
+            let Some((binding, ui, doc, view)) = current() else { return };
             if value.is_empty() {
                 return;
             }
@@ -193,8 +285,64 @@ impl Binding {
                 ui.status.set_text(&error);
                 return;
             }
-            view.grab_focus();
-            if doc.revision.get()!=revision || view.buffer()!=target || self::selection(&target)!=selection {return;}
+            if let Some((plan, owner, target_path)) = prepared_assets {
+                if !crate::git_pull::write_allowed(&ui) {
+                    return;
+                }
+                let _publication = crate::asset_io::begin();
+                let apply_owner = owner.clone();
+                let applied = gio::spawn_blocking(move || {
+                    plan.apply(&apply_owner, &images.core())
+                })
+                .await;
+                let valid_target = || current().is_some_and(|(_, ui, doc, _)| {
+                    doc.disk_path().as_deref() == Some(target_path.as_path())
+                        && crate::git_pull::write_allowed(&ui)
+                });
+                let rollback_error = || {
+                    ui.status.set_text(ui.lang.text(
+                        "Nicht eingefügt. Bildrücknahme unvollständig; angelegte Dateien im Ordner „images“ prüfen.",
+                        "Not inserted. Image rollback incomplete; inspect created files in the images folder.",
+                    ));
+                };
+                let mut receipt = match applied {
+                    Ok(Ok(receipt)) => receipt,
+                    Ok(Err(fastra_io::Error::RecoveryRequired(_))) => {
+                        rollback_error();
+                        return;
+                    }
+                    Ok(Err(_)) | Err(_) => {
+                        if valid_target() {
+                            ui.status.set_text(ui.lang.text(
+                                "Bilddaten fehlen, sind nicht geprüft oder können nicht sicher übernommen werden. Nichts eingefügt.",
+                                "Image data is missing, unverified or cannot be imported safely. Nothing inserted.",
+                            ));
+                        }
+                        return;
+                    }
+                };
+                if !valid_target() || !view.grab_focus() || !valid_target() {
+                    // Rücknahme bleibt auch nach Abbruch des Einfügens ausführbar.
+                    let undone = gio::spawn_blocking(move || {
+                        receipt.undo(&owner, &fastra_core::Cancellation::default())
+                    }).await;
+                    if !matches!(undone, Ok(Ok(()))) {
+                        rollback_error();
+                    }
+                    return;
+                }
+                let mut a = target.iter_at_offset(start);
+                let mut b = target.iter_at_offset(end);
+                target.begin_user_action();
+                if primary_at.is_none() {
+                    target.delete(&mut a, &mut b);
+                }
+                target.insert(&mut a, &value);
+                if primary_at.is_none() { target.place_cursor(&a); }
+                target.end_user_action();
+                return;
+            }
+            if !view.grab_focus() || current().is_none() { return; }
             let mut a = target.iter_at_offset(start);
             let mut b = target.iter_at_offset(end);
             target.begin_user_action();

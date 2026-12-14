@@ -933,9 +933,11 @@ fn preview_folder_request(
         generation,
         Some(search),
         None,
-        files,
-        selection,
-        folders,
+        PreviewInputs {
+            files,
+            selection,
+            saved_folders: folders,
+        },
         cancel,
     )
 }
@@ -974,22 +976,34 @@ pub fn preview_workflow(
             definition: request.definition.clone(),
             locale: request.locale.clone(),
         }),
-        &request.files,
-        selection::Selection::new(None, source.roots.len())?,
-        &[],
+        PreviewInputs {
+            files: &request.files,
+            selection: selection::Selection::new(None, source.roots.len())?,
+            saved_folders: &[],
+        },
         cancel,
     )
 }
+
+struct PreviewInputs<'a> {
+    files: &'a [PathBuf],
+    selection: selection::Selection,
+    saved_folders: &'a [fastra_workflow::search_locations::SavedFolder],
+}
+
 fn preview_inner(
     request: &Request,
     generation: u64,
     search: Option<PreparedSearch>,
     workflow: Option<WorkflowContext>,
-    files: &[PathBuf],
-    selection: selection::Selection,
-    saved_folders: &[fastra_workflow::search_locations::SavedFolder],
+    inputs: PreviewInputs<'_>,
     cancel: &Cancellation,
 ) -> Result<FolderPreview> {
+    let PreviewInputs {
+        files,
+        selection,
+        saved_folders,
+    } = inputs;
     let mut walker = Walker {
         request,
         selection,

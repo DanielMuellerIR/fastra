@@ -85,10 +85,9 @@ impl SettingsStore {
     }
     fn submit(&self, path: PathBuf, change: Change) -> PendingSave {
         let (tx, rx) = std::sync::mpsc::channel();
-        if let Err(e) = self.0.send((path, change, tx)) {
-            let (_, _, reply) = e.0;
-            let _ = reply.send(Err("Settings worker unavailable".into()));
-        }
+        // Fällt der Worker aus, schließt auch der Antwortkanal. Die Oberfläche
+        // übersetzt diesen Fall gemeinsam mit einem Abbruch nach dem Einreihen.
+        let _ = self.0.send((path, change, tx));
         rx
     }
 }

@@ -1159,7 +1159,10 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
             let result = Result { () -> (Data, MarkdownClipboardImages.Transport) in
                 let images = try sourceURL.map { try MarkdownSaveAs.clipboardImages(content: copied, sourceURL: $0) } ?? [:]
                 // String-Werte erhalten das bisherige private Paketformat.
-                let encodedImages = try JSONEncoder().encode(images).base64EncodedString()
+                // Ohne Slash-Escaping bleibt die doppelte Base64-Expansion deterministisch <= 16/9x.
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = .withoutEscapingSlashes
+                let encodedImages = try encoder.encode(images).base64EncodedString()
                 let data = try JSONSerialization.data(withJSONObject: ["markdown": copied, "url": sourceURL?.absoluteString ?? "", "images": encodedImages])
                 let transport = MarkdownClipboardImages.prepare(html, imageURLs: imageURLs, loadImages: true, imageData: images)
                 return (data, transport)
@@ -1598,9 +1601,11 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
         if let data = pasteboard.data(forType: Self.clipboardType),
            let package = try? JSONSerialization.jsonObject(with: data) as? [String: String],
            let source = package["markdown"] {
-            let images = package["images"].flatMap { Data(base64Encoded: $0) }
-                .flatMap { try? JSONDecoder().decode([String: Data].self, from: $0) } ?? [:]
-            insertMarkdown(source, from: package["url"].flatMap(URL.init(string:)), bookmark: bookmark, imageData: images)
+            let sourceURL = package["url"].flatMap { $0.isEmpty ? nil : URL(string: $0) }
+            insertPrepared(bookmark: bookmark) { target in
+                try MarkdownSaveAs.prepareClipboard(content: source, sourceURL: sourceURL,
+                                                    targetURL: target, encodedImages: package["images"])
+            }
             return true
         }
         if let urls = pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL] {
@@ -1683,7 +1688,7 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
     @MainActor
     func insertTextSnippet(_ source: String, at bookmark: InsertionBookmark, completion: @escaping (Bool) -> Void) {
         guard ownsInsertionBookmark(bookmark) else { completion(false); return }
-        insertMarkdown(source, from: nil, bookmark: bookmark.key,
+        insertMarkdown(source, bookmark: bookmark.key,
             actionTitle: L10n.string("Textbaustein einfügen"), completion: { [weak self] inserted in
                 guard inserted, let self else { completion(false); return }
                 self.synchronize { accepted in completion(accepted) }
@@ -1699,16 +1704,12 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
         }
     }
 
-    private func insertMarkdown(_ source: String, from sourceURL: URL?, bookmark: String?, imageData: [String: Data] = [:],
+    private func insertMarkdown(_ source: String, bookmark: String?,
                                 actionTitle: String = L10n.string("Bild einfügen"), completion: @escaping (Bool) -> Void = { _ in }) {
         insertPrepared(bookmark: bookmark, actionTitle: actionTitle, completion: completion) { target in
-            guard let target else {
-                if !MarkdownVisualDocument.render(source, documentURL: sourceURL).fragment.imageURLs.isEmpty {
-                    throw MarkdownImageStore.StoreError.documentNotSaved
-                }
-                return MarkdownSaveAs.Prepared(content: source, createdImages: [])
+            if target == nil, MarkdownSaveAs.hasLocalImageReferences(source) {
+                throw MarkdownImageStore.StoreError.documentNotSaved
             }
-            if let sourceURL { return try MarkdownSaveAs.prepare(content: source, sourceURL: sourceURL, targetURL: target, copyImagesInSameDirectory: true, imageData: imageData) }
             return MarkdownSaveAs.Prepared(content: source, createdImages: [])
         }
     }
@@ -1721,6 +1722,9 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
             self.workspace?.saveSafetyWarningHandler(actionTitle, MarkdownImageStore.StoreError.documentNotSaved.localizedDescription)
             completion(false); return
         }
+        guard let tab = workspace.activeTab, workspace.textEditingIsAllowed(for: tab) else {
+            completion(false); return
+        }
         let url = workspace.activeTab?.url
         let capturedSession = session
         let request = generation
@@ -1728,6 +1732,7 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
             self.ready && self.documentIdentityMatches && self.generation == request && self.session == capturedSession
                 && workspace.visualMarkdownEditor === self
                 && workspace.activeTabID == self.tabID && workspace.activeTab?.url == url
+                && workspace.activeTab.map { workspace.textEditingIsAllowed(for: $0) } == true
                 && workspace.activeMarkdownIsVisual
         }
         web.callAsyncJavaScript("return window.fastraVisual.bookmark(bookmark);", arguments: ["bookmark": bookmark ?? ""], in: nil, in: .page) { [weak self] bookmarkResult in

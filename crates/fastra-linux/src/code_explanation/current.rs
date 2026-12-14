@@ -33,7 +33,7 @@ enum CurrentFile {
         range: (i32, i32),
     },
     Changed {
-        data: diff_view::ReadOnlyData,
+        data: Box<diff_view::ReadOnlyData>,
         names: [String; 2],
     },
 }
@@ -107,7 +107,10 @@ fn load_current(
         lang,
         diff_cancel,
     )?;
-    Ok(CurrentFile::Changed { data, names })
+    Ok(CurrentFile::Changed {
+        data: Box::new(data),
+        names,
+    })
 }
 
 impl Player {
@@ -214,7 +217,7 @@ impl Player {
                     window.set_default_size(1100, 800);
                     let view = diff_view::ReadOnly::new(&window, &names, lang);
                     window.set_child(Some(&view.root));
-                    view.install(data);
+                    view.install(*data);
                     window.connect_close_request(move |_| {
                         view.close();
                         glib::Propagation::Proceed

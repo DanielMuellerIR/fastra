@@ -1,5 +1,6 @@
 use super::*;
 pub(crate) const MIME: &str = "application/x-fastra-markdown";
+pub(crate) use transfer::RawMarkdownPackage;
 pub(super) enum Incoming {
     Text(String),
     Html(String),
@@ -86,14 +87,16 @@ pub(super) async fn read(
     }
 }
 pub(crate) enum FastraMarkdownRead {
-    Found(String),
+    Found(transfer::RawMarkdownPackage),
     Absent,
     Aborted,
+    Failed(&'static str),
 }
 
 /// Liest ausschließlich Fastras eigene Markdown-Zwischenablage (`application/x-fastra-markdown`)
 /// mit 5-Sekunden-Frist, Änderungsprüfung und Abbruchflag für leere unbenannte Tabs
-/// sowie Markdown-Quelltext-Tabs.
+/// sowie Markdown-Quelltext-Tabs — ohne `safe_link`-Ablehnung relativer Links und ohne
+/// vorsorgliche Base64-Dekodierung ungenutzter Bilddaten.
 pub(crate) async fn read_fastra_markdown(
     clipboard: gtk::gdk::Clipboard,
     cancel: Rc<Cell<bool>>,
@@ -113,14 +116,15 @@ pub(crate) async fn read_fastra_markdown(
         let (stream, mime) = input
             .read_future(&[MIME], glib::Priority::DEFAULT)
             .await
-            .ok()?;
+            .map_err(|_| "read")?;
         if mime != MIME {
-            return None;
+            return Err("format");
         }
-        match transfer::stream(stream, &mime).await.ok()? {
-            transfer::Transfer::Markdown { source, .. } if !source.is_empty() => Some(source),
-            _ => None,
+        let package = transfer::stream_source_markdown(stream).await?;
+        if package.source.is_empty() {
+            return Err("empty");
         }
+        Ok(package)
     };
     let timed = glib::future_with_timeout(std::time::Duration::from_secs(5), job).await;
     clipboard.disconnect(handler);
@@ -128,9 +132,10 @@ pub(crate) async fn read_fastra_markdown(
         return FastraMarkdownRead::Aborted;
     }
     match timed {
-        Ok(Some(source)) => FastraMarkdownRead::Found(source),
-        Ok(None) => FastraMarkdownRead::Absent,
-        Err(_) => FastraMarkdownRead::Aborted,
+        Ok(Ok(package)) => FastraMarkdownRead::Found(package),
+        Ok(Err("empty")) => FastraMarkdownRead::Absent,
+        Ok(Err(reason)) => FastraMarkdownRead::Failed(reason),
+        Err(_) => FastraMarkdownRead::Failed("timeout"),
     }
 }
 #[cfg(test)]
@@ -162,5 +167,14 @@ mod tests {
         assert!(decode(MIME, b"{}").is_err());
         assert!(decode("text/plain", b"a\0b").is_err());
         assert!(decode("text/plain", &vec![b'a'; MAX_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn source_markdown_package_allows_relative_links_and_skips_eager_image_base64() {
+        let relative = br#"{"markdown":"Siehe [Guide](docs/guide.md)","url":"file:///proj/README.md","images":"NOT_VALID_BASE64_UNTIL_NEEDED"}"#;
+        let parsed = transfer::decode_source_markdown_package(relative).expect("relative link must pass");
+        assert_eq!(parsed.source, "Siehe [Guide](docs/guide.md)");
+        assert_eq!(parsed.url.as_deref(), Some("file:///proj/README.md"));
+        assert_eq!(parsed.encoded_images.as_deref(), Some("NOT_VALID_BASE64_UNTIL_NEEDED"));
     }
 }

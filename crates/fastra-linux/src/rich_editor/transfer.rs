@@ -11,6 +11,15 @@ pub(super) struct PackageImage {
     pub url: String,
     pub bytes: Arc<Vec<u8>>,
 }
+/// Schlanker Paketrahmen für `application/x-fastra-markdown` im Quelltext-Einfügen:
+/// akzeptiert normale relative Links und lässt `images` bis zur tatsächlichen
+/// Bildübernahme undekodiert.
+#[derive(Debug)]
+pub(crate) struct RawMarkdownPackage {
+    pub source: String,
+    pub url: Option<String>,
+    pub encoded_images: Option<String>,
+}
 #[derive(Debug)]
 pub(super) enum Transfer {
     Text(String),
@@ -106,6 +115,69 @@ fn base64(value: &str, maximum: usize) -> Result<Vec<u8>, &'static str> {
     }
     Ok(bytes)
 }
+pub(super) fn decode_images_field(encoded: &str, cancel: &Cancellation) -> Result<Vec<PackageImage>, &'static str> {
+    let mut images = Vec::new();
+    let mut total = 0usize;
+    if !encoded.is_empty() {
+        cancel.check().map_err(|_| "cancelled")?;
+        let raw = base64(encoded, 96 * 1024 * 1024)?;
+        cancel.check().map_err(|_| "cancelled")?;
+        let encoded_images: BTreeMap<String, String> =
+            serde_json::from_slice(&raw).map_err(|_| "format")?;
+        if encoded_images.len() > 32 {
+            return Err("size");
+        }
+        for (url, encoded) in encoded_images {
+            cancel.check().map_err(|_| "cancelled")?;
+            local_uri(&url)?;
+            let bytes = base64(&encoded, MAX_IMAGE)?;
+            total = total.checked_add(bytes.len()).ok_or("size")?;
+            if total > MAX_IMAGES {
+                return Err("size");
+            }
+            images.push(PackageImage {
+                url,
+                bytes: bytes.into(),
+            });
+        }
+    }
+    Ok(images)
+}
+
+pub(crate) fn decode_source_markdown_package(
+    bytes: &[u8],
+) -> Result<RawMarkdownPackage, &'static str> {
+    if bytes.len() > MAX_PACKAGE {
+        return Err("size");
+    }
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| "format")?;
+    let source = value["markdown"].as_str().ok_or("format")?;
+    if source.len() > fastra_document::EDITABLE_BYTES || source.contains('\0') {
+        return Err("size");
+    }
+    crate::text_limits::validate(source, Language(false)).map_err(|_| "size")?;
+    let url = match value.get("url") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => {
+            local_uri(s)?;
+            Some(s.clone())
+        }
+        _ => return Err("format"),
+    };
+    let encoded_images = match value.get("images") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.is_empty() => None,
+        Some(Value::String(s)) => Some(s.clone()),
+        _ => return Err("format"),
+    };
+    Ok(RawMarkdownPackage {
+        source: source.to_owned(),
+        url,
+        encoded_images,
+    })
+}
+
 pub(super) fn decode(mime: &str, bytes: &[u8]) -> Result<Transfer, &'static str> {
     if bytes.len() > limit(mime) {
         return Err("size");
@@ -137,28 +209,7 @@ pub(super) fn decode(mime: &str, bytes: &[u8]) -> Result<Transfer, &'static str>
                 Some(Value::String(s)) => s.as_str(),
                 _ => return Err("format"),
             };
-            let mut images = Vec::new();
-            let mut total = 0usize;
-            if !encoded.is_empty() {
-                let raw = base64(encoded, 96 * 1024 * 1024)?;
-                let encoded_images: BTreeMap<String, String> =
-                    serde_json::from_slice(&raw).map_err(|_| "format")?;
-                if encoded_images.len() > 32 {
-                    return Err("size");
-                }
-                for (url, encoded) in encoded_images {
-                    local_uri(&url)?;
-                    let bytes = base64(&encoded, MAX_IMAGE)?;
-                    total = total.checked_add(bytes.len()).ok_or("size")?;
-                    if total > MAX_IMAGES {
-                        return Err("size");
-                    }
-                    images.push(PackageImage {
-                        url,
-                        bytes: bytes.into(),
-                    });
-                }
-            }
+            let images = decode_images_field(encoded, &Cancellation::default())?;
             Ok(Transfer::Markdown {
                 source: source.into(),
                 url,
@@ -242,9 +293,11 @@ pub(super) fn local_uri(value: &str) -> Result<PathBuf, &'static str> {
     }
     Ok(path)
 }
-pub(super) async fn stream(stream: gio::InputStream, mime: &str) -> Result<Transfer, &'static str> {
+async fn read_stream_bounded(
+    stream: gio::InputStream,
+    maximum: usize,
+) -> Result<Vec<u8>, &'static str> {
     let result = async {
-        let maximum = limit(mime);
         let mut bytes = Vec::new();
         loop {
             let chunk = stream
@@ -262,14 +315,26 @@ pub(super) async fn stream(stream: gio::InputStream, mime: &str) -> Result<Trans
                 return Err("size");
             }
         }
-        let mime = mime.to_owned();
-        gio::spawn_blocking(move || decode(&mime, &bytes))
-            .await
-            .map_err(|_| "read")?
+        Ok(bytes)
     }
     .await;
     let _ = stream.close_future(glib::Priority::DEFAULT).await;
     result
+}
+pub(super) async fn stream(stream: gio::InputStream, mime: &str) -> Result<Transfer, &'static str> {
+    let bytes = read_stream_bounded(stream, limit(mime)).await?;
+    let mime = mime.to_owned();
+    gio::spawn_blocking(move || decode(&mime, &bytes))
+        .await
+        .map_err(|_| "read")?
+}
+pub(super) async fn stream_source_markdown(
+    stream: gio::InputStream,
+) -> Result<RawMarkdownPackage, &'static str> {
+    let bytes = read_stream_bounded(stream, MAX_PACKAGE).await?;
+    gio::spawn_blocking(move || decode_source_markdown_package(&bytes))
+        .await
+        .map_err(|_| "read")?
 }
 #[cfg(test)]
 mod tests {
@@ -301,6 +366,9 @@ mod tests {
         let images =
             json!({"file:///source/pixel.png":glib::base64_encode(b"image bytes").to_string()})
                 .to_string();
+        let cancelled = Cancellation::default();
+        cancelled.cancel();
+        assert_eq!(decode_images_field(&glib::base64_encode(images.as_bytes()), &cancelled).unwrap_err(), "cancelled");
         let value=json!({"markdown":"==Marked== ![x](pixel.png)","url":"file:///source/document.md","images":glib::base64_encode(images.as_bytes()).to_string()}).to_string();
         let Transfer::Markdown { source, images, .. } =
             decode(clipboard::MIME, value.as_bytes()).unwrap()

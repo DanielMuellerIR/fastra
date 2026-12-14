@@ -175,6 +175,12 @@ pub(crate) fn run(ui: Rc<Ui>) {
                     Some("Geist Mono"),
                     "actual GTK source glyph font: {source_font:?}"
                 );
+                let Ok(print_font) = crate::editor_options::font::print_description(
+                    &source_view.pango_context(), 10, ui.lang,
+                ) else {
+                    return glib::ControlFlow::Continue;
+                };
+                assert_eq!(print_font.family().as_deref(), Some("Geist Mono"));
                 let Some(toggle) = control(
                     ui.window.upcast_ref(),
                     ui.lang.text(

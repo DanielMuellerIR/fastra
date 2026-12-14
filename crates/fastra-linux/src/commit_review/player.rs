@@ -15,8 +15,15 @@ use std::{
 
 struct Preview {
     data: ReadOnlyData,
-    mark: Option<(usize, Vec<(usize, Range<usize>)>)>,
+    mark: Option<ReviewMark>,
 }
+
+struct ReviewMark {
+    side: usize,
+    spans: Vec<(usize, Range<usize>)>,
+}
+
+type FirstPreviewCallback = Box<dyn FnOnce(Result<(), Failure>)>;
 
 pub(crate) struct Player {
     package: Arc<Package>,
@@ -34,7 +41,7 @@ pub(crate) struct Player {
     updating: Cell<bool>,
     generation: Cell<u64>,
     cancel: RefCell<Cancellation>,
-    first: RefCell<Option<Box<dyn FnOnce(Result<(), Failure>)>>>,
+    first: RefCell<Option<FirstPreviewCallback>>,
     lang: Language,
 }
 
@@ -94,7 +101,7 @@ fn prepare(
         if spans.is_empty() {
             return Err(Failure::new("invalidRange"));
         }
-        Some((side, spans))
+        Some(ReviewMark { side, spans })
     } else {
         None
     };
@@ -406,7 +413,7 @@ impl Player {
                             let Some(p) = weak.upgrade().filter(|p| p.current(current)) else {
                                 return;
                             };
-                            if let Some((side, spans)) = mark {
+                            if let Some(ReviewMark { side, spans }) = mark {
                                 let weak = Rc::downgrade(&p);
                                 p.diff.review_mark(side, &spans, move |ready| {
                                     if let Some(p) = weak.upgrade().filter(|p| p.current(current)) {

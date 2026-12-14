@@ -17,6 +17,9 @@ fn two_stale_hubs_merge_disjoint_fields_and_queued_saves_keep_submission_order()
             cancel: RefCell::new(Cancellation::default()),
             busy: Cell::new(false),
             settings_loaded: Cell::new(true),
+            settings_generation: Cell::new(0),
+            last_applied_settings_generation: Cell::new(0),
+            settings_pending: Cell::new(0),
             dialog: RefCell::new(Weak::new()),
             problem: RefCell::new(None),
         }

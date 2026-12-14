@@ -1196,6 +1196,10 @@ Jede Einfügung erzeugt eine eigene Kopie mit freier Nummer, auch bei gleichen
 Bilddaten. Speichere
 neue Dokumente vor dem Einfügen von Bildern (⌘S).
 
+Beim Einfügen von Fastra-Markdown übernimmt Fastra lokale Bilder nur aus den
+mitkopierten Bilddaten. Fehlen diese Daten oder sind sie ungültig, bricht
+Fastra das Einfügen ab. Die Quelldateien liest es dabei nicht nach.
+
 Pro Dateiendung stehen 9.999 Bildnamen zur Verfügung. Sind alle belegt oder
 für Rückgängig reserviert, erklärt Fastra die Grenze und fügt keinen Link ein.
 Vorhandene Bilder bleiben erhalten.
@@ -2461,7 +2465,7 @@ Fastra merkt sich die Wahl lokal im Hintergrund. Ein Fehler erscheint mit „Ern
 
 Die Linux-Einstellungen gruppieren Erscheinungsbild, Schrift und Größe sowie Editor wie auf dem Mac. Unter **Editor** gilt die Seitenlinie für alle Quellansichten; sie verändert weder Text noch Umbruchvorgaben eines Formats. Kleine Einstellungsfenster scrollen. Die Titelleiste sowie Ctrl+W oder Escape schließen das Fenster.
 
-Unter **Markdown → Vorschau-Schrift** wählst du die gemeinsame Leseschrift für Markdown-Vorschau und Rich-Editor. Beide beginnen wie am Mac bei 14 px und folgen dem Dokument-Zoom; Bilder behalten ihre Größe. Die Wahl gilt sofort in offenen Ansichten, ohne Quelltext, Auswahl oder Undo zu ändern. Fehlt eine gespeicherte Schrift, bleibt ihr Name erhalten und Fastra zeigt den vorläufigen Systemersatz an. Fehler beim Laden oder Speichern erlauben einen erneuten Versuch.
+Unter **Markdown → Vorschau-Schrift** wählst du die gemeinsame Leseschrift für Markdown-Vorschau und Rich-Editor. Beide beginnen wie am Mac bei 14 px und folgen dem Dokument-Zoom; Bilder behalten ihre Größe. Die Wahl gilt sofort in offenen Ansichten, ohne Quelltext, Auswahl oder Undo zu ändern. Die Standardschrift ist Geist. Fehlt eine gespeicherte Schrift, verwendet Fastra vorläufig Geist und behält die gespeicherte Wahl bei. Fehler beim Laden oder Speichern erlauben einen erneuten Versuch.
 
 **Markdown → Bei Markdown rechts anzeigen** steuert die seitliche Vorschau appweit und ist standardmäßig eingeschaltet. Der Vorschauknopf verwendet dieselbe Wahl. Vorhandene und neue Markdown-Tabs übernehmen sie; inaktive Tabs laden ihre Vorschau erst beim Anzeigen. Rich-Markdown zeigt keine zusätzliche Seitenvorschau. Beim Zurückwechseln zum Quelltext gilt die aktuelle globale Wahl. Ein anderes Dateiformat schließt die Vorschau, ohne die Vorgabe zu ändern. Lade- und Speicherfehler bleiben in den Einstellungen sichtbar und erlauben einen erneuten Versuch.
 

@@ -58,10 +58,18 @@ fn preview_object_environment(
     ]
 }
 
+pub type IndexProjection<'a> = dyn Fn(&[u8]) -> Result<Vec<u8>, Error> + 'a;
+
 pub struct ExternalIndexEdit<'a> {
     pub path: &'a RepoPath,
     pub expected_working: &'a [u8],
-    pub project_index: &'a dyn Fn(&[u8]) -> Result<Vec<u8>, Error>,
+    pub project_index: &'a IndexProjection<'a>,
+}
+
+struct ExternalIndexRecord {
+    output: GitOutput,
+    texts: [Vec<u8>; 2],
+    oid: Vec<u8>,
 }
 
 pub struct ExternalIndexUndo {
@@ -771,7 +779,7 @@ impl Repository {
     fn write_external_index_record(
         &self, temp: &Path, edit: &ExternalIndexEdit<'_>,
         run: impl Fn(&[OsString]) -> Result<GitOutput, Error>,
-    ) -> Result<(GitOutput, [Vec<u8>; 2], Vec<u8>), Error> {
+    ) -> Result<ExternalIndexRecord, Error> {
         let path = edit.path;
         let entries = run(&["ls-files".into(), "--stage".into(), "-z".into(), "--".into(), path.argument()])?.stdout;
         let Some(tab) = entries.iter().position(|&byte| byte == b'\t') else {
@@ -813,7 +821,11 @@ impl Repository {
         record.extend_from_slice(b",");
         record.extend_from_slice(path.bytes());
         let output = run(&["update-index".into(), "--cacheinfo".into(), OsString::from_vec(record)])?;
-        Ok((output, [original, projected], oid.to_vec()))
+        Ok(ExternalIndexRecord {
+            output,
+            texts: [original, projected],
+            oid: oid.to_vec(),
+        })
     }
 
     fn prepare_index_inner(
@@ -972,10 +984,10 @@ impl Repository {
         let operation_output = if let Some(edits) = external {
             let mut output = None;
             for edit in edits {
-                let (result, text, oid) = self.write_external_index_record(temporary.path(), edit, run)?;
-                external_texts.push(text);
-                expected_blobs.push(oid);
-                output = Some(result);
+                let record = self.write_external_index_record(temporary.path(), edit, run)?;
+                external_texts.push(record.texts);
+                expected_blobs.push(record.oid);
+                output = Some(record.output);
             }
             output.expect("validated nonempty external selection")
         } else {

@@ -22,7 +22,10 @@ pub use history::{
 mod mutation;
 mod status;
 mod tree_status;
-pub use mutation::{ExternalIndexEdit, ExternalIndexUndo, IndexAction, IndexPreview, MAX_EXTERNAL_INDEX_FILES};
+pub use mutation::{
+    ExternalIndexEdit, ExternalIndexUndo, IndexAction, IndexPreview, IndexProjection,
+    MAX_EXTERNAL_INDEX_FILES,
+};
 pub use status::{parse_status, Change, ChangeKind, Status};
 pub use tree_status::{is_git_metadata_path, TreeGitIndex, TreeGitRowStyle, TreeGitState};
 use std::{
@@ -31,6 +34,7 @@ use std::{
     fs,
     os::unix::{ffi::OsStringExt, fs::MetadataExt},
     path::{Path, PathBuf},
+    time::Instant,
 };
 
 pub use fastra_process::{Cancellation, Output as GitOutput, Policy};
@@ -114,6 +118,9 @@ pub struct ReadResult<T> {
     pub output: GitOutput,
 }
 
+/// Der Status bleibt bei einem Fehler der Ignore-Abfrage verfügbar.
+pub type TreeStatusAndIgnored = (Status, Result<HashSet<Vec<u8>>, Error>);
+
 #[derive(Debug, Clone)]
 pub struct Git {
     executable: PathBuf,
@@ -176,14 +183,10 @@ impl Git {
     ) -> Result<GitOutput, Error> {
         self.checked_env(directory, arguments, policy, cancellation, &[])
     }
-    fn checked_env(
-        &self,
-        directory: &Path,
+    fn standard_command(
         arguments: &[OsString],
-        policy: Policy,
-        cancellation: &Cancellation,
         extra: &[(OsString, OsString)],
-    ) -> Result<GitOutput, Error> {
+    ) -> (Vec<OsString>, fastra_process::Environment) {
         let mut all: Vec<OsString> = [
             "--no-pager",
             "-c",
@@ -214,6 +217,17 @@ impl Git {
             .collect(),
         };
         environment.set.extend_from_slice(extra);
+        (all, environment)
+    }
+    fn checked_env(
+        &self,
+        directory: &Path,
+        arguments: &[OsString],
+        policy: Policy,
+        cancellation: &Cancellation,
+        extra: &[(OsString, OsString)],
+    ) -> Result<GitOutput, Error> {
+        let (all, environment) = Self::standard_command(arguments, extra);
         let result = if self.terminate_on_parent_loss {
             fastra_process::run_with_stderr(&self.executable,directory,&all,policy,cancellation,&environment,fastra_process::ParentLoss::Terminate,&mut |_|{})?
         } else {
@@ -232,36 +246,9 @@ impl Git {
         input: &[u8],
         policy: Policy,
         cancellation: &Cancellation,
+        extra: &[(OsString, OsString)],
     ) -> Result<GitOutput, Error> {
-        let mut all: Vec<OsString> = [
-            "--no-pager",
-            "-c",
-            "color.ui=false",
-            "-c",
-            "core.fsmonitor=false",
-        ]
-        .into_iter()
-        .map(Into::into)
-        .collect();
-        all.extend_from_slice(arguments);
-        let environment = fastra_process::Environment {
-            remove_prefixes: vec!["GIT_".into()],
-            set: [
-                ("GIT_TERMINAL_PROMPT", "0"),
-                ("GIT_NO_LAZY_FETCH", "1"),
-                ("GIT_ALLOW_PROTOCOL", ""),
-                ("GIT_ASKPASS", "/usr/bin/false"),
-                ("SSH_ASKPASS", "/usr/bin/false"),
-                ("SSH_ASKPASS_REQUIRE", "never"),
-                ("GIT_LITERAL_PATHSPECS", "1"),
-                ("GIT_OPTIONAL_LOCKS", "0"),
-                ("GIT_EDITOR", "/usr/bin/false"),
-                ("GIT_SEQUENCE_EDITOR", "/usr/bin/false"),
-            ]
-            .into_iter()
-            .map(|(key, value)| (key.into(), value.into()))
-            .collect(),
-        };
+        let (all, environment) = Self::standard_command(arguments, extra);
         Ok(fastra_process::run_with_input(
             &self.executable,
             directory,
@@ -273,6 +260,30 @@ impl Git {
         )?)
     }
 }
+fn is_check_ignore_path_error(output: &GitOutput) -> bool {
+    if output.exit_code != Some(128) {
+        return false;
+    }
+    let stderr = &output.stderr;
+    stderr.windows(b"beyond a symbolic link".len()).any(|w| w == b"beyond a symbolic link")
+        || stderr.windows(b"outside repository".len()).any(|w| w == b"outside repository")
+        || stderr.windows(b"is in submodule".len()).any(|w| w == b"is in submodule")
+        || stderr.windows(b"Invalid path".len()).any(|w| w == b"Invalid path")
+        || stderr.windows(b"invalid path".len()).any(|w| w == b"invalid path")
+}
+
+fn is_splittable_check_ignore_error(error: &Error) -> bool {
+    match error {
+        Error::GitFailed(output) => is_check_ignore_path_error(output),
+        Error::Capture { message, output } => {
+            (message.starts_with("child stdin:")
+                || message == "child exited before complete stdin")
+                && is_check_ignore_path_error(output)
+        }
+        _ => false,
+    }
+}
+
 fn not_repository(output: &GitOutput) -> bool {
     let diagnostic = &output.stderr;
     let outside = b"fatal: not a git repository (or any of the parent directories): .git\n";
@@ -381,6 +392,26 @@ impl Repository {
             output,
         })
     }
+    /// Kombiniert Status- und `.gitignore`-Abfrage für die Seitenleiste nach einer
+    /// einzigen Repository-Verifikation, um redundante `rev-parse`-Subprozesse zu sparen.
+    pub fn tree_status_and_ignored(
+        &self,
+        relative_paths: &[Vec<u8>],
+        policy: Policy,
+        cancellation: &Cancellation,
+    ) -> Result<TreeStatusAndIgnored, Error> {
+        let status = self.tree_status(policy, cancellation)?.value;
+        if relative_paths.is_empty() {
+            return Ok((status, Ok(HashSet::new())));
+        }
+        if identity(&self.root)? != self.root_identity
+            || identity(&self.git_dir)? != self.git_identity
+        {
+            return Err(Error::StaleRepository);
+        }
+        let ignored = self.check_ignored_verified(relative_paths, policy, cancellation);
+        Ok((status, ignored))
+    }
     /// Fragt Git per `check-ignore --stdin -z`, welche repo-relativen Pfade
     /// ignoriert sind. Ohne `--no-index`, damit `git add -f`-Dateien nicht
     /// fälschlich als ignoriert gemeldet werden.
@@ -391,6 +422,15 @@ impl Repository {
         cancellation: &Cancellation,
     ) -> Result<HashSet<Vec<u8>>, Error> {
         self.verify(policy, cancellation)?;
+        self.check_ignored_verified(relative_paths, policy, cancellation)
+    }
+    fn check_ignored_verified(
+        &self,
+        relative_paths: &[Vec<u8>],
+        policy: Policy,
+        cancellation: &Cancellation,
+    ) -> Result<HashSet<Vec<u8>>, Error> {
+        const MAX_SPLIT_RUNS: usize = 64;
         let mut ignored = HashSet::new();
         let arguments: [OsString; 5] = [
             "--no-optional-locks".into(),
@@ -399,6 +439,9 @@ impl Repository {
             "--stdin".into(),
             "-z".into(),
         ];
+        let extra_env: [(OsString, OsString); 1] = [("LC_ALL".into(), "C".into())];
+        let deadline = Instant::now() + policy.timeout;
+        let mut split_budget = MAX_SPLIT_RUNS;
         // Bei sehr großen Ordnern in Stücke unterhalb von MAX_INPUT_BYTES teilen.
         let max_chunk_bytes = fastra_process::MAX_INPUT_BYTES / 2;
         let mut chunk = Vec::new();
@@ -407,10 +450,22 @@ impl Repository {
             if input.is_empty() {
                 return Ok(());
             }
-            let output = self.git.run_with_input(&self.root, &arguments, &input, policy, cancellation)?;
-            if output.stdout_truncated {
-                return Err(Error::OutputLimit(output));
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(Error::TimedOut(GitOutput::empty()));
             }
+            let step_policy = Policy {
+                timeout: remaining.min(policy.timeout),
+                ..policy
+            };
+            let output = self.git.run_with_input(
+                &self.root,
+                &arguments,
+                &input,
+                step_policy,
+                cancellation,
+                &extra_env,
+            )?;
             match output.exit_code {
                 Some(0) => {
                     ignored.extend(tree_status::parse_check_ignore_output(&output.stdout));
@@ -420,46 +475,54 @@ impl Repository {
                 _ => Err(Error::GitFailed(output)),
             }
         };
-        let flush = |chunk: &mut Vec<Vec<u8>>, ignored: &mut HashSet<Vec<u8>>| -> Result<(), Error> {
-            let batch = std::mem::take(chunk);
+        let run_resilient = |batch: &[Vec<u8>],
+                             ignored: &mut HashSet<Vec<u8>>,
+                             split_budget: &mut usize|
+         -> Result<(), Error> {
             if batch.is_empty() {
                 return Ok(());
             }
-            match run_batch(&batch, ignored) {
-                Ok(()) => Ok(()),
-                Err(Error::GitFailed(_)) if batch.len() > 1 => {
-                    // Ein einzelner Pfad hinter einem neu entstandenen Symlink bricht
-                    // `check-ignore` mit Exit 128 ab. Pro Elternordner wiederholen,
-                    // damit alle übrigen Ordner ihre Ignore-Farben behalten.
-                    let mut by_parent: std::collections::BTreeMap<Vec<u8>, Vec<Vec<u8>>> =
-                        std::collections::BTreeMap::new();
-                    for path in batch {
-                        let parent = match path.iter().rposition(|b| *b == b'/') {
-                            Some(slash) => path[..slash].to_vec(),
-                            None => Vec::new(),
-                        };
-                        by_parent.entry(parent).or_default().push(path);
-                    }
-                    for group in by_parent.values() {
-                        let _ = run_batch(group, ignored);
-                    }
-                    Ok(())
+            let mut stack: Vec<&[Vec<u8>]> = vec![batch];
+            while let Some(slice) = stack.pop() {
+                if cancellation.is_cancelled() {
+                    return Err(Error::Cancelled(GitOutput::empty()));
                 }
-                Err(error) => Err(error),
+                match run_batch(slice, ignored) {
+                    Ok(()) => {}
+                    Err(error) if is_splittable_check_ignore_error(&error) => {
+                        // Einzelnen ungültigen Symlink-/Submodul-Pfad überspringen;
+                        // größere Batches per binärer Teilung im Budget eingrenzen,
+                        // damit alle gültigen Nachbarpfade erhalten bleiben.
+                        if slice.len() <= 1 {
+                            continue;
+                        }
+                        if *split_budget == 0 {
+                            return Err(error);
+                        }
+                        *split_budget -= 1;
+                        let mid = slice.len() / 2;
+                        stack.push(&slice[mid..]);
+                        stack.push(&slice[..mid]);
+                    }
+                    Err(error) => return Err(error),
+                }
             }
+            Ok(())
         };
         let mut chunk_bytes = 0usize;
         for path in relative_paths {
             let needed = path.len().saturating_add(3);
             if !chunk.is_empty() && chunk_bytes.saturating_add(needed) > max_chunk_bytes {
-                flush(&mut chunk, &mut ignored)?;
+                let batch = std::mem::take(&mut chunk);
+                run_resilient(&batch, &mut ignored, &mut split_budget)?;
                 chunk_bytes = 0;
             }
             chunk.push(path.clone());
             chunk_bytes = chunk_bytes.saturating_add(needed);
         }
         if !chunk.is_empty() {
-            flush(&mut chunk, &mut ignored)?;
+            let batch = std::mem::take(&mut chunk);
+            run_resilient(&batch, &mut ignored, &mut split_budget)?;
         }
         Ok(ignored)
     }

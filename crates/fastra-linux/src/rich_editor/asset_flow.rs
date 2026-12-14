@@ -63,6 +63,250 @@ pub(crate) struct Reference {
     pub alt: String,
     pub title: String,
 }
+pub(crate) struct SourcePrepared {
+    pub plan: Plan,
+    pub snippet: String,
+}
+
+fn is_local_markdown_image_destination(dest: &str) -> bool {
+    let trimmed = dest.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    !(lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("data:")
+        || lower.starts_with("mailto:"))
+}
+
+fn html_contains_local_img(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i + 4 <= bytes.len() {
+        if bytes[i..].starts_with(b"<!--") {
+            if let Some(end) = raw[i + 4..].find("-->") {
+                i += 4 + end + 3;
+                continue;
+            }
+            break;
+        }
+        if bytes[i] == b'<'
+            && bytes[i + 1].eq_ignore_ascii_case(&b'i')
+            && bytes[i + 2].eq_ignore_ascii_case(&b'm')
+            && bytes[i + 3].eq_ignore_ascii_case(&b'g')
+            && bytes
+                .get(i + 4)
+                .is_none_or(|b| b.is_ascii_whitespace() || *b == b'>' || *b == b'/')
+        {
+            i += 4;
+            // Attribute strukturiert bis zum schließenden '>' parsen, damit z. B.
+            // `alt="src"` nicht als `src`-Attribut fehlgedeutet wird.
+            while i < bytes.len() && bytes[i] != b'>' {
+                while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
+                    i += 1;
+                }
+                if i >= bytes.len() || bytes[i] == b'>' {
+                    break;
+                }
+                let name_start = i;
+                while i < bytes.len()
+                    && !bytes[i].is_ascii_whitespace()
+                    && bytes[i] != b'='
+                    && bytes[i] != b'>'
+                    && bytes[i] != b'/'
+                {
+                    i += 1;
+                }
+                let attr_name = &raw[name_start..i];
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                let mut attr_value: Option<&str> = None;
+                if i < bytes.len() && bytes[i] == b'=' {
+                    i += 1;
+                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                        let quote = bytes[i];
+                        i += 1;
+                        let val_start = i;
+                        while i < bytes.len() && bytes[i] != quote {
+                            i += 1;
+                        }
+                        attr_value = Some(&raw[val_start..i]);
+                        if i < bytes.len() {
+                            i += 1;
+                        }
+                    } else {
+                        let val_start = i;
+                        while i < bytes.len()
+                            && !bytes[i].is_ascii_whitespace()
+                            && bytes[i] != b'>'
+                        {
+                            i += 1;
+                        }
+                        attr_value = Some(&raw[val_start..i]);
+                    }
+                }
+                if attr_name.eq_ignore_ascii_case("src") {
+                    if let Some(dest) = attr_value {
+                        if is_local_markdown_image_destination(dest) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+pub(crate) fn source_markdown_image_refs(source: &str) -> Result<Vec<Reference>, String> {
+    let mut parser = crate::markdown::syntax::events(source, &Cancellation::default())
+        .map_err(|_| "Markdown image analysis limit")?
+        .into_iter();
+    let mut output = Vec::new();
+    let mut count = 0;
+    while let Some((event, range, _)) = parser.next() {
+        count += 1;
+        if count > 50_000 {
+            return Err("Markdown image complexity limit".into());
+        }
+        match event {
+            Event::Start(Tag::Image {
+                dest_url, title, ..
+            }) => {
+                let mut alt = String::new();
+                for (event, _, _) in parser.by_ref() {
+                    match event {
+                        Event::End(TagEnd::Image) => break,
+                        Event::Text(value) | Event::Code(value) => alt.push_str(&value),
+                        Event::SoftBreak | Event::HardBreak => alt.push(' '),
+                        Event::Start(Tag::Image { .. }) => {
+                            return Err("Nested Markdown images are unsupported".into());
+                        }
+                        _ => {}
+                    }
+                }
+                if !is_local_markdown_image_destination(&dest_url) {
+                    continue;
+                }
+                if output.len() >= 128 {
+                    return Err("Image reference limit".into());
+                }
+                output.push(Reference {
+                    range,
+                    url: dest_url.to_string(),
+                    alt,
+                    title: title.to_string(),
+                });
+            }
+            Event::Html(raw) | Event::InlineHtml(raw) if html_contains_local_img(&raw) => {
+                return Err("Local HTML image references cannot be imported automatically".into());
+            }
+            _ => {}
+        }
+    }
+    Ok(output)
+}
+
+pub(crate) fn source_markdown_has_local_images(source: &str) -> Result<bool, String> {
+    Ok(!source_markdown_image_refs(source)?.is_empty())
+}
+
+pub(crate) fn prepare_source_markdown_assets(
+    package: &transfer::RawMarkdownPackage,
+    target_path: &Path,
+    owner: Owner,
+    cancel: &crate::viewer::Cancellation,
+) -> Result<Option<SourcePrepared>, String> {
+    let refs = source_markdown_image_refs(&package.source)?;
+    if refs.is_empty() {
+        return Ok(None);
+    }
+    let encoded = package.encoded_images.as_deref().unwrap_or("");
+    let images = transfer::decode_images_field(encoded, &cancel.core())
+        .map_err(|reason| format!("clipboard:{reason}"))?;
+    let base = package
+        .url
+        .as_deref()
+        .map(transfer::local_uri)
+        .transpose()
+        .map_err(str::to_owned)?;
+    let mut payload = BTreeMap::new();
+    for image in images {
+        let key = normalized(&transfer::local_uri(&image.url).map_err(str::to_owned)?)?;
+        if payload.insert(key, image.bytes).is_some() {
+            return Err("Duplicate image identity in package".into());
+        }
+    }
+    let mut budget = BatchBudget::new();
+    let mut pictures = Vec::new();
+    let mut copied = BTreeMap::new();
+    let mut ref_picture = Vec::new();
+    for reference in &refs {
+        let key = resolve(&reference.url, base.as_deref())?;
+        let index = if let Some(index) = copied.get(&key) {
+            *index
+        } else {
+            let bytes = payload
+                .get(&key)
+                .ok_or("Image package is incomplete; no implicit file reads are allowed")?
+                .clone();
+            let extension = images::extension(&key).ok_or("Unsupported package image type")?;
+            let index = pictures.len();
+            pictures.push(picture(
+                bytes,
+                extension,
+                reference.alt.clone(),
+                cancel,
+                &mut budget,
+            )?);
+            copied.insert(key, index);
+            index
+        };
+        ref_picture.push(index);
+    }
+    let plan = Plan::prepare(
+        target_path,
+        owner,
+        pictures
+            .iter()
+            .map(|p| Input {
+                extension: p.extension.into(),
+                bytes: p.bytes.clone(),
+            })
+            .collect(),
+        &cancel.core(),
+    )
+    .map_err(|e| e.to_string())?;
+    let relative = plan
+        .preview()
+        .iter()
+        .map(|p| {
+            p.relative
+                .to_str()
+                .map(str::to_owned)
+                .ok_or("Asset path is not UTF-8")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut source = package.source.clone();
+    for (reference, index) in refs.iter().zip(ref_picture).rev() {
+        source.replace_range(
+            reference.range.clone(),
+            &image_link(&reference.alt, &relative[index], &reference.title),
+        );
+    }
+    if source.len() > fastra_document::EDITABLE_BYTES {
+        return Err("Markdown result exceeds its limit".into());
+    }
+    Ok(Some(SourcePrepared { plan, snippet: source }))
+}
+
 pub(crate) fn references(source: &str) -> Result<Vec<Reference>, String> {
     let mut parser = crate::markdown::syntax::events(source, &Cancellation::default()).map_err(|_| "Markdown image analysis limit")?.into_iter();
     let mut output = Vec::new();
@@ -435,6 +679,20 @@ fn prepare_with_budget(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_markdown_image_refs_detects_local_images_without_blocking_links_or_html() {
+        assert!(!source_markdown_has_local_images("Siehe [Guide](docs/guide.md) und ![Web](https://example.com/a.png)").unwrap());
+        assert!(!source_markdown_has_local_images("<table><tr><td><img src=\"https://example.com/a.png\"></td></tr></table>").unwrap());
+        assert!(source_markdown_has_local_images("<img src=\"images/lokal.png\">").is_err());
+        assert!(source_markdown_has_local_images("<img alt=\"src\" src=\"images/lokal.png\">").is_err());
+        assert!(!source_markdown_has_local_images("<img alt=\"src=lokal.png\" src=\"https://example.com/a.png\">").unwrap());
+        assert!(!source_markdown_has_local_images("<!-- <img src=\"images/lokal.png\"> -->").unwrap());
+        let refs = source_markdown_image_refs("Text ![Foto](images/foto.png \"Titel\")").unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].url, "images/foto.png");
+        assert_eq!(refs[0].alt, "Foto");
+        assert_eq!(refs[0].title, "Titel");
+    }
     #[test]
     fn batch_budget_is_incremental_and_rejects_without_partial_accounting() {
         let mut budget = BatchBudget {

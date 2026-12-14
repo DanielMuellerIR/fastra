@@ -934,6 +934,9 @@ pub(super) fn restore(doc: &Rc<Document>) {
     );
 }
 pub(super) fn saved(doc: &Document) {
+    if doc.disk_path().is_some() {
+        doc.markdown_detected.set(false);
+    }
     if let Some(state) = doc.editor_options.borrow().as_ref() {
         state.apply_language();
         state.persist();

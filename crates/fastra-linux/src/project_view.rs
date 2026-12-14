@@ -132,7 +132,7 @@ impl From<&str> for TreeError {
     fn from(error: &str) -> Self { Self::Other(error.into()) }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct TreeGitData {
     /// Relatives Präfix von `repo.root()` zu `tree.root` (leer, wenn identisch).
     repo_prefix: PathBuf,
@@ -156,38 +156,107 @@ impl TreeGitData {
     }
 }
 
-fn read_tree_git(root: &Path, entries: &[Entry], cancel: &AtomicBool) -> Option<TreeGitData> {
+enum TreeGitOutcome {
+    Loaded(TreeGitData),
+    StatusOnly {
+        repo_prefix: PathBuf,
+        index: fastra_git::TreeGitIndex,
+    },
+    NotRepository,
+    TransientError,
+}
+
+fn read_tree_git(root: &Path, entries: &[Entry], cancel: &Arc<AtomicBool>) -> TreeGitOutcome {
     if cancel.load(Ordering::Relaxed) {
-        return None;
+        return TreeGitOutcome::TransientError;
     }
-    let git_binary = support::find_program("git")?;
-    let git = fastra_git::Git::new(git_binary).ok()?;
+    if entries.is_empty() {
+        return TreeGitOutcome::NotRepository;
+    }
+    let Some(git_binary) = support::find_program("git") else {
+        return TreeGitOutcome::NotRepository;
+    };
+    let Ok(git) = fastra_git::Git::new(git_binary) else {
+        return TreeGitOutcome::NotRepository;
+    };
     let policy = fastra_git::Policy {
         timeout: Duration::from_secs(5),
         ..fastra_git::Policy::default()
     };
-    let git_cancel = fastra_git::Cancellation::default();
-    let repo = git.discover(root, policy, &git_cancel).ok()?;
+    let git_cancel = fastra_git::Cancellation::from_shared_flag(Arc::clone(cancel));
+    let repo = match git.discover(root, policy, &git_cancel) {
+        Ok(repo) => repo,
+        Err(fastra_git::Error::NotRepository(_)) => return TreeGitOutcome::NotRepository,
+        Err(_) => return TreeGitOutcome::TransientError,
+    };
     if cancel.load(Ordering::Relaxed) {
-        return None;
+        return TreeGitOutcome::TransientError;
     }
-    let repo_prefix = root.strip_prefix(repo.root()).ok()?.to_path_buf();
-    let status = repo.tree_status(policy, &git_cancel).ok()?.value;
-    if cancel.load(Ordering::Relaxed) {
-        return None;
-    }
-    let index = fastra_git::TreeGitIndex::from_status(&status);
+    let Ok(repo_prefix) = root.strip_prefix(repo.root()).map(Path::to_path_buf) else {
+        return TreeGitOutcome::NotRepository;
+    };
     let paths: Vec<Vec<u8>> = entries
         .iter()
         .map(|entry| TreeGitData::repo_relative_bytes(&repo_prefix, &entry.relative))
         .filter(|path| !fastra_git::is_git_metadata_path(path))
         .collect();
-    let ignored = if paths.is_empty() {
-        HashSet::new()
-    } else {
-        repo.check_ignored(&paths, policy, &git_cancel).unwrap_or_default()
+    let (status, ignored_result) = match repo.tree_status_and_ignored(&paths, policy, &git_cancel) {
+        Ok(result) => result,
+        Err(fastra_git::Error::NotRepository(_)) => return TreeGitOutcome::NotRepository,
+        Err(_) => return TreeGitOutcome::TransientError,
     };
-    Some(TreeGitData { repo_prefix, index, ignored })
+    let index = fastra_git::TreeGitIndex::from_status(&status);
+    match ignored_result {
+        Ok(ignored) => TreeGitOutcome::Loaded(TreeGitData {
+            repo_prefix,
+            index,
+            ignored,
+        }),
+        Err(_) => TreeGitOutcome::StatusOnly { repo_prefix, index },
+    }
+}
+
+fn merge_tree_git(
+    tree: &mut Tree,
+    outcome: TreeGitOutcome,
+    previous: Option<&Tree>,
+) {
+    let same_root_git = previous
+        .filter(|prev| prev.root == tree.root && prev.identity == tree.identity)
+        .and_then(|prev| prev.git.as_ref());
+    tree.git = match outcome {
+        TreeGitOutcome::Loaded(data) => Some(data),
+        TreeGitOutcome::NotRepository => None,
+        TreeGitOutcome::TransientError => {
+            if tree.entries.is_empty() {
+                None
+            } else {
+                same_root_git.cloned()
+            }
+        }
+        TreeGitOutcome::StatusOnly { repo_prefix, index } => {
+            let current_paths: HashSet<Vec<u8>> = tree
+                .entries
+                .iter()
+                .map(|entry| TreeGitData::repo_relative_bytes(&repo_prefix, &entry.relative))
+                .collect();
+            let ignored = same_root_git
+                .filter(|prev| prev.repo_prefix == repo_prefix)
+                .map(|prev| {
+                    prev.ignored
+                        .iter()
+                        .filter(|path| current_paths.contains(*path))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(TreeGitData {
+                repo_prefix,
+                index,
+                ignored,
+            })
+        }
+    };
 }
 
 fn git_state_tooltip(state: fastra_git::TreeGitState, lang: super::Language) -> &'static str {
@@ -479,17 +548,17 @@ fn scan_bound_directory(
 fn read_view_tree(
     path: &Path,
     hidden: bool,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     previous_limit: Option<(RootBinding, TreeLimit)>,
     expanded: &HashSet<PathBuf>,
     browse: Option<&OpenDirectory>,
     expanding: Option<&OpenDirectory>,
-) -> Result<Tree, TreeError> {
-    let mut tree = read_view_tree_entries(
-        path, hidden, cancel, previous_limit, expanded, browse, expanding,
+) -> Result<(Tree, TreeGitOutcome), TreeError> {
+    let tree = read_view_tree_entries(
+        path, hidden, cancel.as_ref(), previous_limit, expanded, browse, expanding,
     )?;
-    tree.git = read_tree_git(&tree.root, &tree.entries, cancel);
-    Ok(tree)
+    let git_outcome = read_tree_git(&tree.root, &tree.entries, cancel);
+    Ok((tree, git_outcome))
 }
 
 fn read_view_tree_entries(
@@ -910,7 +979,11 @@ impl State {
                 let Some(ui) = state.ui.upgrade() else { return };
                 let expanding = state.expanding.borrow_mut().take();
                 match result {
-                    Ok(Ok(tree)) => {
+                    Ok(Ok((mut tree, git_outcome))) => {
+                        {
+                            let previous = state.tree.borrow();
+                            merge_tree_git(&mut tree, git_outcome, previous.as_ref());
+                        }
                         let tree_was_empty = state.tree.borrow().is_none();
                         if tree.direct.is_none() && (tree_was_empty || tree.branch_limit.is_some()) {
                             state.collapsed.borrow_mut().extend(tree.entries.iter()
@@ -1618,7 +1691,18 @@ pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {
         }
     });
     *ui.project.borrow_mut() = Some(state.clone());
-    super::chrome::sidebar(ui, &root, &path, &filter, &hidden, &filter_status, &directory_controls, &list_scroll);
+    super::chrome::sidebar(
+        ui,
+        super::chrome::SidebarWidgets {
+            root: &root,
+            path: &path,
+            filter: &filter,
+            hidden: &hidden,
+            filter_status: &filter_status,
+            directory_controls: &directory_controls,
+            list: &list_scroll,
+        },
+    );
     state.start_polling();
     window.present();
     state
@@ -1859,7 +1943,7 @@ mod tests {
             fs::write(dir.path().join(i.to_string()), []).unwrap();
         }
         assert!(scan(dir.path(), true, &AtomicBool::new(false)).is_err());
-        let tree = read_view_tree(dir.path(), false, &AtomicBool::new(false), None, &HashSet::new(), None, None).unwrap();
+        let (tree, _) = read_view_tree(dir.path(), false, &Arc::new(AtomicBool::new(false)), None, &HashSet::new(), None, None).unwrap();
         assert_eq!(tree.branch_limit, Some(TreeLimit::Entries));
         assert_eq!(tree.entries.len(), MAX_ENTRIES + 1);
         assert!(tree.direct.is_some_and(|directory| directory.issue.is_none()));
@@ -1875,8 +1959,8 @@ mod tests {
         for i in 0..=MAX_ENTRIES {
             fs::write(folder.join(i.to_string()), []).unwrap();
         }
-        let cancel = AtomicBool::new(false);
-        let tree = read_view_tree(dir.path(), false, &cancel, None, &HashSet::new(), None, None).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tree, _) = read_view_tree(dir.path(), false, &cancel, None, &HashSet::new(), None, None).unwrap();
         assert_eq!(tree.branch_limit, Some(TreeLimit::Entries));
         assert_eq!(tree.entries.iter().map(|entry| entry.relative.as_path()).collect::<Vec<_>>(),
                    [Path::new("sources"), Path::new("root.txt")]);
@@ -1885,7 +1969,7 @@ mod tests {
         assert!(matches!(read_view_tree(dir.path(), false, &cancel,
             Some((root.clone(), TreeLimit::Entries)), &expanded, None, None), Err(TreeError::Limit(TreeLimit::Entries))));
         let target = OpenDirectory { root: root.clone(), ancestors: vec![tree.entries[0].clone()] };
-        let direct = read_view_tree(dir.path(), false, &cancel,
+        let (direct, _) = read_view_tree(dir.path(), false, &cancel,
             Some((root.clone(), TreeLimit::Entries)), &expanded, None, Some(&target)).unwrap();
         assert_eq!(direct.direct.unwrap().relative, Path::new("sources"));
         assert_eq!(direct.entries.len(), MAX_ENTRIES + 1);
@@ -1985,8 +2069,9 @@ mod tests {
         fs::write(root.join("sub/skip.log"), "ignored\n").unwrap();
         fs::write(root.join("build/nested/art.o"), "ignored\n").unwrap();
 
-        let cancel = AtomicBool::new(false);
-        let tree = read_view_tree(root, false, &cancel, None, &HashSet::new(), None, None).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (mut tree, outcome) = read_view_tree(root, false, &cancel, None, &HashSet::new(), None, None).unwrap();
+        merge_tree_git(&mut tree, outcome, None);
         let git_data = tree.git.as_ref().expect("git tree data");
         use fastra_git::{TreeGitRowStyle::*, TreeGitState::*};
         assert_eq!(git_data.row_style(Path::new("sub/clean.txt"), false), Normal);
@@ -1997,8 +2082,24 @@ mod tests {
         assert_eq!(git_data.row_style(Path::new("build"), true), Ignored);
         assert_eq!(git_data.row_style(Path::new("build/nested/art.o"), false), Ignored);
 
+        // Transienter Fehler behält den letzten gültigen Git-Stand derselben Wurzel (kein Flackern).
+        let previous = tree;
+        let mut transient_tree = Tree {
+            root: previous.root.clone(),
+            identity: previous.identity,
+            entries: previous.entries.clone(),
+            issues: Vec::new(),
+            branch_limit: None,
+            opened: HashSet::new(),
+            direct: None,
+            git: None,
+        };
+        merge_tree_git(&mut transient_tree, TreeGitOutcome::TransientError, Some(&previous));
+        assert_eq!(transient_tree.git, previous.git);
+
         // Auch beim Öffnen eines Unterordners des Repos bleiben Status und Ignore korrekt.
-        let sub_tree = read_view_tree(&root.join("sub"), false, &cancel, None, &HashSet::new(), None, None).unwrap();
+        let (mut sub_tree, sub_outcome) = read_view_tree(&root.join("sub"), false, &cancel, None, &HashSet::new(), None, None).unwrap();
+        merge_tree_git(&mut sub_tree, sub_outcome, None);
         let sub_git = sub_tree.git.as_ref().expect("sub git tree data");
         assert_eq!(sub_git.row_style(Path::new("clean.txt"), false), Normal);
         assert_eq!(sub_git.row_style(Path::new("inner"), true), State(Modified));

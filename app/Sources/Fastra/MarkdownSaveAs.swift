@@ -1,5 +1,7 @@
 import Foundation
 import Darwin
+import ImageIO
+import UniformTypeIdentifiers
 import cmark_gfm
 import cmark_gfm_extensions
 
@@ -55,37 +57,110 @@ enum MarkdownSaveAs {
         let replacement: (String) -> String
     }
 
-    static func prepare(content: String, sourceURL: URL, targetURL: URL,
-                        copyImagesInSameDirectory: Bool = false,
-                        imageData: [String: Data] = [:]) throws -> Prepared {
-        guard copyImagesInSameDirectory || sourceURL.deletingLastPathComponent().canonicalFileURL
+    private static let unsavedBaseURL = URL(fileURLWithPath: "/fastra-unsaved/document.md")
+
+    /// Prüft ohne visuellen Renderdurchlauf, ob ein Markdown-Ausschnitt lokale
+    /// Bildverweise enthält (z. B. beim Einfügen eines Textbausteins in ein
+    /// ungespeichertes Dokument).
+    static func hasLocalImageReferences(_ content: String) -> Bool {
+        MarkdownRichText.renderQueue.sync {
+            !imageReferences(content, sourceURL: unsavedBaseURL).isEmpty
+        }
+    }
+
+    /// Auf der Hintergrundqueue beider Editoren. Die Quell-URL dient nur als
+    /// Schlüssel für Paketdaten und erteilt keine Leserechte auf lokale Dateien.
+    static func prepareClipboard(content: String, sourceURL: URL?, targetURL: URL?,
+                                 encodedImages: String?) throws -> Prepared {
+        let base = sourceURL ?? unsavedBaseURL
+        let references = MarkdownRichText.renderQueue.sync { imageReferences(content, sourceURL: base) }
+        guard !references.isEmpty else { return Prepared(content: content, createdImages: []) }
+        guard let targetURL else { throw MarkdownImageStore.StoreError.documentNotSaved }
+        // Bilder und JSON sind jeweils Base64-kodiert. Auch die äußere Hülle begrenzen.
+        guard sourceURL?.isFileURL == true, let encodedImages,
+              encodedImages.utf8.count <= 2 * MarkdownClipboardImages.maximumTotalBytes,
+              let data = Data(base64Encoded: encodedImages),
+              let images = try? JSONDecoder().decode([String: Data].self, from: data) else {
+            throw MarkdownImageStore.StoreError.unreadableImage
+        }
+        var remaining = MarkdownClipboardImages.maximumTotalBytes
+        for image in images.values {
+            guard image.count <= remaining else { throw MarkdownImageStore.StoreError.unreadableImage }
+            remaining -= image.count
+        }
+        return try copyReferences(references, content: content, targetURL: targetURL, source: .clipboard(images))
+    }
+
+    private static func isValidEmbeddedImage(_ data: Data, fileExtension: String) -> Bool {
+        guard !data.isEmpty,
+              data.count <= MarkdownClipboardImages.maximumTotalBytes,
+              MarkdownImageStore.insertableImageExtensions.contains(fileExtension),
+              let expectedType = UTType(filenameExtension: fileExtension),
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0,
+              let actualIdentifier = CGImageSourceGetType(source) as String?,
+              let actualType = UTType(actualIdentifier),
+              actualType.conforms(to: expectedType),
+              CGImageSourceCreateImageAtIndex(source, 0, nil) != nil else {
+            return false
+        }
+        return true
+    }
+
+    static func prepare(content: String, sourceURL: URL, targetURL: URL) throws -> Prepared {
+        guard sourceURL.deletingLastPathComponent().canonicalFileURL
                 != targetURL.deletingLastPathComponent().canonicalFileURL else {
             return Prepared(content: content, createdImages: [])
         }
         let references = MarkdownRichText.renderQueue.sync {
             imageReferences(content, sourceURL: sourceURL)
         }
+        return try copyReferences(references, content: content, targetURL: targetURL, source: .file)
+    }
+
+    private enum ImageSource {
+        case file
+        case clipboard([String: Data])
+    }
+
+    private static func copyReferences(_ references: [Reference], content: String, targetURL: URL,
+                                       source: ImageSource) throws -> Prepared {
         var copies: [URL: MarkdownImageStore.StoredImage] = [:]
         var created: [MarkdownImageStore.StoredImage] = []
         do {
             for reference in references where copies[reference.url] == nil {
                 let stored: MarkdownImageStore.StoredImage
-                if let data = imageData[reference.url.absoluteString] {
+                switch source {
+                case .clipboard(let images):
                     let type = reference.url.pathExtension.lowercased()
+                    guard let data = images[reference.url.absoluteString],
+                          isValidEmbeddedImage(data, fileExtension: type) else {
+                        throw MarkdownImageStore.StoreError.unreadableImage
+                    }
                     stored = try MarkdownImageStore.storePastedData(
                         MarkdownImageStore.PreparedImageData(data: data, fileExtension: type),
                         documentURL: targetURL, reserveForTransaction: true)
-                } else {
+                case .file:
                     stored = try MarkdownImageStore.storeImageFile(reference.url, documentURL: targetURL, reserveForTransaction: true)
                 }
                 copies[reference.url] = stored
                 if stored.createdByInsertion { created.append(stored) }
             }
+            let resolvedTargetDir = targetURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+            let resolvedTargetURL = resolvedTargetDir.appendingPathComponent(targetURL.lastPathComponent)
             let output = NSMutableString(string: content)
+            var lastLocation = output.length
             for reference in references.sorted(by: { $0.range.location > $1.range.location }) {
+                guard reference.range.location >= 0,
+                      reference.range.upperBound <= lastLocation else {
+                    throw MarkdownImageStore.StoreError.unreadableImage
+                }
                 guard let copy = copies[reference.url],
-                      let path = MarkdownImageStore.relativeLinkPath(from: targetURL, to: copy.fileURL) else { continue }
+                      let path = MarkdownImageStore.relativeLinkPath(from: resolvedTargetURL, to: copy.fileURL) else {
+                    throw MarkdownImageStore.StoreError.invalidImagesDirectory
+                }
                 output.replaceCharacters(in: reference.range, with: reference.replacement(path))
+                lastLocation = reference.range.location
             }
             return Prepared(content: output as String, createdImages: created)
         } catch {
@@ -175,7 +250,8 @@ enum MarkdownSaveAs {
                 let prefix = String(template[..<destinationRange.lowerBound])
                 let suffix = String(template[destinationRange.upperBound...])
                 references.append(Reference(range: span, url: url, replacement: { prefix + $0 + suffix }))
-            } else if [CMARK_NODE_HTML_BLOCK, CMARK_NODE_HTML_INLINE].contains(cmark_node_get_type(node)),
+            } else if !imageAncestor,
+                      [CMARK_NODE_HTML_BLOCK, CMARK_NODE_HTML_INLINE].contains(cmark_node_get_type(node)),
                       cmark_node_get_literal(node) != nil {
                 // Die Literalspalten gehören zum Original, einschließlich
                 // CRLF. Normalisierte Parser-Literale wären hier falsch.

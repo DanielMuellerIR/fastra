@@ -39,15 +39,21 @@ fn inspect(paths: Vec<PathBuf>) -> Result<Items, String> {
     }
     Ok(items)
 }
-// Der Ladeauftrag hält das Ticket bis zur Übernahme, Ablehnung oder zum
-// Abbruch. Währenddessen kann das Dokument im Fenster noch keinen Pfad melden.
+struct StartupLoad {
+    ui: Weak<Ui>,
+    // Der Ladeauftrag hält das Ticket bis zur Übernahme, Ablehnung oder zum
+    // Abbruch. Währenddessen kann das Dokument im Fenster noch keinen Pfad melden.
+    ticket: Weak<()>,
+}
+
 #[derive(Default)]
-pub(super) struct StartupLoads(RefCell<HashMap<PathBuf, (Weak<Ui>, Weak<()>)>>);
+pub(super) struct StartupLoads(RefCell<HashMap<PathBuf, StartupLoad>>);
 impl StartupLoads {
     pub(super) fn active(&self) -> bool {
         let mut paths = self.0.borrow_mut();
-        paths.retain(|_, (ui, ticket)| {
-            ticket.strong_count() > 0 && ui.upgrade().is_some_and(|ui| ui.window.is_visible())
+        paths.retain(|_, load| {
+            load.ticket.strong_count() > 0
+                && load.ui.upgrade().is_some_and(|ui| ui.window.is_visible())
         });
         !paths.is_empty()
     }
@@ -62,7 +68,13 @@ impl StartupLoads {
 
     fn track(&self, path: &Path, ui: &Rc<Ui>) -> Rc<()> {
         let ticket = Rc::new(());
-        self.0.borrow_mut().insert(path.to_path_buf(), (Rc::downgrade(ui), Rc::downgrade(&ticket)));
+        self.0.borrow_mut().insert(
+            path.to_path_buf(),
+            StartupLoad {
+                ui: Rc::downgrade(ui),
+                ticket: Rc::downgrade(&ticket),
+            },
+        );
         ticket
     }
 }

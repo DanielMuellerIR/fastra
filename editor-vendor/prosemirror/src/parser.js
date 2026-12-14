@@ -1,13 +1,16 @@
 import { DOMParser, Fragment } from 'prosemirror-model';
-import { schema as defaultSchema } from './schema.js';
+import { schema as defaultSchema, INLINE_HTML_TAGS } from './schema.js';
 
+const UPPER_INLINE_HTML_TAGS = INLINE_HTML_TAGS.map(tag => tag.toUpperCase());
 const INLINE_WRAP_TAGS = new Set(['STRONG', 'B', 'EM', 'I', 'MARK', 'DEL', 'S', 'STRIKE', 'SPAN', 'FONT']);
-const ALLOWED_PASTE_ATTRS = new Set(['href', 'src', 'alt', 'title', 'align', 'colspan', 'rowspan', 'start', 'type', 'checked', 'data-md-table', 'data-task']);
+const ALLOWED_PASTE_ATTRS = new Set(['href', 'src', 'alt', 'title', 'align', 'colspan', 'rowspan', 'span', 'start', 'type', 'checked', 'data-md-table', 'data-task']);
 const ALLOWED_CLIPBOARD_TAGS = new Set([
   'P', 'DIV', 'BR', 'STRONG', 'B', 'EM', 'I', 'MARK', 'DEL', 'S', 'STRIKE',
-  'U', 'INS', 'SMALL', 'SUB', 'SUP', 'KBD', 'SAMP', 'VAR', 'Q', 'CITE',
+  ...UPPER_INLINE_HTML_TAGS,
   'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'LI', 'BLOCKQUOTE',
-  'PRE', 'CODE', 'A', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH',
+  'PRE', 'CODE', 'A',
+  'TIME', 'DL', 'DT', 'DD', 'FIGURE', 'FIGCAPTION',
+  'TABLE', 'CAPTION', 'COLGROUP', 'COL', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TD', 'TH',
   'SPAN', 'FONT'
 ]);
 
@@ -425,42 +428,103 @@ function normalizedTableAlign(node) {
   return null;
 }
 
-function nextOpaquePasteKey(opaqueSources) {
+function nextOpaquePasteKey(opaqueSources, existingOpaqueSources = null) {
   let key = '';
   for (let attempt = 0; attempt < 16; attempt++) {
     const rand = (typeof crypto !== 'undefined' && crypto.getRandomValues)
       ? Array.from(crypto.getRandomValues(new Uint32Array(3)), n => n.toString(16)).join('')
       : Math.random().toString(16).slice(2) + Math.random().toString(16).slice(2);
     key = `paste-table-${rand}`;
-    if (!opaqueSources || !(key in opaqueSources)) return key;
+    if ((!opaqueSources || !(key in opaqueSources)) && (!existingOpaqueSources || !(key in existingOpaqueSources))) {
+      return key;
+    }
   }
   return `paste-table-${Date.now()}`;
 }
 
 const SAFE_OPAQUE_TABLE_TAGS = new Set([
-  'TABLE', 'CAPTION', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'TD', 'COLGROUP', 'COL',
+  'TABLE', 'CAPTION', 'COLGROUP', 'COL', 'THEAD', 'TBODY', 'TFOOT', 'TR', 'TH', 'TD',
   'P', 'DIV', 'BR', 'STRONG', 'B', 'EM', 'I', 'MARK', 'DEL', 'S', 'STRIKE',
-  'U', 'INS', 'SMALL', 'SUB', 'SUP', 'KBD', 'SAMP', 'VAR', 'Q', 'CITE',
+  ...UPPER_INLINE_HTML_TAGS,
+  'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'BLOCKQUOTE',
+  'TIME', 'DL', 'DT', 'DD', 'FIGURE', 'FIGCAPTION',
   'CODE', 'A', 'SPAN', 'UL', 'OL', 'LI', 'IMG'
+]);
+
+// Gefährliche oder Rawtext-Elemente werden samt Unterbaum entfernt; andere
+// unbekannte Wrapper-Tags (z. B. <font>, <section>) werden entpackt, damit
+// Zelltext beim Tabellenimport nicht still verschwindet.
+const DROP_OPAQUE_TABLE_TAGS = new Set([
+  'SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'SVG', 'MATH', 'LINK', 'META',
+  'TEMPLATE', 'BASE', 'TITLE', 'HEAD', 'FORM', 'INPUT', 'BUTTON', 'TEXTAREA',
+  'SELECT', 'OPTION', 'OPTGROUP', 'AUDIO', 'VIDEO', 'SOURCE', 'TRACK', 'PICTURE',
+  'NOSCRIPT', 'FRAME', 'FRAMESET', 'APPLET', 'CANVAS', 'DIALOG', 'PORTAL', 'SLOT',
+  'NOFRAMES'
 ]);
 
 function stripDisallowedTagsInSubtree(rootEl) {
   for (const el of Array.from(rootEl.querySelectorAll('*'))) {
-    if (!SAFE_OPAQUE_TABLE_TAGS.has(el.tagName)) {
+    if (DROP_OPAQUE_TABLE_TAGS.has(el.tagName)) {
       el.remove();
     }
   }
+  for (const el of Array.from(rootEl.querySelectorAll('*')).reverse()) {
+    if (!SAFE_OPAQUE_TABLE_TAGS.has(el.tagName)) {
+      el.replaceWith(...el.childNodes);
+    }
+  }
+}
+
+function stripInternalMarkdownAttrs(rootEl) {
+  for (const el of [rootEl, ...Array.from(rootEl.querySelectorAll('*'))]) {
+    for (const attr of Array.from(el.attributes)) {
+      if (attr.name.startsWith('data-md-')) {
+        el.removeAttribute(attr.name);
+      }
+    }
+  }
+}
+
+function serializeOpaqueTableHTML(table) {
+  const clone = table.cloneNode(true);
+  stripInternalMarkdownAttrs(clone);
+  const raw = clone.outerHTML;
+  // CommonMark-HTML-Blöcke vom Typ 6 (<table>) enden an der ersten physischen
+  // Leerzeile. In <pre>-Blöcken bleiben Zeilenumbrüche als &#10; erhalten;
+  // außerhalb werden leere Zeilen zu einem einzelnen Umbruch verdichtet.
+  const prePattern = /<pre(?:\s[^>]*)?>[\s\S]*?<\/pre>/gi;
+  let result = '';
+  let lastIndex = 0;
+  let match;
+  while ((match = prePattern.exec(raw)) !== null) {
+    const before = raw.slice(lastIndex, match.index).replace(/\r\n?/g, '\n').replace(/\n(?:[ \t]*\n)+/g, '\n');
+    const preBlock = match[0].replace(/\r\n?|\n/g, '&#10;');
+    result += before + preBlock;
+    lastIndex = match.index + match[0].length;
+  }
+  result += raw.slice(lastIndex).replace(/\r\n?/g, '\n').replace(/\n(?:[ \t]*\n)+/g, '\n');
+  return result.trim();
+}
+
+function normalizedPositiveSpan(node) {
+  const raw = (node.getAttribute('span') || '').trim();
+  return /^[1-9]\d{0,2}$/.test(raw) ? raw : null;
 }
 
 /**
  * Überführt eingefügte HTML-Tabellen aus Fremdanwendungen (z. B. Browser, ChatGPT)
  * in normierte GFM-Tabellen (`data-md-table="gfm"`), sofern sie ohne Zellverbund,
- * ohne `<caption>` und innerhalb der Tabellengrenzen darstellbar sind. Komplexe
- * verbundene, betitelte oder verschachtelte HTML-Tabellen werden bereinigt und
- * direkt als geschützter Block (`data-md-opaque`) gekapselt, damit Anzeige und
- * gespeichertes Markdown von Beginn an übereinstimmen.
+ * ohne `<caption>`, ohne `<colgroup>`/`<col>` und innerhalb der Tabellengrenzen
+ * darstellbar sind. Komplexe verbundene, betitelte, spaltengruppierte oder
+ * verschachtelte HTML-Tabellen werden bereinigt und direkt als geschützter Block
+ * (`data-md-opaque`) gekapselt, damit Anzeige und gespeichertes Markdown von
+ * Beginn an übereinstimmen.
  */
-function normalizePastedTables(container, ownerDocument, { opaqueSources = null } = {}) {
+function normalizePastedTables(container, ownerDocument, {
+  opaqueSources = null,
+  existingOpaqueSources = null,
+  rejectOpaqueImages = false
+} = {}) {
   const tables = Array.from(container.querySelectorAll('table')).filter(
     table => !table.parentElement?.closest('table,[data-md-opaque],[data-tex]')
   );
@@ -472,7 +536,11 @@ function normalizePastedTables(container, ownerDocument, { opaqueSources = null 
     const rows = Array.from(table.querySelectorAll('tr')).filter(tr => tr.closest('table') === table);
     const hasNestedTable = !!table.querySelector('table');
     const hasCaption = Array.from(table.children).some(
-      child => child.tagName === 'CAPTION' && (child.textContent || '').trim().length > 0
+      child => child.tagName === 'CAPTION'
+        && ((child.textContent || '').trim().length > 0 || child.childElementCount > 0)
+    );
+    const hasColGroup = Array.from(table.querySelectorAll('colgroup,col')).some(
+      el => el.closest('table') === table
     );
     const hasMerged = Array.from(table.querySelectorAll('th,td')).some(cell => {
       if (cell.closest('table') !== table) return false;
@@ -485,6 +553,7 @@ function normalizePastedTables(container, ownerDocument, { opaqueSources = null 
     const canBeGfm =
       !hasNestedTable &&
       !hasCaption &&
+      !hasColGroup &&
       !hasMerged &&
       rows.length >= 1 &&
       rows.length <= 1000 &&
@@ -536,9 +605,13 @@ function normalizePastedTables(container, ownerDocument, { opaqueSources = null 
       }
       table.replaceWith(cleanTable);
     } else if (opaqueSources) {
+      if (rejectOpaqueImages && table.querySelector('img')) {
+        return { ok: false, reason: 'images' };
+      }
       stripDisallowedTagsInSubtree(table);
-      const key = nextOpaquePasteKey(opaqueSources);
-      opaqueSources[key] = table.outerHTML;
+      stripInternalMarkdownAttrs(table);
+      const key = nextOpaquePasteKey(opaqueSources, existingOpaqueSources);
+      opaqueSources[key] = serializeOpaqueTableHTML(table);
       const section = ownerDocument.createElement('section');
       section.setAttribute('data-md-opaque', key);
       section.setAttribute('contenteditable', 'false');
@@ -546,22 +619,29 @@ function normalizePastedTables(container, ownerDocument, { opaqueSources = null 
       table.replaceWith(section);
     }
   }
+  return { ok: true };
 }
 
 /**
  * Bereinigt eingefügtes HTML aus der System-Zwischenablage (Fremdquellen).
  */
-export function sanitizePasteHTML(html, ownerDocument = document, { opaqueSources = null } = {}) {
+export function sanitizePasteHTML(html, ownerDocument = document, { opaqueSources = null, existingOpaqueSources = null } = {}) {
   const template = ownerDocument.createElement('template');
   template.innerHTML = html || '';
-  template.content.querySelectorAll('script,style,iframe,object,embed,svg,math,link,meta,template,base,form,input,button,textarea,select,option,audio,video,source,track,picture,noscript,frame,frameset,applet,canvas,dialog').forEach(n => n.remove());
+  template.content.querySelectorAll('script,style,iframe,object,embed,svg,math,link,meta,template,base,title,form,input,button,textarea,select,option,audio,video,source,track,picture,noscript,frame,frameset,applet,canvas,dialog').forEach(n => n.remove());
   template.content.querySelectorAll('*').forEach(n => {
     const language = n.tagName === 'CODE' ? n.className.match(/(?:^|\s)language-([\w+-]+)(?=\s|$)/)?.[1] : null;
     const styles = inlineClipboardStyles(n);
     const cellAlign = (n.tagName === 'TH' || n.tagName === 'TD') ? normalizedTableAlign(n) : null;
+    const colSpan = (n.tagName === 'COLGROUP' || n.tagName === 'COL') ? normalizedPositiveSpan(n) : null;
 
     for (const a of Array.from(n.attributes)) {
       if (!ALLOWED_PASTE_ATTRS.has(a.name)) n.removeAttribute(a.name);
+      else if (a.name === 'span' && n.tagName !== 'COLGROUP' && n.tagName !== 'COL') n.removeAttribute(a.name);
+    }
+    if (n.tagName === 'COLGROUP' || n.tagName === 'COL') {
+      if (colSpan) n.setAttribute('span', colSpan);
+      else n.removeAttribute('span');
     }
     if (cellAlign && !n.hasAttribute('align')) n.setAttribute('align', cellAlign);
     if (language) n.className = 'language-' + language;
@@ -580,7 +660,7 @@ export function sanitizePasteHTML(html, ownerDocument = document, { opaqueSource
     }
     if (styles.length) replaceStyledInline(n, styles, ownerDocument);
   });
-  normalizePastedTables(template.content, ownerDocument, { opaqueSources });
+  normalizePastedTables(template.content, ownerDocument, { opaqueSources, existingOpaqueSources });
   return template.innerHTML;
 }
 
@@ -588,7 +668,7 @@ export function sanitizePasteHTML(html, ownerDocument = document, { opaqueSource
  * Prüft und bereinigt HTML für Fastras Linux-/native Clipboard-Brücke
  * inklusive eingebetteter Data-URL-Bilder.
  */
-export function inspectAndCleanClipboardHTML(html, collectImages = false, ownerDocument = document, { opaqueSources = null } = {}) {
+export function inspectAndCleanClipboardHTML(html, collectImages = false, ownerDocument = document, { opaqueSources = null, existingOpaqueSources = null } = {}) {
   const images = [];
   if (new TextEncoder().encode(html || '').length > 2097152) return { ok: false, reason: 'size' };
   const template = ownerDocument.createElement('template');
@@ -626,12 +706,18 @@ export function inspectAndCleanClipboardHTML(html, collectImages = false, ownerD
     }
     const styles = inlineClipboardStyles(node);
     const cellAlign = (node.tagName === 'TH' || node.tagName === 'TD') ? normalizedTableAlign(node) : null;
+    const colSpan = (node.tagName === 'COLGROUP' || node.tagName === 'COL') ? normalizedPositiveSpan(node) : null;
 
     for (const attr of Array.from(node.attributes)) {
       const permitted = (node.tagName === 'A' && (attr.name === 'href' || attr.name === 'title'))
         || (node.tagName === 'OL' && attr.name === 'start')
+        || ((node.tagName === 'COLGROUP' || node.tagName === 'COL') && attr.name === 'span')
         || ((node.tagName === 'TH' || node.tagName === 'TD') && (attr.name === 'align' || attr.name === 'colspan' || attr.name === 'rowspan'));
       if (!permitted) node.removeAttribute(attr.name);
+    }
+    if (node.tagName === 'COLGROUP' || node.tagName === 'COL') {
+      if (colSpan) node.setAttribute('span', colSpan);
+      else node.removeAttribute('span');
     }
     if (cellAlign && !node.hasAttribute('align')) node.setAttribute('align', cellAlign);
 
@@ -640,6 +726,13 @@ export function inspectAndCleanClipboardHTML(html, collectImages = false, ownerD
     }
   }
 
-  normalizePastedTables(template.content, ownerDocument, { opaqueSources });
+  const normalized = normalizePastedTables(template.content, ownerDocument, {
+    opaqueSources,
+    existingOpaqueSources,
+    rejectOpaqueImages: collectImages
+  });
+  if (!normalized.ok) {
+    return { ok: false, reason: normalized.reason };
+  }
   return { ok: true, html: template.innerHTML, images };
 }

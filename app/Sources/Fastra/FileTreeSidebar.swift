@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import AppKit
 
 /// Hierarchischer Projekt-Dateibaum in der Seitenleiste. Lädt lazy: jede
@@ -318,6 +319,14 @@ struct FileTreeSidebar: View {
         }
         .onChange(of: expanded) {
             FileTreeExpansionStore.save(expanded, for: rootURL, defaults: defaults)
+            gitIgnoreCache.prune(keepingActiveDirectories: activeGitIgnoreDirectories)
+        }
+        // @Published sendet vor der Zuweisung. Erst danach liest prune das neue Listing.
+        .onReceive(childrenCache.$entries.dropFirst().receive(on: DispatchQueue.main)) { _ in
+            gitIgnoreCache.prune(keepingActiveDirectories: activeGitIgnoreDirectories)
+        }
+        .onChange(of: activeFilterResult?.expandedDirectories) {
+            gitIgnoreCache.prune(keepingActiveDirectories: activeGitIgnoreDirectories)
         }
         .onChange(of: workspace.fileTreeFilterQuery) { _, newValue in
             scheduleFilterScan(query: newValue, debounced: true)
@@ -332,7 +341,7 @@ struct FileTreeSidebar: View {
             // bleibt bis zur Lieferung sichtbar — kein Flackern.
             childrenCache.invalidateAll()
             if workspace.gitStatus != nil {
-                gitIgnoreCache.invalidateAll()
+                gitIgnoreCache.invalidateAll(keepingActiveDirectories: activeGitIgnoreDirectories)
             }
             // Externe Dateiänderungen bei aktivem Filter: denselben Scan
             // idempotent wiederholen — das Ergebnis hängt nur vom aktuellen
@@ -346,7 +355,7 @@ struct FileTreeSidebar: View {
             if status == nil {
                 gitIgnoreCache.clear()
             } else {
-                gitIgnoreCache.invalidateAll()
+                gitIgnoreCache.invalidateAll(keepingActiveDirectories: activeGitIgnoreDirectories)
             }
         }
         .onChange(of: workspace.fileMutationRevision) { _, _ in
@@ -382,9 +391,46 @@ struct FileTreeSidebar: View {
         }
     }
 
+    /// Aktuell sichtbare bzw. vom Stamm aus aufgeklappt erreichbare Verzeichnisebenen
+    /// (ohne Platten-I/O). Eingeklappte Teilbäume (einschließlich ihrer Unterordner)
+    /// sowie aus aktualisierten Eltern-Listings verschwundene Ordner werden verworfen.
+    private var activeGitIgnoreDirectories: Set<String> {
+        let rootPath = rootURL.path
+        var active: Set<String> = [rootPath]
+        let candidates = activeFilterResult?.expandedDirectories ?? expanded
+        var queue: [String] = [rootPath]
+        var cursor = 0
+        while cursor < queue.count {
+            let parentPath = queue[cursor]
+            cursor += 1
+            let parentURL = URL(fileURLWithPath: parentPath, isDirectory: true)
+            let parentPrefix = parentPath.hasSuffix("/") ? parentPath : parentPath + "/"
+            if let siblings = childrenCache.cachedChildren(of: parentURL) {
+                for child in siblings where child.isDirectory {
+                    let childPath = child.url.path
+                    if candidates.contains(childPath), active.insert(childPath).inserted {
+                        queue.append(childPath)
+                    }
+                }
+            } else {
+                // Noch kein Listing für `parentPath` im Speicher: direkte Kinder
+                // aus `candidates` vorläufig zulassen; sobald das Listing eintrifft,
+                // räumt der Empfang des Listings verschwundene Ordner ab.
+                for candidate in candidates where candidate.hasPrefix(parentPrefix) {
+                    let remainder = candidate.dropFirst(parentPrefix.count)
+                    if !remainder.isEmpty, !remainder.contains("/"),
+                       active.insert(candidate).inserted {
+                        queue.append(candidate)
+                    }
+                }
+            }
+        }
+        return active
+    }
+
     private func handleTreeMutation() {
         watcher.refresh()
-        gitIgnoreCache.invalidateAll()
+        gitIgnoreCache.invalidateAll(keepingActiveDirectories: activeGitIgnoreDirectories)
         workspace.refreshGitStatus()
     }
 
@@ -407,7 +453,7 @@ struct FileTreeSidebar: View {
         }
         childrenCache = FileTreeChildrenCache(listChildren: listing)
         emptiness = FolderEmptinessCache(listChildren: listing)
-        gitIgnoreCache.invalidateAll()
+        gitIgnoreCache.invalidateAll(keepingActiveDirectories: activeGitIgnoreDirectories)
         listingIncludesHidden = includesHidden
     }
 
@@ -1252,6 +1298,11 @@ final class FileTreeChildrenCache: ObservableObject {
         return []
     }
 
+    /// Nur aus dem Speicher lesen, ohne ein fehlendes Listing nachzuladen.
+    func cachedChildren(of url: URL) -> [FileTreeNode]? {
+        entries[url.path]
+    }
+
     /// FSEvents-Invalidierung: alle bekannten Listings im Hintergrund neu
     /// einlesen. Die alten Werte bleiben bis zur Lieferung stehen.
     func invalidateAll() {
@@ -1365,8 +1416,9 @@ final class FolderEmptinessCache: ObservableObject {
 /// - Invalidierung behält den letzten bekannten Stand bis zur Antwort (kein Flackern).
 @MainActor
 final class FileTreeGitIgnoreCache: ObservableObject {
+    typealias CancelHandle = @Sendable () -> Void
     typealias IgnoreRunner = @Sendable (_ relativePaths: [String],
-                                        _ completion: @escaping @Sendable (Set<String>) -> Void) -> Void
+                                        _ completion: @escaping @Sendable (Set<String>?) -> Void) -> CancelHandle?
     typealias ResultScheduler = (@escaping @MainActor @Sendable () -> Void) -> Void
 
     private struct QuerySignature: Equatable {
@@ -1374,31 +1426,47 @@ final class FileTreeGitIgnoreCache: ObservableObject {
         let relativePaths: [String]
     }
 
+    private struct InFlightEntry {
+        let id: Int
+        let cancel: CancelHandle?
+    }
+
+    nonisolated static let defaultMaxConcurrentChecks = 3
+
     /// Ignorierte projekt-relative Pfade je Verzeichnispfad.
     @Published private(set) var ignoredByDirectory: [String: Set<String>] = [:]
     private var checkedSignatures: [String: QuerySignature] = [:]
     private var latestRelativePaths: [String: [String]] = [:]
-    /// Aktive Anfrage-ID je Verzeichnis; veraltete Antworten (z. B. nach `clear()`)
-    /// werden anhand der ID verworfen, ohne laufende Folgeanfragen zu löschen.
-    private var inFlightRequests: [String: Int] = [:]
+    /// Aktive Anfrage-ID, Signatur und Abbruch-Handle je Verzeichnis; veraltete Antworten
+    /// (z. B. nach `clear()` oder `prune(...)`) werden anhand der ID verworfen.
+    private var inFlightRequests: [String: InFlightEntry] = [:]
+    /// Warteschlange zur Begrenzung gleichzeitiger `git check-ignore`-Subprozesse.
+    private var pendingQueue: [String] = []
+    private var pendingSet: Set<String> = []
     private var nextRequestID = 0
     private var generation = 0
 
+    private let rootPath: String
     private let rootPrefix: String
+    private let maxConcurrentChecks: Int
     private let runCheck: IgnoreRunner
     private let deliverResult: ResultScheduler
 
     init(rootURL: URL,
+         maxConcurrentChecks: Int = FileTreeGitIgnoreCache.defaultMaxConcurrentChecks,
          runCheck: IgnoreRunner? = nil,
          deliverResult: @escaping ResultScheduler = { work in
              DispatchQueue.main.async { work() }
          }) {
         let path = rootURL.path
+        self.rootPath = path
         self.rootPrefix = path.hasSuffix("/") ? path : path + "/"
+        self.maxConcurrentChecks = max(1, maxConcurrentChecks)
         self.runCheck = runCheck ?? { relativePaths, completion in
-            GitIgnoreChecker.checkIgnored(relativePaths: relativePaths,
-                                          in: rootURL,
-                                          completion: completion)
+            let handle = GitIgnoreChecker.checkIgnoredDetailed(relativePaths: relativePaths,
+                                                               in: rootURL,
+                                                               completion: completion)
+            return { handle.cancel() }
         }
         self.deliverResult = deliverResult
     }
@@ -1432,36 +1500,101 @@ final class FileTreeGitIgnoreCache: ObservableObject {
         if checkedSignatures[dirPath] == desired || inFlightRequests[dirPath] != nil {
             return
         }
-        startCheck(dirPath: dirPath, relativePaths: relativePaths, expectedGeneration: generation)
+        enqueue(dirPath)
+        drainQueue()
     }
 
-    /// Invalidiert alle bekannten Ebenen (z. B. nach FSEvents oder Git-Status-Update).
-    /// Bisherige Ergebnisse bleiben bis zur Antwort sichtbar.
-    func invalidateAll() {
-        generation &+= 1
-        let expected = generation
-        for (dirPath, relativePaths) in latestRelativePaths {
-            if inFlightRequests[dirPath] == nil {
-                startCheck(dirPath: dirPath, relativePaths: relativePaths, expectedGeneration: expected)
+    /// Entfernt eingeklappte oder gelöschte Ebenen und bricht deren laufende
+    /// `git check-ignore`-Aufrufe sofort ab.
+    func prune(keepingActiveDirectories activeDirectories: Set<String>) {
+        var keep = activeDirectories
+        keep.insert(rootPath)
+
+        let staleDirs = Set(latestRelativePaths.keys)
+            .union(checkedSignatures.keys)
+            .union(ignoredByDirectory.keys)
+            .union(inFlightRequests.keys)
+            .union(pendingSet)
+            .subtracting(keep)
+        guard !staleDirs.isEmpty else { return }
+
+        pendingSet.subtract(staleDirs)
+        pendingQueue.removeAll { staleDirs.contains($0) }
+        var updatedIgnored = ignoredByDirectory
+        for dirPath in staleDirs {
+            latestRelativePaths.removeValue(forKey: dirPath)
+            checkedSignatures.removeValue(forKey: dirPath)
+            if let entry = inFlightRequests.removeValue(forKey: dirPath) {
+                entry.cancel?()
             }
+            updatedIgnored.removeValue(forKey: dirPath)
+        }
+        if updatedIgnored.count != ignoredByDirectory.count {
+            ignoredByDirectory = updatedIgnored
+        }
+        drainQueue()
+    }
+
+    /// Invalidiert aktive Ebenen (z. B. nach FSEvents oder Git-Status-Update)
+    /// mit begrenzter Parallelität. Bisherige Ergebnisse bleiben bis zur Antwort sichtbar.
+    func invalidateAll(keepingActiveDirectories activeDirectories: Set<String>? = nil) {
+        if let activeDirectories {
+            prune(keepingActiveDirectories: activeDirectories)
+        }
+        generation &+= 1
+        for dirPath in latestRelativePaths.keys.sorted() {
+            if inFlightRequests[dirPath] == nil {
+                enqueue(dirPath)
+            }
+        }
+        drainQueue()
+    }
+
+    /// Verwirft alle Ergebnisse und bricht laufende Prüfungen ab
+    /// (z. B. wenn das Projekt kein Git-Repo mehr ist).
+    func clear() {
+        generation &+= 1
+        let activeEntries = Array(inFlightRequests.values)
+        inFlightRequests.removeAll()
+        pendingQueue.removeAll()
+        pendingSet.removeAll()
+        checkedSignatures.removeAll()
+        latestRelativePaths.removeAll()
+        for entry in activeEntries {
+            entry.cancel?()
+        }
+        if !ignoredByDirectory.isEmpty {
+            ignoredByDirectory.removeAll()
         }
     }
 
-    /// Verwirft alle Ergebnisse (z. B. wenn das Projekt kein Git-Repo mehr ist).
-    func clear() {
-        generation &+= 1
-        inFlightRequests.removeAll()
-        checkedSignatures.removeAll()
-        latestRelativePaths.removeAll()
-        if !ignoredByDirectory.isEmpty {
-            ignoredByDirectory.removeAll()
+    private func enqueue(_ dirPath: String) {
+        guard latestRelativePaths[dirPath] != nil else { return }
+        if pendingSet.insert(dirPath).inserted {
+            pendingQueue.append(dirPath)
+        }
+    }
+
+    private func drainQueue() {
+        while inFlightRequests.count < maxConcurrentChecks, !pendingQueue.isEmpty {
+            let dirPath = pendingQueue.removeFirst()
+            pendingSet.remove(dirPath)
+            guard inFlightRequests[dirPath] == nil,
+                  let relativePaths = latestRelativePaths[dirPath] else {
+                continue
+            }
+            let desired = QuerySignature(generation: generation, relativePaths: relativePaths)
+            if checkedSignatures[dirPath] == desired {
+                continue
+            }
+            startCheck(dirPath: dirPath, relativePaths: relativePaths, expectedGeneration: generation)
         }
     }
 
     private func startCheck(dirPath: String, relativePaths: [String], expectedGeneration: Int) {
         nextRequestID &+= 1
         let requestID = nextRequestID
-        inFlightRequests[dirPath] = requestID
+        inFlightRequests[dirPath] = InFlightEntry(id: requestID, cancel: nil)
         let deliver = deliverResult
         if relativePaths.isEmpty {
             deliver { [weak self] in
@@ -1473,7 +1606,7 @@ final class FileTreeGitIgnoreCache: ObservableObject {
             }
             return
         }
-        runCheck(relativePaths) { [weak self] ignored in
+        let cancel = runCheck(relativePaths) { [weak self] ignored in
             deliver {
                 self?.finishCheck(dirPath: dirPath,
                                   relativePaths: relativePaths,
@@ -1482,27 +1615,35 @@ final class FileTreeGitIgnoreCache: ObservableObject {
                                   ignored: ignored)
             }
         }
+        if inFlightRequests[dirPath]?.id == requestID {
+            inFlightRequests[dirPath] = InFlightEntry(id: requestID, cancel: cancel)
+        } else {
+            cancel?()
+        }
     }
 
     private func finishCheck(dirPath: String,
                              relativePaths: [String],
                              expectedGeneration: Int,
                              requestID: Int,
-                             ignored: Set<String>) {
-        // Veraltete Antwort (nach `clear()` oder überholter Anfrage) still verwerfen.
-        guard inFlightRequests[dirPath] == requestID else { return }
+                             ignored: Set<String>?) {
+        // Veraltete Antwort (nach `clear()`, `prune(...)` oder überholter Anfrage) still verwerfen.
+        guard inFlightRequests[dirPath]?.id == requestID else { return }
         inFlightRequests.removeValue(forKey: dirPath)
+        defer { drainQueue() }
+
         guard let currentPaths = latestRelativePaths[dirPath] else { return }
-        if generation != expectedGeneration || currentPaths != relativePaths {
-            startCheck(dirPath: dirPath,
-                       relativePaths: currentPaths,
-                       expectedGeneration: generation)
-            return
+        let needsFollowUp = generation != expectedGeneration || currentPaths != relativePaths
+        if !needsFollowUp {
+            // Auch nach einem Fehler erst bei neuer Generation oder geänderten Pfaden erneut starten.
+            checkedSignatures[dirPath] = QuerySignature(generation: expectedGeneration,
+                                                        relativePaths: relativePaths)
+            if let ignored, ignoredByDirectory[dirPath] != ignored {
+                ignoredByDirectory[dirPath] = ignored
+            }
         }
-        checkedSignatures[dirPath] = QuerySignature(generation: expectedGeneration,
-                                                    relativePaths: relativePaths)
-        if ignoredByDirectory[dirPath] != ignored {
-            ignoredByDirectory[dirPath] = ignored
+        if needsFollowUp {
+            enqueue(dirPath)
         }
     }
 }

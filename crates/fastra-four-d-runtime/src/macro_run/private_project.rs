@@ -13,12 +13,22 @@ use std::{
 const ENTRIES: usize = 16_384;
 const TOTAL: u64 = 256 * 1024 * 1024;
 const FILE: u64 = 32 * 1024 * 1024;
-#[derive(Default)]
 struct Budget {
     entries: usize,
     bytes: u64,
+    // Einmalig auf dem Heap alloziert, damit Rekursionstiefen bis 32 nicht den 2-MiB-Thread-Stack sprengen.
+    buffer: Vec<u8>,
 }
-fn open_at(parent: &fs::File, name: &OsStr, directory: bool) -> Result<fs::File, String> {
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            entries: 0,
+            bytes: 0,
+            buffer: vec![0u8; 65536],
+        }
+    }
+}
+fn open_at(parent: &fs::File, name: &OsStr, directory: bool) -> Result<fs::File, Failure> {
     use std::os::fd::FromRawFd;
     let name = std::ffi::CString::new(name.as_bytes()).map_err(io)?;
     let fd = unsafe {
@@ -35,7 +45,7 @@ fn open_at(parent: &fs::File, name: &OsStr, directory: bool) -> Result<fs::File,
     if fd < 0 {
         let error = std::io::Error::last_os_error();
         if error.raw_os_error() == Some(libc::ELOOP) {
-            Err("Engine copy accepts only regular files and real directories; symlinks and special files are unsupported".into())
+            Err(Failure::Internal(Cause::UnsupportedFile))
         } else {
             Err(io(error))
         }
@@ -58,10 +68,10 @@ fn walk(
     depth: usize,
     budget: &mut Budget,
     cancel: &Cancellation,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     check(cancel)?;
     if depth > 32 {
-        return Err("Engine copy depth limit: 32".into());
+        return Err(Failure::Internal(Cause::CopyDepth));
     }
     let before = source.metadata().map_err(io)?;
     let mut entries = fs::read_dir(format!("/proc/self/fd/{}", source.as_raw_fd())).map_err(io)?;
@@ -70,7 +80,7 @@ fn walk(
         let Some(entry) = entries.next() else { break };
         budget.entries += 1;
         if budget.entries > ENTRIES {
-            return Err("Engine copy entry limit: 16384; no partial run".into());
+            return Err(Failure::Internal(Cause::CopyEntries));
         }
         let name = entry.map_err(io)?.file_name();
         // Nutzerpräferenzen und VCS-Daten sind kein Enginecode. Insbesondere wird keine Watchdatei kopiert.
@@ -81,18 +91,12 @@ fn walk(
         let meta = item.metadata().map_err(io)?;
         let dest = destination.join(&name);
         if meta.is_dir() {
-            let directory = open_at(source, &name, true)?;
-            if fingerprint(&directory.metadata().map_err(io)?) != fingerprint(&meta) {
-                return Err("Engine directory replaced during copy".into());
-            }
             fs::create_dir(&dest).map_err(io)?;
             fs::set_permissions(&dest, fs::Permissions::from_mode(0o700)).map_err(io)?;
-            walk(&directory, &dest, depth + 1, budget, cancel)?;
+            walk(&item, &dest, depth + 1, budget, cancel)?;
         } else if meta.is_file() {
             if meta.len() > FILE || meta.len() > TOTAL.saturating_sub(budget.bytes) {
-                return Err(
-                    "Engine copy budget: 32 MiB per file, 256 MiB total; no partial run".into(),
-                );
+                return Err(Failure::Internal(Cause::CopyBudget));
             }
             let mut output = fs::OpenOptions::new()
                 .write(true)
@@ -105,11 +109,10 @@ fn walk(
                 .open(&dest)
                 .map_err(io)?;
             let mut input = &item;
-            let mut buffer = [0u8; 65536];
             let mut copied = 0u64;
             loop {
                 check(cancel)?;
-                let n = input.read(&mut buffer).map_err(io)?;
+                let n = input.read(&mut budget.buffer).map_err(io)?;
                 if n == 0 {
                     break;
                 }
@@ -118,22 +121,22 @@ fn walk(
                     || copied > FILE
                     || copied > TOTAL.saturating_sub(budget.bytes)
                 {
-                    return Err("Engine file grew during copy; no partial run".into());
+                    return Err(Failure::Internal(Cause::FileGrew));
                 }
-                output.write_all(&buffer[..n]).map_err(io)?;
+                output.write_all(&budget.buffer[..n]).map_err(io)?;
             }
             if copied != meta.len()
                 || fingerprint(&item.metadata().map_err(io)?) != fingerprint(&meta)
             {
-                return Err("Engine file changed during copy".into());
+                return Err(Failure::Internal(Cause::FileChanged));
             }
             budget.bytes += copied;
         } else {
-            return Err("Engine copy accepts only regular files and real directories; symlinks and special files are unsupported".into());
+            return Err(Failure::Internal(Cause::UnsupportedFile));
         }
     }
     if fingerprint(&source.metadata().map_err(io)?) != fingerprint(&before) {
-        return Err("Engine directory changed during copy".into());
+        return Err(Failure::Internal(Cause::DirectoryChanged));
     }
     Ok(())
 }
@@ -141,8 +144,8 @@ pub(super) fn copy(
     root: &Path,
     destination: &Path,
     cancel: &Cancellation,
-) -> Result<PathBuf, String> {
-    let source = crate::open_path(root, true)?;
+) -> Result<PathBuf, Failure> {
+    let source = crate::open_path(root, true).map_err(io)?;
     fs::create_dir(destination).map_err(io)?;
     fs::set_permissions(destination, fs::Permissions::from_mode(0o700)).map_err(io)?;
     walk(&source, destination, 0, &mut Budget::default(), cancel)?;
@@ -169,10 +172,7 @@ pub(super) fn copy(
         }
     }
     if candidates.len() != 1 {
-        return Err(
-            "Choose an engine root containing exactly one .4DProject file in Project/ or its root"
-                .into(),
-        );
+        return Err(Failure::Internal(Cause::ProjectCount));
     }
     let project = candidates.pop().unwrap();
     let method = project
@@ -180,7 +180,7 @@ pub(super) fn copy(
         .unwrap()
         .join("Sources/Methods/MacroRun.4dm");
     if !fs::symlink_metadata(method).is_ok_and(|m| m.is_file()) {
-        return Err("The chosen engine project requires Sources/Methods/MacroRun.4dm".into());
+        return Err(Failure::Internal(Cause::MissingMethod));
     }
     project
         .strip_prefix(destination)

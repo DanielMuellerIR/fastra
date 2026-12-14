@@ -7,6 +7,33 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.78] — 2026-12-14
+
+### Behoben
+
+- **Markdown speichern & einfügen (macOS).** `MarkdownSaveAs` löst Symlinks im Zielordner auf, damit Bildlinks bei symbolisch verknüpften Zielen zuverlässig umgeschrieben (oder bei Fehler zurückgerollt) werden statt verwaiste Bilddateien zu hinterlassen. Verschachtelte `<img src="…">`-Tags innerhalb von Markdown-Bildern erzeugen keine überlappenden Ersetzungsbereiche mehr. Textbausteine mit lokalen Bildverweisen werden in ungespeicherten visuellen Dokumenten ohne doppelten Renderdurchlauf sauber abgewiesen, und Zwischenablage-Pakete kodieren eingebettete Bilder ohne Slash-Escaping.
+- **Git-Dateibaum (macOS).** `FileTreeGitIgnoreCache.prune` aktualisiert `@Published ignoredByDirectory` einmalig statt je entferntem Ordner.
+- **4D-Makrolaufzeit & -Dialog (Linux).** Die private Projektkopie hält ihren 64-KiB-Puffer auf dem Heap (verhindert Stack-Overflows bei Verzeichnistiefe 30–32) und öffnet Unterverzeichnisse nur einmal. Der Worker leert `stdout` vor `exit()`, `Failure::Display` erhält den Kanalpräfix für `ProcessCapture`, und `Failure::ResultFileLimit` unterscheidet Status- und Ergebnisdatei typisiert. Einstellungs-Saves im Makro-Dialog sind von Cursor- und Vorschaugeneration entkoppelt, überleben das Schließen des Dialogs und halten die „Vorschau vorbereiten“-Schaltfläche samt `Strg+Enter` konsistent.
+
+## [v1.243.77] — 2026-12-13
+
+### Behoben
+
+- **Markdown einfügen (macOS und Linux).** Ändert sich das Ziel während der Bildübernahme, bricht Fastra das Einfügen ab und räumt neu angelegte Dateien auf. Auf dem Mac prüfen beide Editoren eingebettete Bilder und die Gesamtgröße der Bilddaten. Fehlende Bilder werden nicht über Pfade aus der Zwischenablage nachgeladen. Die Prüfung der Bildverweise läuft im Hintergrund.
+- **Visueller Editor (macOS und Linux).** Formatierungsbefehle lassen Text in Codeblöcken unverändert. Tastenkürzel beachten geschützte Tabellen und Zellgrenzen.
+- **Git-Dateibaum (macOS).** Wenn Fastra Ordner nachlädt oder der Filter wechselt, entfernt es veraltete Git-Markierungen. Nach einem Git-Fehler wiederholt Fastra die Prüfung erst bei einer Aktualisierung oder geänderten Pfaden. Beim Schließen vieler Ordner bereinigt Fastra die Warteschlange in einem Durchgang.
+- **Schriften (Linux).** Die Suchvorschau verwendet Geist, der Quelltextdruck standardmäßig Geist Mono. Bei einer fehlenden Leseschrift nennt Fastra die Ersatzschrift Geist und behält die gespeicherte Auswahl.
+- **4D-Makros (Linux).** Fehler beim Speichern der Einstellungen und beim Makrolauf erscheinen in der gewählten Sprache. Bei vorzeitigem Ende der Sandbox bleiben Exitcode oder Signal und die Fehlerausgabe erhalten.
+
+## [v1.243.76] — 2026-12-13
+
+### Behoben
+
+- **WYSIWYG-HTML-Tabellenimport und Editor-Robustheit (macOS und Linux):** Beim Einfügen verbundener, betitelter oder spaltengruppierter HTML-Tabellen (`<caption>`, `<colgroup>`, `<col>`) bleiben harmlose Inhalts-Tags (`<h1>`–`<h6>`, `<abbr>`, `<dfn>`, `<pre>`, `<blockquote>`, `<time>`, `<dl>`/`<dt>`/`<dd>`, `<figure>`/`<figcaption>`) erhalten und unbekannte Wrapper-Tags wie `<font>` werden entpackt statt samt Zelltext gelöscht. Physische Leerzeilen in opaken HTML-Tabellen werden CommonMark-konform verdichtet (Zeilenumbrüche in `<pre>` als `&#10;`), interne `data-md-*`-Attribute gelangen nicht mehr ins Markdown, und Data-URL-Bilder in opaken Tabellen werden unter Linux sauber abgewiesen.
+- **WYSIWYG-Markdown-Roundtrip, Aufgabenlisten und Kürzel (macOS und Linux):** Enge Listen trennen Absätze nach Tabellen oder HTML-Blöcken jetzt zuverlässig mit Leerzeile. Aufgabenlisten setzen keine Geister-Checkboxen mehr auf Nicht-Absatz-Blöcken (inkl. `# `-/`> `-Eingaberegeln); harte Zeilenumbrüche (`⌥⌘↩` / Befehl `hardBreak`) achten geschützte HTML-Tabellen und Zellgrenzen; `⌘B`/`⌘I` und `link` in Codeblöcken werden sauber konsumiert bzw. ohne falsche Diagnoseanomalie abgelehnt; Drag-Auto-Scroll wertet `clientHeight` und realen Scroll-Fortschritt aus und behält beim schnellen Rand-Drag das Tastenbit.
+- **Markdown-Einfügen mit lokalen Bildern und relativen Links (macOS und Linux):** Beim Einfügen von `application/x-fastra-markdown` in gespeicherte Markdown-Quelltext-Tabs werden lokale/eingebettete Bilddaten (auch nach Ausschneiden oder ordnerübergreifend) jetzt in den Zielordner übernommen und Pfade umgeschrieben; ungespeicherte Tabs lehnen lokale Bilder mit Hinweis ab statt defekte Links zu erzeugen. Unter Linux akzeptiert das Quelltext-Einfügen zudem relative Links ohne unnötige Vorab-Base64-Dekodierung, meldet Timeouts/Fehler sichtbar im Statusbalken, vermeidet Vollpuffer-Kopien bei leerer Zielprüfung und wertet die effektive Puffersprache aus.
+- **Dateibaum-Git- und `.gitignore`-Abfragen (macOS und Linux):** Auf macOS räumt `FileTreeGitIgnoreCache` eingeklappte und gelöschte Ordner ab, begrenzt gleichzeitige `git check-ignore`-Aufrufe, bricht überholte Läufe aktiv ab und behält bei transienten Fehlern den letzten gültigen Stand. Auf Linux teilt `Repository::check_ignored` pfadbezogene Exit-128-Abbrüche (einschließlich abgebrochenem Stdin/`Error::Capture`) begrenzt binär, `read_tree_git` nutzt ein geteiltes Abbruchflag, überspringt leere Bäume, spart redundante `rev-parse`-Verifikationen und behält bei transienten Fehlern den letzten gültigen Git-Stand derselben Wurzel.
+
 ## [v1.243.75] — 2026-12-13
 
 ### Behoben

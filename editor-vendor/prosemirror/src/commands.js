@@ -603,7 +603,7 @@ function toggleListMode(state, dispatch, schema, mode /* 'bullet' | 'ordered' | 
             });
           }
           for (const { node, pos } of itemTargets) {
-            if (node.attrs.task === null && node.firstChild?.type === schema.nodes.paragraph) {
+            if (node.attrs.task === null && isTaskEligibleListItem(node, schema)) {
               tr.setNodeMarkup(pos, null, { ...node.attrs, task: false });
             }
           }
@@ -655,14 +655,7 @@ function toggleListMode(state, dispatch, schema, mode /* 'bullet' | 'ordered' | 
     const listAttrs = mode === 'ordered' ? { tight: true, order } : { tight: true };
     wrapInList(listType, listAttrs)(workState, tr2 => {
       if (mode === 'task') {
-        const markFrom = Math.min(tr2.selection.from, tr2.doc.content.size);
-        const markTo = Math.min(tr2.selection.to, tr2.doc.content.size);
-        tr2.doc.nodesBetween(markFrom, markTo, (node, pos) => {
-          if (node.type === schema.nodes.list_item && node.attrs.task === null) {
-            tr2.setNodeMarkup(pos, null, { ...node.attrs, task: false });
-          }
-          return true;
-        });
+        markEligibleTaskItemsInSelection(tr2, schema);
       }
       mixedSteps.push(tr2);
       dispatchMerged(state, mixedSteps, dispatch);
@@ -718,7 +711,7 @@ function toggleListMode(state, dispatch, schema, mode /* 'bullet' | 'ordered' | 
 
     if (partialSplit) {
       const convertedItems = touchedItems.map(({ child }) => {
-        const canTask = mode === 'task' && child.firstChild?.type === schema.nodes.paragraph;
+        const canTask = mode === 'task' && isTaskEligibleListItem(child, schema);
         return child.type.create({ ...child.attrs, task: canTask ? (child.attrs.task ?? false) : null }, child.content, child.marks);
       });
       const replacements = [];
@@ -762,7 +755,7 @@ function toggleListMode(state, dispatch, schema, mode /* 'bullet' | 'ordered' | 
       tr.setNodeMarkup(fromList.pos, targetListType, listAttrs);
     }
     for (const { child, pos } of touchedItems) {
-      const canTask = mode === 'task' && child.firstChild?.type === schema.nodes.paragraph;
+      const canTask = mode === 'task' && isTaskEligibleListItem(child, schema);
       const nextTask = canTask ? (child.attrs.task ?? false) : null;
       if (child.attrs.task !== nextTask) {
         tr.setNodeMarkup(pos, null, { ...child.attrs, task: nextTask });
@@ -798,14 +791,7 @@ function toggleListMode(state, dispatch, schema, mode /* 'bullet' | 'ordered' | 
     return wrapInList(listType, { tight: true })(intermediateState, tr2 => {
       if (!dispatch) return;
       if (mode === 'task') {
-        const markFrom = Math.min(tr2.selection.from, tr2.doc.content.size);
-        const markTo = Math.min(tr2.selection.to, tr2.doc.content.size);
-        tr2.doc.nodesBetween(markFrom, markTo, (node, pos) => {
-          if (node.type === schema.nodes.list_item && node.attrs.task === null) {
-            tr2.setNodeMarkup(pos, null, { ...node.attrs, task: false });
-          }
-          return true;
-        });
+        markEligibleTaskItemsInSelection(tr2, schema);
       }
       dispatchMerged(state, [prepTr, tr2], dispatch);
     });
@@ -814,17 +800,85 @@ function toggleListMode(state, dispatch, schema, mode /* 'bullet' | 'ordered' | 
   return wrapInList(listType, { tight: true })(state, tr => {
     if (!dispatch) return;
     if (mode === 'task') {
-      const markFrom = Math.min(tr.selection.from, tr.doc.content.size);
-      const markTo = Math.min(tr.selection.to, tr.doc.content.size);
-      tr.doc.nodesBetween(markFrom, markTo, (node, pos) => {
-        if (node.type === schema.nodes.list_item && node.attrs.task === null) {
-          tr.setNodeMarkup(pos, null, { ...node.attrs, task: false });
-        }
-        return true;
-      });
+      markEligibleTaskItemsInSelection(tr, schema);
     }
     dispatch(tr);
   });
+}
+
+function isTaskEligibleListItem(node, schema) {
+  return node?.type === schema.nodes.list_item && node.firstChild?.type === schema.nodes.paragraph;
+}
+
+function markEligibleTaskItemsInSelection(tr, schema) {
+  const markFrom = Math.min(tr.selection.from, tr.doc.content.size);
+  const markTo = Math.min(tr.selection.to, tr.doc.content.size);
+  tr.doc.nodesBetween(markFrom, markTo, (node, pos) => {
+    if (node.attrs?.task === null && isTaskEligibleListItem(node, schema)) {
+      tr.setNodeMarkup(pos, null, { ...node.attrs, task: false });
+    }
+    return true;
+  });
+}
+
+function clearParentTaskIfFirstChild(tr, $start, schema) {
+  if ($start.depth < 2) return;
+  const parentDepth = $start.depth - 1;
+  const parent = $start.node(parentDepth);
+  if (parent.type === schema.nodes.list_item && parent.attrs.task !== null && $start.index(parentDepth) === 0) {
+    const mappedPos = tr.mapping.map($start.before(parentDepth));
+    const current = tr.doc.nodeAt(mappedPos);
+    if (current && current.type === schema.nodes.list_item && current.attrs.task !== null) {
+      tr.setNodeMarkup(mappedPos, null, { ...current.attrs, task: null });
+    }
+  }
+}
+
+function hasProtectedOrCrossCellTableSelection(state, schema) {
+  const { $from, $to, from, to, empty } = state.selection;
+  const fromCell = findAncestorOfType($from, schema.nodes.table_cell) || findAncestorOfType($from, schema.nodes.table_header);
+  const toCell = findAncestorOfType($to, schema.nodes.table_cell) || findAncestorOfType($to, schema.nodes.table_header);
+  if ((fromCell || toCell) && !$from.sameParent($to)) return true;
+
+  let touchedTable = findAncestorOfType($from, schema.nodes.table)?.node || findAncestorOfType($to, schema.nodes.table)?.node || null;
+  if (!touchedTable && !empty) {
+    state.doc.nodesBetween(from, to, node => {
+      if (node.type === schema.nodes.table) {
+        touchedTable = node;
+        return false;
+      }
+      return true;
+    });
+    if (touchedTable) return true;
+  }
+  if (!touchedTable) return false;
+  if (touchedTable.attrs.gfm === false) return true;
+  let hasMerged = false;
+  touchedTable.descendants(node => {
+    if (node.type === schema.nodes.table_cell || node.type === schema.nodes.table_header) {
+      if ((node.attrs.colspan ?? 1) !== 1 || (node.attrs.rowspan ?? 1) !== 1) {
+        hasMerged = true;
+        return false;
+      }
+    }
+    return true;
+  });
+  return hasMerged;
+}
+
+function isSelectionPurelyInCodeBlock(state) {
+  const { $from, from, to, empty } = state.selection;
+  if (empty) return !!$from.parent.type.spec.code;
+  let hasNonCodeTextblock = false;
+  let hasCodeBlock = false;
+  state.doc.nodesBetween(from, to, node => {
+    if (node.isTextblock) {
+      if (node.type.spec.code) hasCodeBlock = true;
+      else hasNonCodeTextblock = true;
+    }
+    return !hasNonCodeTextblock;
+  });
+  return hasCodeBlock && !hasNonCodeTextblock;
 }
 
 /**
@@ -837,6 +891,7 @@ function toggleListMode(state, dispatch, schema, mode /* 'bullet' | 'ordered' | 
 function insertHardBreakCommand(state, dispatch, schema) {
   const initialCtx = insideCellOrProtected(state, schema);
   if (initialCtx.protectedAtom || initialCtx.containsProtected) return false;
+  if (hasProtectedOrCrossCellTableSelection(state, schema)) return false;
   let workState = state;
   const prepTr = workState.tr;
   if (!workState.selection.empty) {
@@ -1093,6 +1148,7 @@ export function buildInputRules(schema = defaultSchema) {
         level,
         outlineIgnore: false
       });
+      clearParentTaskIfFirstChild(tr, $start, schema);
       return tr;
     }),
     new InputRule(/^>\s$/, (state, _match, start, end) => {
@@ -1107,6 +1163,7 @@ export function buildInputRules(schema = defaultSchema) {
       const combined = state.tr;
       for (const s of tr.steps) combined.step(s);
       for (const s of wrapTr.steps) combined.step(s);
+      clearParentTaskIfFirstChild(combined, $start, schema);
       if (wrapTr.selectionSet) combined.setSelection(Selection.fromJSON(combined.doc, wrapTr.selection.toJSON()));
       return combined;
     })
@@ -1155,6 +1212,27 @@ export function buildKeymap({
   }
   const backspace = deleteInDirection('Backspace', -1);
   const deleteForward = deleteInDirection('Delete', 1);
+  const hardBreakKey = (state, dispatch) => {
+    if (isBlocked()) return true;
+    const tableRes = getTableEditor?.()?.handleHardBreak?.();
+    if (tableRes?.handled) return true;
+    const ctx = insideCellOrProtected(state, schema);
+    if (ctx.protectedAtom || ctx.containsProtected) {
+      onProtectedFormat?.();
+      return true;
+    }
+    if (onHardBreak) return onHardBreak(state, dispatch);
+    return insertHardBreakCommand(state, dispatch ? tr => dispatch(closeHistory(tr)) : null, schema);
+  };
+  const inlineMarkKey = markType => (state, dispatch) => {
+    if (isBlocked()) return true;
+    const ctx = insideCellOrProtected(state, schema);
+    if (ctx.protectedAtom || ctx.containsProtected || isSelectionPurelyInCodeBlock(state)) {
+      onProtectedFormat?.();
+      return true;
+    }
+    return toggleMark(markType)(state, dispatch ? tr => dispatch(closeHistory(tr)) : null);
+  };
   return keymap({
     Enter: buildEnterCommand(schema),
     Backspace: backspace,
@@ -1162,64 +1240,12 @@ export function buildKeymap({
     'Shift-Backspace': backspace,
     Delete: deleteForward,
     'Mod-Delete': deleteForward,
-    'Shift-Enter': (state, dispatch) => {
-      if (isBlocked()) return true;
-      const ctx = insideCellOrProtected(state, schema);
-      if (ctx.protectedAtom || ctx.containsProtected) {
-        onProtectedFormat?.();
-        return true;
-      }
-      if (onHardBreak) return onHardBreak(state, dispatch);
-      return insertHardBreakCommand(state, dispatch ? tr => dispatch(closeHistory(tr)) : null, schema);
-    },
-    'Alt-Enter': (state, dispatch) => {
-      if (isBlocked()) return true;
-      const ctx = insideCellOrProtected(state, schema);
-      if (ctx.protectedAtom || ctx.containsProtected) {
-        onProtectedFormat?.();
-        return true;
-      }
-      if (onHardBreak) return onHardBreak(state, dispatch);
-      return insertHardBreakCommand(state, dispatch ? tr => dispatch(closeHistory(tr)) : null, schema);
-    },
-    'Shift-Alt-Enter': (state, dispatch) => {
-      if (isBlocked()) return true;
-      const ctx = insideCellOrProtected(state, schema);
-      if (ctx.protectedAtom || ctx.containsProtected) {
-        onProtectedFormat?.();
-        return true;
-      }
-      if (onHardBreak) return onHardBreak(state, dispatch);
-      return insertHardBreakCommand(state, dispatch ? tr => dispatch(closeHistory(tr)) : null, schema);
-    },
-    'Mod-Alt-Enter': (state, dispatch) => {
-      if (isBlocked()) return true;
-      const ctx = insideCellOrProtected(state, schema);
-      if (ctx.protectedAtom || ctx.containsProtected) {
-        onProtectedFormat?.();
-        return true;
-      }
-      if (onHardBreak) return onHardBreak(state, dispatch);
-      return insertHardBreakCommand(state, dispatch ? tr => dispatch(closeHistory(tr)) : null, schema);
-    },
-    'Mod-b': (state, dispatch) => {
-      if (isBlocked()) return true;
-      const ctx = insideCellOrProtected(state, schema);
-      if (ctx.protectedAtom || ctx.containsProtected) {
-        onProtectedFormat?.();
-        return true;
-      }
-      return toggleMark(schema.marks.strong)(state, dispatch ? tr => dispatch(closeHistory(tr)) : null);
-    },
-    'Mod-i': (state, dispatch) => {
-      if (isBlocked()) return true;
-      const ctx = insideCellOrProtected(state, schema);
-      if (ctx.protectedAtom || ctx.containsProtected) {
-        onProtectedFormat?.();
-        return true;
-      }
-      return toggleMark(schema.marks.em)(state, dispatch ? tr => dispatch(closeHistory(tr)) : null);
-    },
+    'Shift-Enter': hardBreakKey,
+    'Alt-Enter': hardBreakKey,
+    'Shift-Alt-Enter': hardBreakKey,
+    'Mod-Alt-Enter': hardBreakKey,
+    'Mod-b': inlineMarkKey(schema.marks.strong),
+    'Mod-i': inlineMarkKey(schema.marks.em),
     Tab: (state, dispatch) => {
       if (isBlocked()) return true;
       const tables = getTableEditor?.();
@@ -1279,7 +1305,9 @@ export function executeVisualCommand(view, command, value, {
 
   const { state } = view;
   const ctx = insideCellOrProtected(state, schema);
-  if ((ctx.protectedAtom || ctx.containsProtected) && command !== 'deleteImage' && command !== 'delete') {
+  const codeBlockFormat = ['bold', 'italic', 'code', 'highlight', 'strike'].includes(command)
+    && isSelectionPurelyInCodeBlock(state);
+  if (codeBlockFormat || ((ctx.protectedAtom || ctx.containsProtected) && command !== 'deleteImage' && command !== 'delete')) {
     postMessage?.({ kind: 'protectedFormat', session });
     return { executed: false, changed: false, reason: 'protected' };
   }
@@ -1360,9 +1388,14 @@ export function executeVisualCommand(view, command, value, {
       handled = wrapIn(schema.nodes.blockquote)(state, dispatch);
       break;
     }
-    case 'hardBreak':
+    case 'hardBreak': {
+      const tableRes = tableEditor?.handleHardBreak?.();
+      if (tableRes?.handled) {
+        return { executed: tableRes.ok, changed: tableRes.ok, reason: tableRes.ok ? undefined : 'table' };
+      }
       handled = insertHardBreakCommand(state, dispatch, schema);
       break;
+    }
     case 'insertParagraph':
       handled = buildEnterCommand(schema)(state, dispatch);
       break;
@@ -1456,7 +1489,9 @@ export function executeVisualCommand(view, command, value, {
         const { from, to, empty, $from } = state.selection;
         const mark = schema.marks.link.create({ href, title: null });
         if (empty) {
-          if ($from.parent.type.spec.code || !$from.parent.type.allowsMarkType(schema.marks.link)) break;
+          if (!$from.parent.isTextblock || $from.parent.type.spec.code || !$from.parent.type.allowsMarkType(schema.marks.link)) {
+            return { executed: false, changed: false, reason: 'protected' };
+          }
           const linkNode = schema.text(href, [mark]);
           const tr = state.tr.insert(from, linkNode);
           tr.setSelection(TextSelection.create(tr.doc, from + linkNode.nodeSize));
@@ -1472,7 +1507,9 @@ export function executeVisualCommand(view, command, value, {
             }
             return !canLink;
           });
-          if (!canLink) break;
+          if (!canLink) {
+            return { executed: false, changed: false, reason: 'protected' };
+          }
           dispatch(state.tr.addMark(from, to, mark));
           handled = true;
         }

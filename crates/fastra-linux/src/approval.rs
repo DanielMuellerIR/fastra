@@ -9,8 +9,9 @@ pub struct Item {
 }
 
 pub(super) fn output_limit_text(lang: Language, path: &str, maximum_bytes: usize) -> String {
-    let limit = if maximum_bytes % (1024 * 1024) == 0 {
-        format!("{} MiB", maximum_bytes / (1024 * 1024))
+    const BYTES_PER_MIB: usize = 1024 * 1024;
+    let limit = if maximum_bytes.is_multiple_of(BYTES_PER_MIB) {
+        format!("{} MiB", maximum_bytes / BYTES_PER_MIB)
     } else {
         format!("{} {}", maximum_bytes, lang.text("Byte", "bytes"))
     };

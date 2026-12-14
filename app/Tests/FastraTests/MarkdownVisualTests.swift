@@ -3787,6 +3787,33 @@ struct MarkdownVisualTests {
         #expect(try Data(contentsOf: secondURL.deletingLastPathComponent().appendingPathComponent("images/1.png")) == Data(contentsOf: image))
     }
 
+    @Test("Visuelles Einfügen liest fehlende Bilddaten nicht nach und lehnt falsche Bildtypen ab",
+          arguments: [false, true])
+    @MainActor
+    func rejectUnverifiedClipboardImages(_ invalidBytes: Bool) async throws {
+        let directory = testTemporaryDirectory().appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let image = directory.appendingPathComponent("foto.png")
+        try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!.write(to: image)
+        let (workspace, coordinator, web, window) = try await editor("Ziel\n", documentURL: directory.appendingPathComponent("target.md"))
+        defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close() }
+        var warning: String?
+        workspace.saveSafetyWarningHandler = { _, message in warning = message }
+        var package = ["markdown": "![Foto](foto.png)", "url": directory.appendingPathComponent("source.md").absoluteString]
+        if invalidBytes {
+            package["images"] = try JSONEncoder().encode([image.absoluteString: Data("text".utf8)]).base64EncodedString()
+        }
+        let board = coordinator.pasteboard
+        board.declareTypes([MarkdownVisualCoordinator.clipboardType], owner: nil)
+        board.setData(try JSONSerialization.data(withJSONObject: package), forType: MarkdownVisualCoordinator.clipboardType)
+        #expect(coordinator.pasteImages())
+        try #require(await waitUntil { warning != nil })
+        #expect(warning == MarkdownImageStore.StoreError.unreadableImage.localizedDescription)
+        #expect(workspace.activeTab?.content == "Ziel\n")
+        #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("images").path))
+    }
+
     @Test("Suchsprünge warten auf WebKit und zeigen den exakten Quellbereich", arguments: [false, true])
     @MainActor
     func delayedMatchNavigation(_ anotherTab: Bool) async throws {
@@ -6988,7 +7015,7 @@ extension MarkdownVisualTests {
     @Test("Trennlinie in Aufzählung bleibt beim Bearbeiten und Speichern innerhalb derselben Liste")
     @MainActor
     func horizontalRuleInsideBulletListSavesWithoutFormatMismatch() async throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = testTemporaryDirectory()
             .appendingPathComponent("fastra-hr-list-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -7154,6 +7181,17 @@ extension MarkdownVisualTests {
         #expect(outcome == "ok")
     }
 
+    @MainActor
+    private func bindPasteView(_ view: TextView, to workspace: Workspace) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        WorkspaceWindowRegistry.register(workspace, for: window)
+        workspace.sourcePanes.register(view, pane: .primary, documentID: workspace.activeDocumentID)
+        return window
+    }
+
     @Test("Einfügen von Fastra-WYSIWYG-Markdown in leeren Tab erhält Markdown-Format und WYSIWYG-Vorgabe")
     @MainActor
     func pasteFastraMarkdownIntoEmptyTabPreservesMarkdownAndVisualDefault() throws {
@@ -7169,7 +7207,7 @@ extension MarkdownVisualTests {
 
         let pasteboard = NSPasteboard(name: .init("fastra-test-\(UUID().uuidString)"))
         defer { pasteboard.releaseGlobally() }
-        let markdown = "# Überschrift\n\nText mit **Fett** und `Code`.\n"
+        let markdown = "# Überschrift!\n\nText mit **Fett** und `Code`. <https://example.org>\n"
         let payload = try JSONSerialization.data(withJSONObject: ["markdown": markdown])
         pasteboard.clearContents()
         pasteboard.declareTypes([.string, MarkdownVisualCoordinator.clipboardType], owner: nil)
@@ -7177,6 +7215,8 @@ extension MarkdownVisualTests {
         pasteboard.setData(payload, forType: MarkdownVisualCoordinator.clipboardType)
 
         let textView = TextView(string: "")
+        let window = bindPasteView(textView, to: workspace)
+        defer { window.close() }
         textView.fastraPasteboardOverride = pasteboard
         textView.fastraBeforePaste = { [weak workspace, weak textView] pb in
             guard let workspace, let textView else { return false }
@@ -7190,5 +7230,129 @@ extension MarkdownVisualTests {
         #expect(workspace.activeTab?.content == markdown)
         #expect(workspace.activeTabIsMarkdown)
         #expect(workspace.activeMarkdownIsVisual)
+    }
+
+    @Test("Einfügen von Fastra-Markdown mit lokalem Bild kopiert Bilddaten in Zielordner und schützt ungespeicherte Tabs")
+    @MainActor
+    func pasteFastraMarkdownWithLocalImageCopiesAssetsAndProtectsUntitledTab() async throws {
+        let root = testTemporaryDirectory()
+            .appendingPathComponent("fastra-md-paste-\(UUID().uuidString)", isDirectory: true)
+        let sourceDir = root.appendingPathComponent("quelle", isDirectory: true)
+        let targetDir = root.appendingPathComponent("ziel", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDir.appendingPathComponent("images", isDirectory: true),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let sourceDoc = sourceDir.appendingPathComponent("quelle.md")
+        let targetDoc = targetDir.appendingPathComponent("ziel.md")
+        let sourceImage = sourceDir.appendingPathComponent("images/foto.png")
+        let pngData = try #require(Data(base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+        try pngData.write(to: sourceImage)
+        try "Alt\n".write(to: targetDoc, atomically: true, encoding: .utf8)
+
+        let markdown = "Text ![Foto](images/foto.png)\n"
+        let encodedImages = try JSONEncoder().encode([sourceImage.absoluteString: pngData]).base64EncodedString()
+        // Quellbild löschen (Cut-Fall): Einfügen muss trotzdem aus den eingebetteten Bytes gelingen.
+        try FileManager.default.removeItem(at: sourceImage)
+
+        let suite = "fastra-tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: MarkdownEditingMode.defaultsKey)
+
+        let pasteboard = NSPasteboard(name: .init("fastra-test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "markdown": markdown,
+            "url": sourceDoc.absoluteString,
+            "images": encodedImages,
+        ])
+        pasteboard.clearContents()
+        pasteboard.declareTypes([.string, MarkdownVisualCoordinator.clipboardType], owner: nil)
+        pasteboard.setString("Text", forType: .string)
+        pasteboard.setData(payload, forType: MarkdownVisualCoordinator.clipboardType)
+
+        // 1. Ungespeicherter leerer Tab: muss ablehnen, warnen und Text/Modus unverändert lassen.
+        let untitledWorkspace = Workspace(defaults: defaults)
+        var warnings: [(String, String)] = []
+        untitledWorkspace.saveSafetyWarningHandler = { title, message in
+            warnings.append((title, message))
+        }
+        let untitledTab = EditorTab(title: "Unbenannt", path: "—")
+        untitledWorkspace.tabs = [untitledTab]
+        untitledWorkspace.activeTabID = untitledTab.id
+        let untitledTextView = TextView(string: "")
+        let untitledWindow = bindPasteView(untitledTextView, to: untitledWorkspace)
+        defer { untitledWindow.close() }
+        #expect(untitledWorkspace.pasteFastraMarkdownIfEligible(from: pasteboard, into: untitledTextView))
+        #expect(untitledTextView.string.isEmpty)
+        #expect(!untitledWorkspace.activeMarkdownIsVisual)
+        #expect(await waitUntil { warnings.count == 1 })
+
+        // 2. Gespeicherter Markdown-Quelltext-Tab in anderem Ordner: kopiert eingebettetes Bild in Zielordner.
+        let savedWorkspace = Workspace(defaults: defaults)
+        var savedWarnings: [(String, String)] = []
+        savedWorkspace.saveSafetyWarningHandler = { title, message in
+            savedWarnings.append((title, message))
+        }
+        var savedTab = EditorTab(title: "ziel.md", path: targetDoc.path, url: targetDoc, content: "")
+        savedTab.markdownVisualOverride = false
+        savedWorkspace.tabs = [savedTab]
+        savedWorkspace.activeTabID = savedTab.id
+        let savedTextView = TextView(string: "")
+        let savedWindow = bindPasteView(savedTextView, to: savedWorkspace)
+        defer { savedWindow.close() }
+        savedTextView.selectionManager.setSelectedRange(NSRange(location: 0, length: 0))
+
+        savedTextView.isEditable = false
+        #expect(savedWorkspace.pasteFastraMarkdownIfEligible(from: pasteboard, into: savedTextView))
+        #expect(MarkdownImageUndoSideEffect.pendingIO.wait(timeout: .now()) == .success)
+        savedTextView.isEditable = true
+        // Ein anderer Editor kann weiterhin sein normales Einfügen verarbeiten.
+        #expect(!savedWorkspace.pasteFastraMarkdownIfEligible(from: pasteboard, into: TextView(string: "")))
+
+        // Die alte View lebt weiter, wurde aber vor dem Abschluss durch eine andere ersetzt.
+        #expect(savedWorkspace.pasteFastraMarkdownIfEligible(from: pasteboard, into: savedTextView))
+        let replacement = TextView(string: "")
+        savedWorkspace.sourcePanes.register(replacement, pane: .primary, documentID: savedTab.documentID)
+        try #require(await waitUntil { MarkdownImageUndoSideEffect.pendingIO.wait(timeout: .now()) == .success })
+        #expect(savedTextView.string.isEmpty)
+        let images = targetDir.appendingPathComponent("images")
+        #expect(((try? FileManager.default.contentsOfDirectory(atPath: images.path)) ?? []).isEmpty)
+        savedWorkspace.sourcePanes.register(savedTextView, pane: .primary, documentID: savedTab.documentID)
+
+        #expect(savedWorkspace.pasteFastraMarkdownIfEligible(from: pasteboard, into: savedTextView))
+        #expect(await waitUntil(timeout: 5.0) { savedTextView.string.contains("![Foto](") })
+        #expect(savedWarnings.isEmpty)
+        let targetImageDir = targetDir.appendingPathComponent("images", isDirectory: true)
+        let copiedFiles = (try? FileManager.default.contentsOfDirectory(atPath: targetImageDir.path)) ?? []
+        #expect(!copiedFiles.isEmpty)
+
+        // 3. Manipuliertes Paket ohne eingebettete Bilddaten darf keine lokale Datei von der Platte kopieren.
+        try pngData.write(to: sourceImage)
+        let unbundledPayload = try JSONSerialization.data(withJSONObject: [
+            "markdown": markdown,
+            "url": sourceDoc.absoluteString,
+        ])
+        pasteboard.clearContents()
+        pasteboard.declareTypes([MarkdownVisualCoordinator.clipboardType], owner: nil)
+        pasteboard.setData(unbundledPayload, forType: MarkdownVisualCoordinator.clipboardType)
+        let blockedWorkspace = Workspace(defaults: defaults)
+        var blockedWarnings: [(String, String)] = []
+        blockedWorkspace.saveSafetyWarningHandler = { title, message in
+            blockedWarnings.append((title, message))
+        }
+        var blockedTab = EditorTab(title: "ziel.md", path: targetDoc.path, url: targetDoc, content: "")
+        blockedTab.markdownVisualOverride = false
+        blockedWorkspace.tabs = [blockedTab]
+        blockedWorkspace.activeTabID = blockedTab.id
+        let blockedTextView = TextView(string: "")
+        let blockedWindow = bindPasteView(blockedTextView, to: blockedWorkspace)
+        defer { blockedWindow.close() }
+        #expect(blockedWorkspace.pasteFastraMarkdownIfEligible(from: pasteboard, into: blockedTextView))
+        #expect(await waitUntil(timeout: 5.0) { !blockedWarnings.isEmpty })
+        #expect(blockedTextView.string.isEmpty)
     }
 }

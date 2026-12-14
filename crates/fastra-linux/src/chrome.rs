@@ -603,16 +603,26 @@ pub(super) fn show_search(ui: &Rc<Ui>) {
     }
 }
 
-pub(super) fn sidebar(
-    ui: &Rc<Ui>,
-    root: &gtk::Box,
-    path: &gtk::Entry,
-    filter: &gtk::Entry,
-    hidden: &gtk::CheckButton,
-    filter_status: &gtk::Label,
-    directory_controls: &gtk::Box,
-    list: &gtk::ScrolledWindow,
-) {
+pub(super) struct SidebarWidgets<'a> {
+    pub root: &'a gtk::Box,
+    pub path: &'a gtk::Entry,
+    pub filter: &'a gtk::Entry,
+    pub hidden: &'a gtk::CheckButton,
+    pub filter_status: &'a gtk::Label,
+    pub directory_controls: &'a gtk::Box,
+    pub list: &'a gtk::ScrolledWindow,
+}
+
+pub(super) fn sidebar(ui: &Rc<Ui>, widgets: SidebarWidgets<'_>) {
+    let SidebarWidgets {
+        root,
+        path,
+        filter,
+        hidden,
+        filter_status,
+        directory_controls,
+        list,
+    } = widgets;
     let controls = children(root);
     for child in &controls {
         root.remove(child);

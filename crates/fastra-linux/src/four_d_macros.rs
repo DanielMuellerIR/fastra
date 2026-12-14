@@ -175,6 +175,9 @@ struct Hub {
     catalog: RefCell<Option<Arc<discovery::Catalog>>>,
     key: RefCell<Option<(PathBuf, Option<String>)>>,
     generation: Cell<u64>,
+    settings_generation: Cell<u64>,
+    last_applied_settings_generation: Cell<u64>,
+    settings_pending: Cell<usize>,
     cancel: RefCell<Cancellation>,
     busy: Cell<bool>,
     settings_loaded: Cell<bool>,
@@ -196,6 +199,9 @@ fn hub(ui: &Rc<Ui>) -> Rc<Hub> {
             catalog: RefCell::new(None),
             key: RefCell::new(None),
             generation: Cell::new(0),
+            settings_generation: Cell::new(0),
+            last_applied_settings_generation: Cell::new(0),
+            settings_pending: Cell::new(0),
             cancel: RefCell::new(Cancellation::default()),
             busy: Cell::new(false),
             settings_loaded: Cell::new(false),
@@ -224,6 +230,7 @@ impl Hub {
         *self.cancel.borrow_mut() = cancel.clone();
         self.generation.set(self.generation.get() + 1);
         let generation = self.generation.get();
+        let settings_gen_at_start = self.settings_generation.get();
         *self.key.borrow_mut() = Some(key);
         if let Some(dialog) = self.dialog.borrow().upgrade() {
             dialog.invalidate();
@@ -258,6 +265,8 @@ impl Hub {
                     return;
                 }
                 h.busy.set(false);
+                // Eine neuere Einstellungs-Speicherung darf nicht durch einen älteren Refresh überschrieben werden.
+                let settings_unchanged = h.settings_generation.get() == settings_gen_at_start;
                 let Some(ui) = h.ui.upgrade() else { return };
                 if !source(&ui).is_some_and(|(_, now, _)| {
                     now.path == owner.path && now.project == owner.project
@@ -266,8 +275,10 @@ impl Hub {
                 }
                 match result {
                     Ok((config, catalog)) => {
-                        h.settings_loaded.set(true);
-                        *h.config.borrow_mut() = config;
+                        if settings_unchanged {
+                            h.settings_loaded.set(true);
+                            *h.config.borrow_mut() = config;
+                        }
                         *h.catalog.borrow_mut() = Some(catalog);
                         h.problem.borrow_mut().take();
                     }
@@ -378,6 +389,7 @@ struct State {
     notebook: gtk::Notebook,
     preview: RefCell<Option<Preview>>,
     generation: Cell<u64>,
+    choose_generation: Cell<u64>,
     cancel: RefCell<Cancellation>,
     diff_cancel: RefCell<fastra_diff::Cancellation>,
     process_cancel: RefCell<fastra_process::Cancellation>,
@@ -398,6 +410,16 @@ impl State {
         self.generation.set(self.generation.get() + 1);
         self.preview.borrow_mut().take();
         self.apply.set_sensitive(false);
+    }
+    fn update_prepare_sensitivity(&self) {
+        self.prepare.set_sensitive(
+            !self.running.get()
+                && !self.hub.busy.get()
+                && self.hub.settings_pending.get() == 0
+                && self
+                    .selected_macro()
+                    .is_some_and(|m| runtime::can_prepare(self, &m)),
+        );
     }
     fn selected_macro(&self) -> Option<Macro> {
         let id = self.selected.borrow().clone()?;
@@ -514,13 +536,7 @@ impl State {
         if let Some(m) = self.selected_macro() {
             self.details.buffer().set_text(&macro_details(&m, lang));
         }
-        self.prepare.set_sensitive(
-            !self.running.get()
-                && !self.hub.busy.get()
-                && self
-                    .selected_macro()
-                    .is_some_and(|m| runtime::can_prepare(self, &m)),
-        );
+        self.update_prepare_sensitivity();
         self.status.set_text(&format!(
             "{} {} · {} {} · {} {}",
             catalog.macros.len(),
@@ -546,6 +562,24 @@ impl State {
         }
     }
     fn prepare(self: &Rc<Self>) {
+        let lang = self.lang();
+        if self.hub.settings_pending.get() > 0 {
+            self.status.set_text(lang.text(
+                "Makro-Auswahl wird gespeichert. Bitte warten.",
+                "Saving macro selection. Please wait.",
+            ));
+            return;
+        }
+        if self.hub.busy.get() {
+            self.status.set_text(lang.text(
+                "Makroquellen werden neu geladen. Bitte warten.",
+                "Macro sources are being refreshed. Please wait.",
+            ));
+            return;
+        }
+        if self.running.get() {
+            return;
+        }
         self.invalidate();
         let Some(ui) = self.hub.ui.upgrade() else {
             return;
@@ -561,13 +595,6 @@ impl State {
             return;
         };
         let lang = ui.lang;
-        if self.hub.busy.get() {
-            self.status.set_text(lang.text(
-                "Makroquellen werden neu geladen. Bitte warten.",
-                "Macro sources are being refreshed. Please wait.",
-            ));
-            return;
-        }
         if let Capability::Runtime(variant) = core::capability(&m) {
             self.prepare_runtime(owner, text, variant);
             return;
@@ -727,7 +754,7 @@ impl State {
                     return;
                 }
                 state.running.set(false);
-                state.prepare.set_sensitive(true);
+                state.update_prepare_sensitivity();
                 match result {
                     Ok(preview) => {
                         let valid = state
@@ -917,6 +944,7 @@ fn create(ui: &Rc<Ui>) -> Option<Rc<State>> {
         notebook,
         preview: RefCell::new(None),
         generation: Cell::new(0),
+        choose_generation: Cell::new(0),
         cancel: RefCell::new(Cancellation::default()),
         diff_cancel: RefCell::new(fastra_diff::Cancellation::default()),
         process_cancel: RefCell::new(fastra_process::Cancellation::default()),
@@ -931,10 +959,7 @@ fn create(ui: &Rc<Ui>) -> Option<Rc<State>> {
     cancel_job.connect_clicked(move |_| {
         if let Some(s) = weak.upgrade() {
             s.invalidate();
-            s.prepare.set_sensitive(
-                s.selected_macro()
-                    .is_some_and(|m| runtime::can_prepare(&s, &m)),
-            );
+            s.update_prepare_sensitivity();
             s.status.set_text(s.lang().text(
                 "Makroauftrag abgebrochen. Keine Änderung übernommen.",
                 "Macro request cancelled. No changes applied.",
@@ -952,9 +977,7 @@ fn create(ui: &Rc<Ui>) -> Option<Rc<State>> {
                 *s.selected.borrow_mut() = id;
                 if let Some(m) = s.selected_macro() {
                     s.details.buffer().set_text(&macro_details(&m, s.lang()));
-                    s.prepare.set_sensitive(
-                        runtime::can_prepare(&s, &m) && !s.running.get() && !s.hub.busy.get(),
-                    );
+                    s.update_prepare_sensitivity();
                 }
             }
         }

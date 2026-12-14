@@ -1,6 +1,6 @@
 use super::*;
 
-fn caller_name(uid: libc::uid_t) -> Result<String, String> {
+fn caller_name(uid: libc::uid_t) -> Result<String, Failure> {
     let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
     let mut buffer = vec![0u8; 64 * 1024];
     let mut found = std::ptr::null_mut();
@@ -14,21 +14,19 @@ fn caller_name(uid: libc::uid_t) -> Result<String, String> {
         )
     };
     if result != 0 || found.is_null() {
-        return Err("Reliable operating-system user identity unavailable".into());
+        return Err(Failure::Internal(Cause::UserIdentity));
     }
     let record = unsafe { record.assume_init() };
     if record.pw_name.is_null() || record.pw_uid != uid {
-        return Err("Reliable operating-system user identity unavailable".into());
+        return Err(Failure::Internal(Cause::UserIdentity));
     }
     let name = unsafe { std::ffi::CStr::from_ptr(record.pw_name) }.to_bytes();
     if name.is_empty() || name.len() > 1024 || name.iter().any(|b| b":\r\n".contains(b)) {
-        return Err(
-            "Operating-system username cannot be represented in the private account file".into(),
-        );
+        return Err(Failure::Internal(Cause::UserAccount));
     }
     std::str::from_utf8(name)
         .map(str::to_owned)
-        .map_err(|_| "Operating-system username is not UTF-8".into())
+        .map_err(|_| Failure::Internal(Cause::UserEncoding))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -42,15 +40,14 @@ pub(super) fn execute(
     token: &str,
     cancel: &Cancellation,
     process_cancel: &process::Cancellation,
-    verify: &dyn Fn() -> Result<(), String>,
+    verify: &dyn Fn() -> Result<(), Failure>,
 ) -> Result<Outcome, Failure> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let worker_timeout = TIMEOUT + Duration::from_secs(5);
     let (app, app_lib) = crate::worker_layout().map_err(|e| match e {
-        crate::WorkerLayoutError::Process(error) => {
-            worker_discovery_failure(error, worker_timeout.as_secs())
-        }
-        crate::WorkerLayoutError::Message(message) => Failure::Internal(message),
+        crate::WorkerLayoutError::Process(error) => worker_discovery_failure(error),
+        crate::WorkerLayoutError::System(detail) => Failure::System(detail),
+        crate::WorkerLayoutError::Layout(cause) => Failure::Internal(cause),
     })?;
     for name in [
         "libicuuc.so.78.3",
@@ -58,16 +55,16 @@ pub(super) fn execute(
         "libicudata.so.78.3",
     ] {
         if !app_lib.join(name).is_file() {
-            return Err("Packaged application sibling lib/ with ICU 78.3 required".into());
+            return Err(Failure::Internal(Cause::MissingIcu));
         }
     }
     // MacroRun darf SystemWorker mit der POSIX-Shell nutzen. Nur dieses Systembinary
     // wird eingebunden, keine zusätzlichen Werkzeuge oder Benutzerverzeichnisse.
     let shell = Path::new("/bin/sh").canonicalize().map_err(io)?;
-    let _shell_file = crate::open_path(&shell, false)?;
+    let _shell_file = crate::open_path(&shell, false).map_err(io)?;
     let shell_meta = _shell_file.metadata().map_err(io)?;
     if !shell_meta.is_file() || shell_meta.mode() & 0o111 == 0 {
-        return Err("System shell is not executable".into());
+        return Err(Failure::Internal(Cause::ShellNotExecutable));
     }
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
@@ -102,7 +99,7 @@ pub(super) fn execute(
             .into_owned(),
         project: project
             .to_str()
-            .ok_or("UTF-8 engine project path required")?
+            .ok_or(Failure::Internal(Cause::ProjectEncoding))?
             .into(),
         project_identity: (meta.dev(), meta.ino()),
         code: code.into(),
@@ -112,7 +109,7 @@ pub(super) fn execute(
     };
     let input = serde_json::to_vec(&request).map_err(io)?;
     if input.len() > WORKER_INPUT_LIMIT {
-        return Err("Macro worker input limit: 8 MiB".into());
+        return Err(Failure::Internal(Cause::WorkerInputLimit));
     }
     let mut args: Vec<OsString> = [
         "--as=3221225472",
@@ -221,15 +218,21 @@ pub(super) fn execute(
     )
     .map_err(|e| process_failure(e, worker_timeout.as_secs()))?;
     check(cancel)?;
+    worker_response(&output, token)
+}
+
+pub(super) fn worker_response(output: &process::Output, token: &str) -> Result<Outcome, Failure> {
     if !output.success() {
-        return Err(Failure::SandboxStderr(
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        ));
+        return Err(Failure::SandboxExit {
+            exit_code: output.exit_code,
+            signal: output.signal,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
     }
     let envelope: Envelope = serde_json::from_slice(&output.stdout)
-        .map_err(|_| Failure::Internal("Invalid MacroRun worker response".to_owned()))?;
+        .map_err(|_| Failure::Internal(Cause::InvalidResponse))?;
     if envelope.version != 1 || envelope.token != token {
-        return Err("Foreign MacroRun worker response".into());
+        return Err(Failure::Internal(Cause::ForeignResponse));
     }
     envelope.result
 }

@@ -439,4 +439,18 @@ fn tree_status_and_check_ignored_resolve_folder_rollup_untracked_dirs_and_force_
         .unwrap();
     assert!(mixed_ignored.contains(b"debug.log".as_slice()));
     assert!(mixed_ignored.contains(b"build/nested/out.o".as_slice()));
+
+    // Großer Stdin-Batch (> 64 KiB) mit Symlink-Kindpfad ganz vorn provoziert vorzeitiges
+    // Pipe-Ende (Error::Capture + Exit 128); binäre Teilung muss gültige Treffer retten.
+    let mut large_batch = vec![b"linkdir/x.log".to_vec()];
+    for i in 0..2500 {
+        large_batch.push(format!("virtual/subdir_{i:04}/long_padding_filename_for_pipe_buffer_{i:04}.txt").into_bytes());
+    }
+    large_batch.push(b"debug.log".to_vec());
+    large_batch.push(b"build/nested/out.o".to_vec());
+    let large_ignored = repository
+        .check_ignored(&large_batch, policy, &cancel)
+        .unwrap();
+    assert!(large_ignored.contains(b"debug.log".as_slice()));
+    assert!(large_ignored.contains(b"build/nested/out.o".as_slice()));
 }

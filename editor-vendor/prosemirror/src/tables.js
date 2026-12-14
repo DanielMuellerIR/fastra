@@ -431,6 +431,17 @@ export function createTableEditor({
     return true;
   }
 
+  function handleHardBreak() {
+    const found = locate();
+    if (!found) return null;
+    if (found.reason === 'busy') return { handled: true, ok: false, reason: 'busy' };
+    const result = found.reason
+      ? failure(found.reason)
+      : commit(view.state.tr.replaceSelectionWith(hardBreak.create(), false).scrollIntoView());
+    if (!result.ok) fail(result.reason);
+    return { handled: true, ok: result.ok, reason: result.reason };
+  }
+
   function handleKeyDown(viewOrEvent, maybeEvent) {
     const event = maybeEvent ?? viewOrEvent;
     if (!['Shift', 'Alt', 'Control', 'Meta'].includes(event.key)) setMouseSelection(false);
@@ -521,7 +532,7 @@ export function createTableEditor({
   document?.defaultView?.addEventListener('blur', finishMouseSelection);
 
   return {
-    context, execute, insertTable, handleKeyDown, rejectOversizedTabAtDOM,
+    context, execute, insertTable, handleKeyDown, handleHardBreak, rejectOversizedTabAtDOM,
     handlePaste, handleCopy, handleClick, navigate, pasteText, syncToolbar,
     command: (name, value, token) => execute(name, { value, token }),
     get selectingWithMouse() { return mouseSelection; },

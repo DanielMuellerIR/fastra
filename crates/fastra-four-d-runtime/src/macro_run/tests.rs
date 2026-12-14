@@ -45,27 +45,27 @@ fn original_arguments_variants_and_exceptions() {
 #[test]
 fn original_status_is_authoritative_and_missing_empty_or_foreign_status_fails() {
     assert_eq!(
-        interpret(Some("OK\n"), Some("new".into())).unwrap(),
+        interpret_detailed("OK\n", Some("new".into())).unwrap(),
         Outcome::Changed("new".into())
     );
     assert_eq!(
-        interpret(Some("UNVERAENDERT\n"), None).unwrap(),
+        interpret_detailed("UNVERAENDERT\n", None).unwrap(),
         Outcome::Unchanged
     );
     assert_eq!(
-        interpret(Some(" FEHLER details "), None).unwrap_err(),
-        "details"
+        interpret_detailed(" FEHLER details ", None).unwrap_err(),
+        Failure::External("details".into())
     );
     assert_eq!(
-        interpret_detailed(Some("FEHLER runtime configuration invalid"), None).unwrap_err(),
+        interpret_detailed("FEHLER runtime configuration invalid", None).unwrap_err(),
         Failure::External("runtime configuration invalid".into())
     );
     assert_eq!(
-        interpret_detailed(Some("FEHLER Anfang\0Ende"), None).unwrap_err(),
+        interpret_detailed("FEHLER Anfang\0Ende", None).unwrap_err(),
         Failure::External("Anfang\0Ende".into())
     );
     assert_eq!(
-        interpret_detailed(Some("unexpected"), None).unwrap_err(),
+        interpret_detailed("unexpected", None).unwrap_err(),
         Failure::UnrecognizedStatus("unexpected".into())
     );
     assert_eq!(
@@ -77,15 +77,45 @@ fn original_status_is_authoritative_and_missing_empty_or_foreign_status_fails() 
         Failure::TimedOut(65)
     );
     assert_eq!(
-        worker_discovery_failure(process::Error::TimedOut(process::Output::empty()), 65),
-        Failure::Internal("Worker discovery timed out".into())
+        worker_discovery_failure(process::Error::TimedOut(process::Output::empty())),
+        Failure::Internal(Cause::DiscoveryTimeout)
     );
+    let stdin_capture = process_failure(
+        process::Error::Capture {
+            message: "child stdin: broken pipe".into(),
+            output: process::Output::empty(),
+        },
+        65,
+    );
+    assert_eq!(
+        stdin_capture,
+        Failure::ProcessCapture {
+            cause: CaptureCause::Stdin,
+            message: "broken pipe".into(),
+            stderr: String::new(),
+        }
+    );
+    assert!(stdin_capture.to_string().contains("child stdin: broken pipe"));
+    assert!(!stdin_capture.to_string().contains("child stdin: child stdin:"));
+    let host_capture = process_failure(
+        process::Error::Capture {
+            message: "private host channel: peer closed".into(),
+            output: process::Output::empty(),
+        },
+        65,
+    );
+    assert!(host_capture
+        .to_string()
+        .contains("private host channel: peer closed"));
     assert_eq!(
         process_failure(
             process::Error::Launch("invalid private host descriptor".into()),
             65
         ),
-        Failure::ProcessLaunch("invalid private host descriptor".into())
+        Failure::ProcessLaunch {
+            cause: LaunchCause::PrivateChannel,
+            message: "invalid private host descriptor".into()
+        }
     );
     assert_eq!(
         core_failure(fastra_core::Error::Engine(7)),
@@ -113,6 +143,7 @@ fn original_status_is_authoritative_and_missing_empty_or_foreign_status_fails() 
             65
         ),
         Failure::ProcessCapture {
+            cause: CaptureCause::IncompleteInput,
             message: "child exited before complete stdin".into(),
             stderr: "  indented\n  second line  ".into(),
         }
@@ -145,38 +176,116 @@ fn original_status_is_authoritative_and_missing_empty_or_foreign_status_fails() 
         token: "1-1".into(),
         result: Err(Failure::MissingStatus {
             exit_code: Some(1),
-            signal: None,
             stderr: "tool4d stderr".into(),
         }),
     };
     let encoded = serde_json::to_vec(&envelope).unwrap();
     let decoded: Envelope = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(decoded.result, envelope.result);
-    for status in [None, Some(""), Some("unexpected"), Some("FEHLER")] {
-        assert!(interpret(status, None).is_err());
+    assert_eq!(
+        finish_worker_process(&nonzero_out, || Ok((None, None))).unwrap_err(),
+        Failure::MissingStatus {
+            exit_code: Some(1),
+            stderr: String::new()
+        }
+    );
+    for status in ["", "unexpected", "FEHLER"] {
+        assert!(interpret_detailed(status, None).is_err());
     }
     for output in [None, Some(String::new())] {
-        assert!(interpret(Some("OK"), output).is_err());
+        assert!(interpret_detailed("OK", output).is_err());
     }
 }
+#[test]
+fn worker_exit_overrides_a_valid_response_and_keeps_signal_without_stderr() {
+    let mut output = process::Output::empty();
+    let failure = Failure::Internal(Cause::CopyBudget);
+    output.stdout = serde_json::to_vec(&Envelope {
+        version: 1,
+        token: "check".into(),
+        result: Err(failure.clone()),
+    })
+    .unwrap();
+    output.exit_code = Some(0);
+    assert_eq!(sandbox::worker_response(&output, "check"), Err(failure));
+    assert_eq!(
+        sandbox::worker_response(&output, "other"),
+        Err(Failure::Internal(Cause::ForeignResponse))
+    );
+    for (exit_code, signal) in [(None, Some(9)), (Some(128), None)] {
+        output.exit_code = exit_code;
+        output.signal = signal;
+        assert_eq!(
+            sandbox::worker_response(&output, "check"),
+            Err(Failure::SandboxExit {
+                exit_code,
+                signal,
+                stderr: String::new(),
+            })
+        );
+    }
+}
+
 #[test]
 fn bounded_result_rejects_symlink_fifo_invalid_utf8_and_oversize() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
     let p = root.path().join("out");
     fs::write(&p, b"\xef\xbb\xbfOK\n").unwrap();
-    assert_eq!(bounded_file(&p, 16).unwrap().as_deref(), Some("OK\n"));
+    assert_eq!(
+        bounded_file(&p, ResultFileKind::Status, 16)
+            .unwrap()
+            .as_deref(),
+        Some("OK\n")
+    );
     fs::write(&p, [255]).unwrap();
-    assert!(bounded_file(&p, 16).is_err());
+    assert!(bounded_file(&p, ResultFileKind::Status, 16).is_err());
     fs::write(&p, [0; 17]).unwrap();
-    assert!(bounded_file(&p, 16).is_err());
+    assert_eq!(
+        bounded_file(&p, ResultFileKind::Status, 16),
+        Err(Failure::ResultFileLimit {
+            kind: ResultFileKind::Status,
+            bytes: 16,
+        })
+    );
     fs::remove_file(&p).unwrap();
     symlink("/etc/passwd", &p).unwrap();
-    assert!(bounded_file(&p, 16384).is_err());
+    assert!(bounded_file(&p, ResultFileKind::Status, 16384).is_err());
     fs::remove_file(&p).unwrap();
     let path = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    assert!(bounded_file(&p, 16).is_err());
+    assert!(bounded_file(&p, ResultFileKind::Output, 16).is_err());
+}
+
+#[test]
+fn engine_copy_depth_32_succeeds_and_33_returns_copy_depth_on_2mib_stack() {
+    let (_dir, root) = fixture();
+    let mut deep = root.clone();
+    for i in 1..=32 {
+        deep = deep.join(format!("d{i}"));
+    }
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("leaf.txt"), b"ok").unwrap();
+    let dest_ok = _dir.path().join("copy-ok");
+    let root_ok = root.clone();
+    let res_ok = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || private_project::copy(&root_ok, &dest_ok, &Cancellation::default()))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(res_ok.is_ok(), "depth 32 should succeed: {res_ok:?}");
+
+    let too_deep = deep.join("d33");
+    fs::create_dir_all(&too_deep).unwrap();
+    let dest_fail = _dir.path().join("copy-fail");
+    let res_fail = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || private_project::copy(&root, &dest_fail, &Cancellation::default()))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(res_fail, Err(Failure::Internal(Cause::CopyDepth)));
 }
 fn fixture() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
@@ -215,10 +324,7 @@ fn engine_copy_preserves_original_watches_and_rejects_symlink_escape_and_large_f
     let symlink_err =
         private_project::copy(&root, &dir.path().join("escape"), &Cancellation::default())
             .unwrap_err();
-    assert_eq!(
-        symlink_err,
-        "Engine copy accepts only regular files and real directories; symlinks and special files are unsupported"
-    );
+    assert_eq!(symlink_err, Failure::Internal(Cause::UnsupportedFile));
     fs::remove_file(root.join("outside")).unwrap();
     let f = fs::File::create(root.join("large")).unwrap();
     f.set_len(32 * 1024 * 1024 + 1).unwrap();
@@ -279,14 +385,14 @@ fn invalid_worker_request_preserves_valid_token_for_authenticated_error_envelope
         .err()
         .unwrap();
     assert_eq!(token, "tok-123");
-    assert_eq!(err, Failure::Internal("Invalid macro worker request".into()));
+    assert_eq!(err, Failure::Internal(Cause::InvalidRequest));
 
     let mut unauthenticated = String::new();
     let err = worker::parse_request(b"not-json", &mut unauthenticated)
         .err()
         .unwrap();
     assert!(unauthenticated.is_empty());
-    assert_eq!(err, Failure::Internal("Invalid macro worker request".into()));
+    assert_eq!(err, Failure::Internal(Cause::InvalidRequest));
 
     let mut too_long = String::new();
     let payload = format!(r#"{{"token":"{}"}}"#, "x".repeat(129));
@@ -294,17 +400,17 @@ fn invalid_worker_request_preserves_valid_token_for_authenticated_error_envelope
     assert!(too_long.is_empty());
 }
 #[test]
-fn runtime_read_layout_errors_keep_expected_layout_prefix() {
-    for detail in [
-        "Runtime parent missing",
-        "Runtime executable name",
-        "Runtime binding has wrong file type",
+fn runtime_layout_errors_keep_their_specific_cause() {
+    for (detail, cause) in [
+        ("Runtime parent missing", Cause::RuntimeParent),
+        ("Runtime executable name", Cause::RuntimeExecutable),
+        ("Runtime binding has wrong file type", Cause::RuntimeType),
     ] {
         let failure = runtime_read_failure(runtime::Error {
             kind: runtime::ErrorKind::Layout,
             detail: detail.into(),
         });
-        assert_eq!(failure, Failure::Internal(format!("Layout: {detail}")));
+        assert_eq!(failure, Failure::Internal(cause));
     }
 }
 

@@ -1116,6 +1116,10 @@ Every insertion creates its own copy with a free number, even for identical
 image data. Save new documents before
 inserting images (⌘S).
 
+When you paste Fastra Markdown, Fastra uses only the local image data included
+in the clipboard package. If that data is missing or invalid, Fastra cancels
+the paste without reading the original image files.
+
 Each file extension has 9,999 available image names. If all are in use or
 reserved for Undo, Fastra explains the limit and inserts no link. Existing
 images are preserved.
@@ -2311,7 +2315,7 @@ Fastra saves the choice locally in the background. Errors offer “Retry”; exi
 
 Linux settings group Appearance, Font and size, and Editor like the Mac version. The page guide under **Editor** applies to all source views without changing text or format-specific wrapping. Small settings windows scroll. Close the window using its title bar, Ctrl+W or Escape.
 
-Under **Markdown → Preview Font**, choose the shared reading font for Markdown preview and the Rich editor. Both start at 14 px like the Mac version and follow document zoom; images retain their size. The choice takes effect in open views without changing source text, selection or undo. If a saved font is missing, its name is retained and Fastra shows the temporary system fallback. Loading and saving errors offer a retry.
+Under **Markdown → Preview Font**, choose the shared reading font for Markdown preview and the Rich editor. Both start at 14 px like the Mac version and follow document zoom; images retain their size. The choice takes effect in open views without changing source text, selection or undo. The default font is Geist. If a saved font is missing, Fastra temporarily uses Geist and retains your choice. Loading and saving errors offer a retry.
 
 **Markdown → Show on the Right for Markdown** controls the side preview throughout the app and is on by default. The preview button uses the same choice. Existing and new Markdown tabs follow it; inactive tabs load their preview when shown. Rich Markdown has no additional side preview. Returning to source follows the current global choice. Switching to another file format closes the preview without changing the preference. Loading and saving errors remain visible in Settings and offer a retry.
 

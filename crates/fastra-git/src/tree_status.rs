@@ -61,19 +61,6 @@ pub enum TreeGitRowStyle {
     State(TreeGitState),
 }
 
-impl TreeGitRowStyle {
-    pub fn git_state(self) -> Option<TreeGitState> {
-        match self {
-            Self::State(state) => Some(state),
-            Self::Normal | Self::Ignored => None,
-        }
-    }
-
-    pub fn is_ignored(self) -> bool {
-        matches!(self, Self::Ignored)
-    }
-}
-
 /// `.git` und sein Inhalt werden von `check-ignore` nicht gemeldet, sollen bei
 /// eingeblendeten versteckten Dateien aber wie ignorierte Metadaten wirken.
 pub fn is_git_metadata_path(relative: &[u8]) -> bool {

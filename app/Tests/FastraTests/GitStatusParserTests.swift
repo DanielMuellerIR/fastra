@@ -275,12 +275,13 @@ struct GitStatusParserTests {
         ]
 
         var calls: [[String]] = []
-        var pending: [(@Sendable (Set<String>) -> Void)] = []
+        var pending: [(@Sendable (Set<String>?) -> Void)] = []
         let cache = FileTreeGitIgnoreCache(
             rootURL: root,
             runCheck: { paths, completion in
                 calls.append(paths)
                 pending.append(completion)
+                return nil
             },
             deliverResult: { work in work() }
         )
@@ -326,5 +327,94 @@ struct GitStatusParserTests {
         freshCompletion(["keep.swift"])
         #expect(!cache.isIgnored(url: build, in: root))
         #expect(cache.isIgnored(url: keep, in: root))
+    }
+
+    @Test("FileTreeGitIgnoreCache begrenzt Parallelität, räumt eingeklappte Ordner ab, bricht ab und behält Stand bei Fehler")
+    @MainActor
+    func ignoreCachePruneConcurrencyAndCancellation() {
+        let root = URL(fileURLWithPath: "/tmp/projekt", isDirectory: true)
+        let dirA = root.appendingPathComponent("a", isDirectory: true)
+        let dirB = root.appendingPathComponent("b", isDirectory: true)
+        let dirC = root.appendingPathComponent("c", isDirectory: true)
+        let fileA = dirA.appendingPathComponent("one.log")
+        let fileB = dirB.appendingPathComponent("two.log")
+        let fileC = dirC.appendingPathComponent("three.log")
+
+        final class Counter: @unchecked Sendable {
+            var cancelled = 0
+        }
+        let cancelled = Counter()
+        var started: [[String]] = []
+        var pending: [(@Sendable (Set<String>?) -> Void)] = []
+        let cache = FileTreeGitIgnoreCache(
+            rootURL: root,
+            maxConcurrentChecks: 2,
+            runCheck: { paths, completion in
+                started.append(paths)
+                pending.append(completion)
+                return { cancelled.cancelled += 1 }
+            },
+            deliverResult: { work in work() }
+        )
+
+        cache.ensureChecked(directory: dirA, children: [FileTreeNode(url: fileA, isDirectory: false)])
+        cache.ensureChecked(directory: dirB, children: [FileTreeNode(url: fileB, isDirectory: false)])
+        cache.ensureChecked(directory: dirC, children: [FileTreeNode(url: fileC, isDirectory: false)])
+        // Maximal 2 gleichzeitige Subprozesse; dirC wartet in der Queue.
+        #expect(started.count == 2)
+
+        // Einklappen von dirA bricht dessen laufende Abfrage ab und zieht dirC nach.
+        cache.prune(keepingActiveDirectories: [root.path, dirB.path, dirC.path])
+        #expect(cancelled.cancelled == 1)
+        #expect(started.count == 3)
+        #expect(started[2] == ["c/three.log"])
+
+        // Antwort für dirA (veraltet), dirB (ignoriert), dirC (ignoriert).
+        pending[0](["a/one.log"])
+        pending[1](["b/two.log"])
+        pending[2](["c/three.log"])
+        #expect(!cache.isIgnored(url: fileA, in: dirA))
+        #expect(cache.isIgnored(url: fileB, in: dirB))
+        #expect(cache.isIgnored(url: fileC, in: dirC))
+
+        // Invalidierung mit transientem Fehler (`nil`) behält den letzten gültigen Stand.
+        cache.invalidateAll(keepingActiveDirectories: [root.path, dirB.path])
+        #expect(started.count == 4)
+        #expect(started[3] == ["b/two.log"])
+        pending[3](nil)
+        cache.ensureChecked(directory: dirB, children: [FileTreeNode(url: fileB, isDirectory: false)])
+        #expect(started.count == 4)
+        #expect(cache.isIgnored(url: fileB, in: dirB))
+
+        // `clear()` bricht noch laufende Abfragen aktiv ab.
+        cache.invalidateAll()
+        #expect(started.count == 5)
+        cache.clear()
+        #expect(cancelled.cancelled == 2)
+    }
+
+    @Test("GitIgnoreChecker meldet Exit 1 (keine Treffer) als leere Menge statt nil")
+    func ignoreCheckerExitOneReturnsEmptySet() async throws {
+        guard GitRunner.isAvailable else { return }
+        let repo = testTemporaryDirectory()
+            .appendingPathComponent("fastra-ignore-exit1-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = ["git", "init", "-q"]
+        process.currentDirectoryURL = repo
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        try "tracked\n".write(to: repo.appendingPathComponent("clean.txt"), atomically: true, encoding: .utf8)
+
+        let result: Set<String>? = await withCheckedContinuation { continuation in
+            _ = GitIgnoreChecker.checkIgnoredDetailed(relativePaths: ["clean.txt"], in: repo) { ignored in
+                continuation.resume(returning: ignored)
+            }
+        }
+        #expect(result == Set<String>())
     }
 }

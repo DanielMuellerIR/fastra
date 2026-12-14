@@ -108,11 +108,6 @@ enum GitTreeRowStyle: Equatable {
     /// Geänderter/unversionierter Eintrag bzw. Ordner mit solchen Kindern → Git-Farbe.
     case state(GitFileState)
 
-    var gitState: GitFileState? {
-        if case .state(let state) = self { return state }
-        return nil
-    }
-
     var isIgnored: Bool {
         self == .ignored
     }
@@ -363,34 +358,98 @@ enum GitIgnoreChecker {
         return result
     }
 
+    /// Abbruch-Handle für eine asynchrone `check-ignore`-Prüfung, auch noch
+    /// bevor `GitRunner.runDetailed` den Kindprozess gestartet hat.
+    final class CancellationHandle: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        private var token: GitCancellationToken?
+
+        var isCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+
+        func attach(_ token: GitCancellationToken) -> Bool {
+            lock.lock()
+            let alreadyCancelled = cancelled
+            if !alreadyCancelled {
+                self.token = token
+            }
+            lock.unlock()
+            if alreadyCancelled {
+                token.cancel()
+                return false
+            }
+            return true
+        }
+
+        func cancel() {
+            lock.lock()
+            cancelled = true
+            let current = token
+            token = nil
+            lock.unlock()
+            current?.cancel()
+        }
+    }
+
     /// Fragt Git asynchron, welche der übergebenen projekt-relativen Pfade ignoriert sind.
-    /// Exit 1 bedeutet „nichts ignoriert“ (kein Fehler); andere Fehler degradieren still auf leer.
-    static func checkIgnored(relativePaths: [String],
-                             in rootURL: URL,
-                             completion: @escaping @Sendable (Set<String>) -> Void) {
+    /// Exit 1 bedeutet „nichts ignoriert“ (kein Fehler); Fehler oder Abbruch melden `nil`,
+    /// damit Aufrufer den letzten gültigen Stand behalten können.
+    @discardableResult
+    static func checkIgnoredDetailed(relativePaths: [String],
+                                     in rootURL: URL,
+                                     completion: @escaping @Sendable (Set<String>?) -> Void) -> CancellationHandle {
+        let handle = CancellationHandle()
         let input = encodeInput(relativePaths: relativePaths)
         guard !input.isEmpty else {
             completion([])
-            return
+            return handle
         }
         // Erstauflösung von `GitRunner.isAvailable` nie synchron im UI-Layout starten.
         DispatchQueue.global(qos: .utility).async {
+            guard !handle.isCancelled else {
+                completion(nil)
+                return
+            }
             guard GitRunner.isAvailable else {
-                completion([])
+                completion(nil)
                 return
             }
             var policy = GitExecutionPolicy.default
             policy.timeout = 10
             policy.standardInput = input
-            _ = GitRunner.runDetailed(arguments, in: rootURL,
-                                      outputLimit: .default, policy: policy) { outcome in
-                guard case .completed(let result) = outcome,
-                      result.ok, !result.stdoutWasTruncated else {
-                    completion([])
+            let token = GitRunner.runDetailed(arguments, in: rootURL,
+                                              outputLimit: .default, policy: policy) { outcome in
+                guard !handle.isCancelled,
+                      case .completed(let result) = outcome,
+                      !result.stdoutWasTruncated else {
+                    completion(nil)
                     return
                 }
-                completion(parseOutput(result.stdoutData))
+                // Exit 0 = Treffer auf stdout, Exit 1 = kein Pfad ignoriert (kein Fehler).
+                if result.exitCode == 0 {
+                    completion(parseOutput(result.stdoutData))
+                } else if result.exitCode == 1 {
+                    completion([])
+                } else {
+                    completion(nil)
+                }
             }
+            _ = handle.attach(token)
+        }
+        return handle
+    }
+
+    /// Fragt Git asynchron, welche der übergebenen projekt-relativen Pfade ignoriert sind.
+    /// Exit 1 bedeutet „nichts ignoriert“ (kein Fehler); andere Fehler degradieren still auf leer.
+    static func checkIgnored(relativePaths: [String],
+                             in rootURL: URL,
+                             completion: @escaping @Sendable (Set<String>) -> Void) {
+        _ = checkIgnoredDetailed(relativePaths: relativePaths, in: rootURL) { result in
+            completion(result ?? [])
         }
     }
 }

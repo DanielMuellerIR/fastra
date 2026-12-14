@@ -536,7 +536,7 @@ impl Runtime {
                             support::find_program("git").ok_or_else(|| Failure::new("reviewSource"))
                                 .and_then(|git| commit_review::Package::load(
                                     Path::new(request.path.as_deref().unwrap()), git, &token))
-                                .map(Payload::Review)
+                                .map(|package| Payload::Review(Box::new(package)))
                         } else if request.operation == "sourceSnapshot" {
                             Adopted::adopt(&request, &std::env::temp_dir(), &token)
                                 .map(Payload::Adopted)
@@ -614,7 +614,7 @@ impl Runtime {
                 job_entry.state = "presenting".into();
                 let weak = Rc::downgrade(&s);
                 let player = commit_review::player::Player::new(
-                    &s.window, package, Language::from_environment(), move |result| {
+                    &s.window, *package, Language::from_environment(), move |result| {
                         if let Some(s) = weak.upgrade().filter(|s| s.current(generation)) {
                             s.events.borrow_mut().push(Event::Complete(
                                 s.id.clone(), job, generation, result.map(|_| mark),
@@ -878,7 +878,7 @@ enum Payload {
     Snapshot(Loaded),
     Adopted(Adopted),
     Explanation(fastra_io::code_explanation::Package),
-    Review(commit_review::Package),
+    Review(Box<commit_review::Package>),
 }
 fn runtime_weak() -> Weak<RefCell<Runtime>> {
     RUNTIME.with(|r| r.borrow().as_ref().map(Rc::downgrade).unwrap_or_default())

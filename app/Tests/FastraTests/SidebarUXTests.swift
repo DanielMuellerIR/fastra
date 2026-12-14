@@ -781,7 +781,7 @@ func sidebarVisibility_sessionRestorationPreservesPerWindowState() throws {
     let (defaults, suite) = makeFreshDefaults()
     defer { defaults.removePersistentDomain(forName: suite) }
 
-    let tempDir = FileManager.default.temporaryDirectory
+    let tempDir = testTemporaryDirectory()
         .appendingPathComponent("fastra-sidebar-restore-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: tempDir) }

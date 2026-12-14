@@ -4449,17 +4449,12 @@ final class Workspace: ObservableObject {
     /// Übernimmt beim Einfügen aus Fastras eigenem WYSIWYG-Editor (`application/x-fastra-markdown`)
     /// das echte Markdown statt des unformatierten Plain-Text-Fallbacks. In einem leeren
     /// unbenannten Tab wird Markdown sofort erkannt und der konfigurierte Standardmodus
-    /// (bei WYSIWYG-Vorgabe also direkt wieder WYSIWYG) beibehalten.
+    /// (bei WYSIWYG-Vorgabe also direkt wieder WYSIWYG) beibehalten. Enthält das Paket
+    /// lokale Bildverweise, werden eingebettete Bilder analog zum visuellen Editor
+    /// in den Zielordner übernommen bzw. ungespeicherte Zieltabs geschützt.
     @MainActor
     func pasteFastraMarkdownIfEligible(from pasteboard: NSPasteboard, into textView: TextView) -> Bool {
-        guard activeViewMode == .text,
-              let idx = activeTabIndex,
-              textView.selectionManager.textSelections.count <= 1,
-              let data = pasteboard.data(forType: MarkdownVisualCoordinator.clipboardType),
-              let package = try? JSONSerialization.jsonObject(with: data) as? [String: String],
-              let markdown = package["markdown"], !markdown.isEmpty else {
-            return false
-        }
+        guard activeViewMode == .text, let idx = activeTabIndex else { return false }
         let tab = tabs[idx]
         let isEmptyUntitledAuto = tab.url == nil
             && tab.content.isEmpty
@@ -4468,11 +4463,87 @@ final class Workspace: ObservableObject {
         let isMarkdownSource = activeTabIsMarkdown && !activeMarkdownIsVisual
         guard isEmptyUntitledAuto || isMarkdownSource else { return false }
 
+        guard let data = pasteboard.data(forType: MarkdownVisualCoordinator.clipboardType),
+              let package = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+              let markdown = package["markdown"], !markdown.isEmpty else {
+            return false
+        }
+
+        // Bei Schreibschutz auch den normalen Paste-Pfad sperren. Spalten und
+        // Mehrfachauswahlen überlassen wir dagegen dem nativen Texteditor.
+        guard textEditingIsAllowed(for: tab), textView.isEditable else { return true }
+        guard let window = textView.window, acceptsMarkdownPaste(in: textView, tab: tab) else { return false }
+        // Satzzeichen und Autolinks sollen synchron vor der nächsten Eingabe ankommen.
+        guard markdown.range(of: "![", options: .literal) != nil
+                || markdown.range(of: "<img", options: [.literal, .caseInsensitive]) != nil else {
+            insertPastedMarkdown(markdown, into: textView, tab: tab, detectFormat: isEmptyUntitledAuto)
+            return true
+        }
+
+        let sourceURL = package["url"].flatMap { $0.isEmpty ? nil : URL(string: $0) }
+        let targetURL = tab.url
+        let encodedImages = package["images"]
+        let tabID = tab.id
+        let documentID = tab.documentID
+        let reload = editorReloadNonce
+        let contentRevision = tab.contentRevision
+        let selection = selectionRevision
+        let range = textView.fastraSafeSelectedRange
+        MarkdownImageUndoSideEffect.pendingIO.enter()
+        Task { [weak self, weak textView, weak window] in
+            defer { MarkdownImageUndoSideEffect.pendingIO.leave() }
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try MarkdownSaveAs.prepareClipboard(content: markdown, sourceURL: sourceURL,
+                                                             targetURL: targetURL, encodedImages: encodedImages) }
+            }.value
+            guard let self, let textView, let window, textView.window === window,
+                  let current = self.activeTab, current.id == tabID, current.documentID == documentID,
+                  current.url == targetURL, self.editorReloadNonce == reload,
+                  current.contentRevision == contentRevision, self.selectionRevision == selection,
+                  textView.fastraSafeSelectedRange == range,
+                  self.acceptsMarkdownPaste(in: textView, tab: current),
+                  isEmptyUntitledAuto ? current.content.isEmpty : self.activeTabIsMarkdown else {
+                if case .success(let prepared) = result {
+                    prepared.rollbackReporting(warningHandler: self?.saveSafetyWarningHandler ?? { _, _ in })
+                }
+                return
+            }
+            switch result {
+            case .failure(let error):
+                self.saveSafetyWarningHandler(L10n.string("Bild einfügen"), error.localizedDescription)
+            case .success(let prepared):
+                if prepared.createdImages.isEmpty {
+                    self.insertPastedMarkdown(prepared.content, into: textView, tab: current, detectFormat: isEmptyUntitledAuto)
+                } else if let targetURL {
+                    textView.replaceCharacters(in: range, with: prepared.content)
+                    let caret = range.location + prepared.content.utf16.count
+                    textView.selectionManager.setSelectedRange(NSRange(location: caret, length: 0))
+                    MarkdownImageUndo.register(textView: textView, insertion: prepared.content,
+                                               storedImages: prepared.createdImages, documentURL: targetURL,
+                                               workspace: self)
+                }
+                prepared.commit()
+            }
+        }
+        return true
+    }
+
+    @MainActor
+    private func acceptsMarkdownPaste(in view: TextView, tab: EditorTab) -> Bool {
+        guard let window = view.window, WorkspaceWindowRegistry.workspace(for: window) === self,
+              sourcePanes.view(for: sourcePanes.activePane, documentID: tab.documentID) === view else { return false }
+        return activeViewMode == .text && !activeMarkdownIsVisual && textEditingIsAllowed(for: tab)
+            && view.isEditable && view.fastraColumnSelectionSnapshot == nil
+            && view.selectionManager.textSelections.count <= 1
+    }
+
+    @MainActor
+    private func insertPastedMarkdown(_ markdown: String, into textView: TextView, tab: EditorTab, detectFormat: Bool) {
         if textView.selectionManager.textSelections.isEmpty {
             textView.selectionManager.setSelectedRange(NSRange(location: 0, length: 0))
         }
         textView.insertText(markdown, replacementRange: NSRange(location: NSNotFound, length: 0))
-        if isEmptyUntitledAuto, let currentIdx = tabs.firstIndex(where: { $0.id == tab.id }) {
+        if detectFormat, let currentIdx = tabs.firstIndex(where: { $0.id == tab.id }) {
             // Inhalt synchron vor dem Moduswechsel übernehmen, damit eine direkt
             // aktivierte WYSIWYG-Ansicht sofort das eingefügte Markdown lädt.
             activeTabContent.wrappedValue = textView.string
@@ -4480,7 +4551,6 @@ final class Workspace: ObservableObject {
             tabs[currentIdx].contentDetectedFormat = .markdown
             tabs[currentIdx].markdownVisualOverride = nil
         }
-        return true
     }
 
     /// Grammatik-Zuordnung der erkannten Formate. XML nutzt bewusst die

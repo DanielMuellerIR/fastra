@@ -1,5 +1,6 @@
 use super::super::four_d_macro_runtime as engine;
 use super::*;
+use engine::{CaptureCause, Cause, LaunchCause, ResultFileKind};
 pub(super) fn sanitize_gtk_text(text: String) -> String {
     text.replace('\0', "\\0")
 }
@@ -34,27 +35,15 @@ fn failure(lang: Language, error: &engine::Failure) -> String {
         }
         engine::Failure::MissingStatus {
             exit_code,
-            signal,
             stderr,
         } => {
             let header = lang.text(
                 "Tool4D hat keine Statusdatei geschrieben; das Makro hat kein vollständiges, gültiges Ergebnis bestätigt.",
                 "Tool4D did not write a status file; the macro did not confirm a complete, valid result.",
             );
-            let exit_text = match (exit_code, signal) {
-                (Some(code), Some(sig)) => format!(
-                    "{} {code}, {} {sig}",
-                    lang.text("Tool4D-Exitcode", "Tool4D exit code"),
-                    lang.text("Signal", "signal")
-                ),
-                (Some(code), None) => {
-                    format!("{} {code}", lang.text("Tool4D-Exitcode", "Tool4D exit code"))
-                }
-                (None, Some(sig)) => {
-                    format!("{} {sig}", lang.text("Tool4D-Signal", "Tool4D signal"))
-                }
-                (None, None) => String::new(),
-            };
+            let exit_text = exit_code
+                .map(|code| format!("{} {code}", lang.text("Tool4D-Exitcode", "Tool4D exit code")))
+                .unwrap_or_default();
             let has_stderr = !stderr.trim().is_empty();
             match (exit_text.is_empty(), has_stderr) {
                 (true, false) => header.into(),
@@ -71,35 +60,37 @@ fn failure(lang: Language, error: &engine::Failure) -> String {
             ),
             lang.text("Unbekannter MacroRun-Status", "Unrecognized MacroRun status")
         ),
-        engine::Failure::SandboxStderr(stderr) => {
-            let header = lang.text(
-                "Tool4D oder seine Isolation konnten nicht sicher gestartet werden.",
-                "Tool4D or its isolation could not be started safely.",
-            );
-            if stderr.trim().is_empty() {
-                header.into()
-            } else {
-                format!("{header}\n{stderr}")
+        engine::Failure::SandboxExit { exit_code, signal, stderr } => {
+            let mut header = lang.text(
+                "Der isolierte Makroprozess wurde abgebrochen.",
+                "The isolated macro process stopped unexpectedly.",
+            ).to_owned();
+            if let Some(code) = exit_code {
+                header.push_str(&format!(" {} {code}", lang.text("Exitcode", "Exit code")));
             }
+            if let Some(sig) = signal {
+                header.push_str(&format!(" Signal {sig}"));
+            }
+            if !stderr.trim().is_empty() {
+                header.push('\n');
+                header.push_str(stderr);
+            }
+            header
         }
-        engine::Failure::ProcessLaunch(message) => match message.as_str() {
-            "invalid private host descriptor"
-            | "private host descriptor is not a stream socket"
-            | "private host descriptor is not a Unix socket"
-            | "cannot protect private host descriptor"
-            | "cannot bound private host sender" => lang
+        engine::Failure::ProcessLaunch { cause, message } => match cause {
+            LaunchCause::PrivateChannel => lang
                 .text(
                     "Der private Host-Kanal für die Isolation ist ungültig oder nicht nutzbar.",
                     "The private host channel for isolation is invalid or unavailable.",
                 )
                 .into(),
-            "private host discovery failed" => lang
+            LaunchCause::Discovery => lang
                 .text(
                     "Die Programmsuche über den privaten Host-Kanal ist fehlgeschlagen.",
                     "Program discovery through the private host channel failed.",
                 )
                 .into(),
-            _ => {
+            LaunchCause::Other => {
                 let header = lang.text(
                     "Tool4D oder seine Isolation konnten nicht sicher gestartet werden.",
                     "Tool4D or its isolation could not be started safely.",
@@ -158,471 +149,280 @@ fn failure(lang: Language, error: &engine::Failure) -> String {
             lang.text("Code", "code"),
             lang.text("Position", "offset"),
         ),
-        engine::Failure::ProcessCapture { message, stderr } => {
-            let header = match message.as_str() {
-                "child exited before complete stdin" => lang
-                    .text(
-                        "Der Makroprozess endete, bevor die Eingabe vollständig übertragen war.",
-                        "The macro process exited before all input was sent.",
-                    )
-                    .to_string(),
-                "child stdin made no progress" => lang
-                    .text(
-                        "Die Eingabeübertragung an den Makroprozess machte keinen Fortschritt.",
-                        "Input transfer to the macro process made no progress.",
-                    )
-                    .to_string(),
-                "child kept output pipes open after Git exited" => lang
-                    .text(
-                        "Ein Kindprozess hielt die Ausgabekanäle nach dem Ende des Makroprozesses offen.",
-                        "A child process kept output pipes open after the macro process exited.",
-                    )
-                    .to_string(),
-                "private host output transport stalled" => lang
-                    .text(
-                        "Der private Host-Ausgabekanal ist stecken geblieben.",
-                        "The private host output transport stalled.",
-                    )
-                    .to_string(),
-                _ => {
-                    if let Some(detail) = message.strip_prefix("child stdin: ") {
-                        format!(
-                            "{}: {detail}",
-                            lang.text(
-                                "Fehler beim Senden der Eingabe an den Makroprozess",
-                                "Failed to send input to the macro process",
-                            )
-                        )
-                    } else if let Some(detail) = message.strip_prefix("private host channel: ") {
-                        match detail {
-                            "host read stopped" | "host write stopped" => lang
-                                .text(
-                                    "Der private Host-Kanal hat seine Transportfrist überschritten oder wurde unterbrochen.",
-                                    "The private host channel exceeded its transport deadline or was interrupted.",
-                                )
-                                .to_string(),
-                            "host descriptor handoff timed out" => lang
-                                .text(
-                                    "Die Übergabe über den privaten Host-Kanal hat die Frist überschritten.",
-                                    "Descriptor handoff over the private host channel timed out.",
-                                )
-                                .to_string(),
-                            "host client response timed out" => lang
-                                .text(
-                                    "Die Antwort über den privaten Host-Kanal hat die Frist überschritten.",
-                                    "Response over the private host channel timed out.",
-                                )
-                                .to_string(),
-                            "host channel closed during write"
-                            | "host channel closed during read" => lang
-                                .text(
-                                    "Der private Host-Kanal wurde vorzeitig geschlossen.",
-                                    "The private host channel closed unexpectedly.",
-                                )
-                                .to_string(),
-                            "truncated host message" => lang
-                                .text(
-                                    "Die Antwort über den privaten Host-Kanal war unvollständig.",
-                                    "The response over the private host channel was truncated.",
-                                )
-                                .to_string(),
-                            "host frame exceeds limit"
-                            | "host response exceeds limit"
-                            | "host policy exceeds limit" => lang
-                                .text(
-                                    "Eine Nachricht über den privaten Host-Kanal überschreitet die erlaubte Grenze.",
-                                    "A message over the private host channel exceeded its size limit.",
-                                )
-                                .to_string(),
-                            "invalid host discovery response"
-                            | "invalid host response"
-                            | "invalid host error"
-                            | "invalid host result"
-                            | "invalid host field length"
-                            | "trailing host fields"
-                            | "host protocol version"
-                            | "invalid request frame"
-                            | "invalid private descriptor message"
-                            | "length overflow"
-                            | "NUL in host argument"
-                            | "host cwd must be absolute"
-                            | "host argument count"
-                            | "host environment count"
-                            | "invalid host environment delta"
-                            | "missing private runtime command" => lang
-                                .text(
-                                    "Ungültige Protokollantwort über den privaten Host-Kanal.",
-                                    "Invalid protocol response over the private host channel.",
-                                )
-                                .to_string(),
-                            _ => format!(
-                                "{}: {detail}",
-                                lang.text(
-                                    "Fehler im privaten Host-Kanal",
-                                    "Private host channel error",
-                                )
-                            ),
-                        }
-                    } else {
-                        let base = lang.text(
-                            "Die Ausgabe des Makroprozesses konnte nicht vollständig erfasst werden.",
-                            "Macro process output could not be captured completely.",
-                        );
-                        if message.trim().is_empty() {
-                            base.to_string()
-                        } else {
-                            format!("{base}\n{message}")
-                        }
-                    }
-                }
-            };
+        engine::Failure::ProcessCapture { cause, message, stderr } => {
+            let header = capture_message(lang, cause, message);
             if stderr.trim().is_empty() {
                 header
             } else {
                 format!("{header}\n{stderr}")
             }
         }
-        engine::Failure::Internal(detail) => match detail.as_str() {
-            "MacroRun timed out after 60 seconds and was stopped" => lang
-                .text(
-                    "Der Makrolauf wurde nach 60 Sekunden beendet.",
-                    "The macro run was stopped after 60 seconds.",
-                )
-                .into(),
-            "MacroRun was cancelled" | "Cancelled" => lang
-                .text(
-                    "Der Makrolauf wurde abgebrochen.",
-                    "The macro run was cancelled.",
-                )
-                .into(),
-            "Document, selection, path, window or project changed before MacroRun start" => lang
-                .text(
-                    "Dokument, Auswahl, Pfad, Fenster oder Projekt wurden vor dem Makrostart geändert.",
-                    "Document, selection, path, window, or project changed before the macro started.",
-                )
-                .into(),
-            "Unsupported MacroRun variant" => lang
-                .text(
-                    "Nicht unterstützte MacroRun-Variante.",
-                    "Unsupported MacroRun variant.",
-                )
-                .into(),
-            "MacroRun method name must not contain |, NUL or a line break" => lang
-                .text(
-                    "Der Methodenname für MacroRun darf kein |, kein Nullzeichen und keinen Zeilenumbruch enthalten.",
-                    "The MacroRun method name must not contain |, NUL, or a line break.",
-                )
-                .into(),
-            "00_DM_Info and Compiler_* methods are excluded from completion macros" => lang
-                .text(
-                    "00_DM_Info und Compiler_*-Methoden sind von Komplettieren-Makros ausgenommen.",
-                    "00_DM_Info and Compiler_* methods are excluded from completion macros.",
-                )
-                .into(),
-            "MacroRun paths must be UTF-8"
-            | "MacroRun input/output paths must not contain | or NUL"
-            | "MacroRun result is not valid UTF-8"
-            | "UTF-8 engine project path required"
-            | "Absolute source path required" => lang
-                .text(
-                    "Name, Pfad oder Ergebnis verletzen das MacroRun-Textformat.",
-                    "A name, path, or result violates the MacroRun text format.",
-                )
-                .into(),
-            "Reliable operating-system user identity unavailable"
-            | "Operating-system username is not UTF-8"
-            | "Operating-system username cannot be represented in the private account file" => lang
-                .text(
-                    "Die Benutzeridentität des Betriebssystems konnte für die Makro-Sandbox nicht zuverlässig als UTF-8 übernommen werden.",
-                    "The operating-system user identity could not be reliably mapped as UTF-8 for the macro sandbox.",
-                )
-                .into(),
-            "Tool4D did not write a status file. The selected engine project requires MacroRun." => lang
-                .text(
-                    "Tool4D hat keine Statusdatei geschrieben. Das gewählte Engine-Projekt benötigt MacroRun.",
-                    "Tool4D did not write a status file. The selected engine project requires MacroRun.",
-                )
-                .into(),
-            "Status OK, but result file is missing or empty" => lang
-                .text(
-                    "Status OK, aber die Ergebnisdatei fehlt oder ist leer.",
-                    "Status OK, but the result file is missing or empty.",
-                )
-                .into(),
-            "MacroRun reported an error without details" => lang
-                .text(
-                    "MacroRun meldete einen Fehler ohne weitere Angaben.",
-                    "MacroRun reported an error without further details.",
-                )
-                .into(),
-            "Result changed during bounded read" => lang
-                .text(
-                    "Die Status- oder Ergebnisdatei wurde während des Lesens geändert.",
-                    "The status or result file changed while being read.",
-                )
-                .into(),
-            "MacroRun source limit: 4 MiB" => lang
-                .text(
-                    "MacroRun-Quellgrenze: 4 MiB. Es gibt kein Teilergebnis.",
-                    "MacroRun source limit: 4 MiB. No partial result is available.",
-                )
-                .into(),
-            "MacroRun retokenize source limit: 4 MiB" => lang
-                .text(
-                    "Das Makroergebnis überschreitet die 4-MiB-Quellgrenze des 4D-Tokenscanners; es gibt kein Teilergebnis.",
-                    "The macro result exceeds the 4 MiB source limit of the 4D token scanner; no partial result is available.",
-                )
-                .into(),
-            "InvalidRange" => lang
-                .text(
-                    "Der 4D-Tokenscanner lehnte ungültige Zeichen- oder Kombinationsgrenzen ab.",
-                    "The 4D token scanner rejected invalid character or combining boundaries.",
-                )
-                .into(),
-            "CoreStale" => lang
-                .text(
-                    "Die Textgrundlage des 4D-Scanners ist veraltet.",
-                    "The 4D scanner text basis is stale.",
-                )
-                .into(),
-            "CoreInvalidApproval" => lang
-                .text(
-                    "Die interne Prüfungsfreigabe ist ungültig.",
-                    "The internal review approval is invalid.",
-                )
-                .into(),
-            "Worker discovery timed out" => lang
-                .text(
-                    "Die Suche nach dem isolierten 4D-Worker hat das Zeitlimit von 2 Sekunden überschritten.",
-                    "Discovery of the isolated 4D worker exceeded its 2-second timeout.",
-                )
-                .into(),
-            "Macro worker input limit: 8 MiB" | "Macro worker input limit" => lang
-                .text(
-                    "Makro-Worker-Eingabegrenze: 8 MiB (JSON-Anfrage zu groß); es gibt kein Teilergebnis.",
-                    "Macro worker input limit: 8 MiB (JSON request too large); no partial result is available.",
-                )
-                .into(),
-            "MacroRun exceeded its process output limit and was stopped"
-            | "Macro worker result limit"
-            | "Macro request limits"
-            | "Limit" => lang
-                .text(
-                    "Eine sichere Größen- oder Ausgabegrenze wurde erreicht; es gibt kein Teilergebnis.",
-                    "A safe size or output limit was reached; no partial result is available.",
-                )
-                .into(),
-            "Engine copy depth limit: 32" => lang
-                .text(
-                    "Das Engine-Projekt überschreitet die maximale Verzeichnistiefe von 32.",
-                    "The engine project exceeds the maximum directory depth of 32.",
-                )
-                .into(),
-            "Engine copy entry limit: 16384; no partial run" => lang
-                .text(
-                    "Das Engine-Projekt überschreitet das Limit von 16.384 Einträgen; kein Teillauf.",
-                    "The engine project exceeds the 16,384-entry limit; no partial run.",
-                )
-                .into(),
-            "Engine copy budget: 32 MiB per file, 256 MiB total; no partial run" => lang
-                .text(
-                    "Das Engine-Projekt überschreitet das Kopierbudget (32 MiB je Datei, 256 MiB insgesamt); kein Teillauf.",
-                    "The engine project exceeds the copy budget (32 MiB per file, 256 MiB total); no partial run.",
-                )
-                .into(),
-            "Engine copy accepts only regular files and real directories; symlinks and special files are unsupported" => lang
-                .text(
-                    "Die Engine-Kopie akzeptiert nur reguläre Dateien und echte Verzeichnisse; Symlinks und Spezialdateien werden nicht unterstützt.",
-                    "The engine copy accepts only regular files and real directories; symlinks and special files are unsupported.",
-                )
-                .into(),
-            "Engine directory replaced during copy" => lang
-                .text(
-                    "Ein Verzeichnis des Engine-Projekts wurde während des Kopierens ausgetauscht.",
-                    "An engine project directory was replaced during copy.",
-                )
-                .into(),
-            "Engine directory changed during copy" => lang
-                .text(
-                    "Ein Verzeichnis des Engine-Projekts hat sich während des Kopierens geändert.",
-                    "An engine project directory changed during copy.",
-                )
-                .into(),
-            "Engine file grew during copy; no partial run" => lang
-                .text(
-                    "Eine Datei des Engine-Projekts wuchs während des Kopierens; kein Teillauf.",
-                    "An engine project file grew during copy; no partial run.",
-                )
-                .into(),
-            "Engine file changed during copy" => lang
-                .text(
-                    "Eine Datei des Engine-Projekts hat sich während des Kopierens geändert.",
-                    "An engine project file changed during copy.",
-                )
-                .into(),
-            "Invalid engine project path"
-            | "Mounted engine identity changed"
-            | "Regular engine project file required" => lang
-                .text(
-                    "Das Engine-Projekt konnte nicht vollständig und sicher kopiert werden.",
-                    "The engine project could not be copied completely and safely.",
-                )
-                .into(),
-            "Packaged application sibling lib/ with ICU 78.3 required" => lang
-                .text(
-                    "Im Paket fehlt das benachbarte Verzeichnis lib/ mit ICU 78.3.",
-                    "The packaged application is missing its sibling lib/ directory with ICU 78.3.",
-                )
-                .into(),
-            "Packaged GTK-free 4D worker missing" => lang
-                .text(
-                    "Der gepackte GTK-freie 4D-Worker fehlt.",
-                    "The packaged GTK-free 4D worker is missing.",
-                )
-                .into(),
-            "Application layout" => lang
-                .text(
-                    "Das Installationslayout der Anwendung ist unvollständig.",
-                    "The application installation layout is incomplete.",
-                )
-                .into(),
-            "System shell is not executable" => lang
-                .text(
-                    "Die System-Shell /bin/sh ist nicht ausführbar.",
-                    "The system shell /bin/sh is not executable.",
-                )
-                .into(),
-            "Invalid macro worker request" => lang
-                .text(
-                    "Ungültige Anfrage an den 4D-Makro-Worker.",
-                    "Invalid request sent to the 4D macro worker.",
-                )
-                .into(),
-            "Macro worker failed" => lang
-                .text(
-                    "Der isolierte 4D-Makro-Worker wurde unerwartet beendet.",
-                    "The isolated 4D macro worker exited unexpectedly.",
-                )
-                .into(),
-            "Invalid MacroRun worker response" => lang
-                .text(
-                    "Ungültige Antwort vom 4D-Makro-Worker.",
-                    "Invalid response from the 4D macro worker.",
-                )
-                .into(),
-            "Foreign MacroRun worker response" => lang
-                .text(
-                    "Fremde oder nicht zugehörige Antwort vom 4D-Makro-Worker abgewiesen.",
-                    "Rejected a foreign or mismatched response from the 4D macro worker.",
-                )
-                .into(),
-            "Macro worker network namespace is not isolated"
-            | "Only isolated loopback is allowed" => lang
-                .text(
-                    "Der Netzwerk-Namespace des 4D-Makro-Workers ist nicht vollständig isoliert.",
-                    "The 4D macro worker network namespace is not fully isolated.",
-                )
-                .into(),
-            "Macro sandbox process unavailable" => lang
-                .text(
-                    "Ein erforderliches Programm für die Makro-Sandbox ist nicht verfügbar.",
-                    "A required program for the macro sandbox is unavailable.",
-                )
-                .into(),
-            "Macro sandbox invalid process policy" => lang
-                .text(
-                    "Ungültige Prozess-Richtlinie für die Makro-Sandbox.",
-                    "Invalid process policy for the macro sandbox.",
-                )
-                .into(),
-            "Layout: Runtime parent missing"
-            | "Layout: Runtime executable name"
-            | "Runtime parent missing"
-            | "Runtime executable name" => lang
-                .text(
-                    "Der Pfad zur gewählten Tool4D-Runtime ist unvollständig.",
-                    "The path to the selected Tool4D runtime is incomplete.",
-                )
-                .into(),
-            "Layout: Runtime binding has wrong file type"
-            | "Runtime binding has wrong file type" => lang
-                .text(
-                    "Ein Eintrag der gewählten Tool4D-Runtime hat einen unerwarteten Dateityp.",
-                    "An entry in the selected Tool4D runtime has an unexpected file type.",
-                )
-                .into(),
-            _ if detail.contains("MacroRun.4dm") || detail.contains(".4DProject file") => lang
-                .text(
-                    "Das gewählte Engine-Projekt braucht eine eindeutige .4DProject-Datei und die Methode MacroRun.",
-                    "The selected engine project needs one .4DProject file and the MacroRun method.",
-                )
-                .into(),
-            _ if detail.starts_with("Regular UTF-8 result up to ") => {
-                if let Some(bytes) = detail
-                    .strip_prefix("Regular UTF-8 result up to ")
-                    .and_then(|s| s.strip_suffix(" bytes required"))
-                {
-                    match bytes {
-                        "16384" => lang
-                            .text(
-                                "Die Statusdatei muss eine reguläre UTF-8-Datei mit höchstens 16 KiB (16.384 Bytes) sein.",
-                                "The status file must be a regular UTF-8 file of at most 16 KiB (16,384 bytes).",
-                            )
-                            .into(),
-                        "8388608" => lang
-                            .text(
-                                "Die Ergebnisdatei muss eine reguläre UTF-8-Datei mit höchstens 8 MiB (8.388.608 Bytes) sein.",
-                                "The result file must be a regular UTF-8 file of at most 8 MiB (8,388,608 bytes).",
-                            )
-                            .into(),
-                        _ => format!(
-                            "{} {bytes} {}",
-                            lang.text(
-                                "Eine reguläre UTF-8-Datei mit höchstens",
-                                "A regular UTF-8 file of at most",
-                            ),
-                            lang.text("Bytes ist erforderlich.", "bytes is required."),
-                        ),
-                    }
-                } else {
-                    lang.text(
-                        "Das Makro hat kein vollständiges, gültiges Ergebnis bestätigt.",
-                        "The macro did not confirm a complete, valid result.",
-                    )
-                    .into()
-                }
-            }
-            _ if detail.starts_with("Layout:")
-                || detail.starts_with("Isolation:")
-                || detail.starts_with("Unavailable:")
-                || detail.contains("binding changed")
-                || detail.contains("Runtime")
-                || detail.contains("runtime")
-                || detail.contains("sandbox") =>
-            {
-                lang.text(
-                    "Tool4D oder seine Isolation konnten nicht sicher gestartet werden.",
-                    "Tool4D or its isolation could not be started safely.",
-                )
-                .into()
-            }
-            _ if detail.contains("limit") => lang
-                .text(
-                    "Eine sichere Größen- oder Ausgabegrenze wurde erreicht; es gibt kein Teilergebnis.",
-                    "A safe size or output limit was reached; no partial result is available.",
-                )
-                .into(),
-            _ => format!(
-                "{}\n{detail}",
-                lang.text(
-                    "Der Makrolauf konnte keine Änderung vorbereiten.",
-                    "The macro run could not prepare a change.",
-                )
-            ),
+        engine::Failure::Internal(cause) => internal_message(lang, cause).into(),
+        engine::Failure::ResultFileLimit { kind, .. } => match kind {
+            ResultFileKind::Status => lang.text(
+                "Die Statusdatei muss eine reguläre UTF-8-Datei mit höchstens 16 KiB (16.384 Bytes) sein.",
+                "The status file must be a regular UTF-8 file of at most 16 KiB (16,384 bytes).",
+            ).into(),
+            ResultFileKind::Output => lang.text(
+                "Die Ergebnisdatei muss eine reguläre UTF-8-Datei mit höchstens 8 MiB (8.388.608 Bytes) sein.",
+                "The result file must be a regular UTF-8 file of at most 8 MiB (8,388,608 bytes).",
+            ).into(),
         },
+        engine::Failure::RuntimeSetup(detail) => format!("{}\n{detail}", lang.text(
+            "Tool4D oder seine Isolation konnten nicht sicher gestartet werden.",
+            "Tool4D or its isolation could not be started safely.",
+        )),
+        engine::Failure::System(detail) => format!("{}\n{detail}", lang.text(
+            "Der Makrolauf konnte keine Änderung vorbereiten.",
+            "The macro run could not prepare a change.",
+        )),
     };
     sanitize_gtk_text(text)
 }
+
+fn capture_message(lang: Language, cause: &CaptureCause, message: &str) -> String {
+    match cause {
+
+        CaptureCause::IncompleteInput => lang.text(
+            "Der Makroprozess endete, bevor die Eingabe vollständig übertragen war.",
+            "The macro process exited before all input was sent.",
+        ).into(),
+
+        CaptureCause::InputStalled => lang.text(
+            "Die Eingabeübertragung an den Makroprozess machte keinen Fortschritt.",
+            "Input transfer to the macro process made no progress.",
+        ).into(),
+
+        CaptureCause::PipesOpen => lang.text(
+            "Ein Kindprozess hielt die Ausgabekanäle nach dem Ende des Makroprozesses offen.",
+            "A child process kept output pipes open after the macro process exited.",
+        ).into(),
+
+        CaptureCause::HostStalled => lang.text(
+            "Der private Host-Ausgabekanal ist stecken geblieben.",
+            "The private host output transport stalled.",
+        ).into(),
+
+        CaptureCause::HostInterrupted => lang.text(
+            "Der private Host-Kanal hat seine Transportfrist überschritten oder wurde unterbrochen.",
+            "The private host channel exceeded its transport deadline or was interrupted.",
+        ).into(),
+
+        CaptureCause::HostHandoff => lang.text(
+            "Die Übergabe über den privaten Host-Kanal hat die Frist überschritten.",
+            "Descriptor handoff over the private host channel timed out.",
+        ).into(),
+
+        CaptureCause::HostTimeout => lang.text(
+            "Die Antwort über den privaten Host-Kanal hat die Frist überschritten.",
+            "Response over the private host channel timed out.",
+        ).into(),
+
+        CaptureCause::HostClosed => lang.text(
+            "Der private Host-Kanal wurde vorzeitig geschlossen.",
+            "The private host channel closed unexpectedly.",
+        ).into(),
+
+        CaptureCause::HostTruncated => lang.text(
+            "Die Antwort über den privaten Host-Kanal war unvollständig.",
+            "The response over the private host channel was truncated.",
+        ).into(),
+
+        CaptureCause::HostLimit => lang.text(
+            "Eine Nachricht über den privaten Host-Kanal überschreitet die erlaubte Grenze.",
+            "A message over the private host channel exceeded its size limit.",
+        ).into(),
+
+        CaptureCause::HostProtocol => lang.text(
+            "Ungültige Protokollantwort über den privaten Host-Kanal.",
+            "Invalid protocol response over the private host channel.",
+        ).into(),
+        CaptureCause::Stdin => format!("{}: {message}", lang.text(
+            "Fehler beim Senden der Eingabe an den Makroprozess",
+            "Failed to send input to the macro process",
+        )),
+        CaptureCause::Host => format!("{}: {message}", lang.text(
+            "Fehler im privaten Host-Kanal", "Private host channel error",
+        )),
+        CaptureCause::Other => {
+            let base = lang.text(
+                "Die Ausgabe des Makroprozesses konnte nicht vollständig erfasst werden.",
+                "Macro process output could not be captured completely.",
+            );
+            if message.trim().is_empty() {
+                base.to_string()
+            } else {
+                format!("{base}\n{message}")
+            }
+        }
+    }
+}
+
+fn internal_message(lang: Language, cause: &Cause) -> &'static str {
+    match cause {
+        Cause::Cancelled => lang.text(
+            "Der Makrolauf wurde abgebrochen.",
+            "The macro run was cancelled.",
+        ),
+        Cause::ChangedBeforeStart => lang.text(
+            "Dokument, Auswahl, Pfad, Fenster oder Projekt wurden vor dem Makrostart geändert.",
+            "Document, selection, path, window, or project changed before the macro started.",
+        ),
+        Cause::UnsupportedVariant => lang.text(
+            "Nicht unterstützte MacroRun-Variante.",
+            "Unsupported MacroRun variant.",
+        ),
+        Cause::InvalidMethod => lang.text(
+            "Der Methodenname für MacroRun darf kein |, kein Nullzeichen und keinen Zeilenumbruch enthalten.",
+            "The MacroRun method name must not contain |, NUL, or a line break.",
+        ),
+        Cause::ExcludedMethod => lang.text(
+            "00_DM_Info und Compiler_*-Methoden sind von Komplettieren-Makros ausgenommen.",
+            "00_DM_Info and Compiler_* methods are excluded from completion macros.",
+        ),
+        Cause::PathEncoding | Cause::PathDelimiter | Cause::ResultEncoding | Cause::ProjectEncoding => lang.text(
+            "Name, Pfad oder Ergebnis verletzen das MacroRun-Textformat.",
+            "A name, path, or result violates the MacroRun text format.",
+        ),
+        Cause::UserIdentity | Cause::UserEncoding | Cause::UserAccount => lang.text(
+            "Die Benutzeridentität des Betriebssystems konnte für die Makro-Sandbox nicht zuverlässig als UTF-8 übernommen werden.",
+            "The operating-system user identity could not be reliably mapped as UTF-8 for the macro sandbox.",
+        ),
+        Cause::MissingResult => lang.text(
+            "Status OK, aber die Ergebnisdatei fehlt oder ist leer.",
+            "Status OK, but the result file is missing or empty.",
+        ),
+        Cause::MissingErrorDetail => lang.text(
+            "MacroRun meldete einen Fehler ohne weitere Angaben.",
+            "MacroRun reported an error without further details.",
+        ),
+        Cause::ResultChanged => lang.text(
+            "Die Status- oder Ergebnisdatei wurde während des Lesens geändert.",
+            "The status or result file changed while being read.",
+        ),
+        Cause::SourceLimit => lang.text(
+            "MacroRun-Quellgrenze: 4 MiB. Es gibt kein Teilergebnis.",
+            "MacroRun source limit: 4 MiB. No partial result is available.",
+        ),
+        Cause::RetokenizeLimit => lang.text(
+            "Das Makroergebnis überschreitet die 4-MiB-Quellgrenze des 4D-Tokenscanners; es gibt kein Teilergebnis.",
+            "The macro result exceeds the 4 MiB source limit of the 4D token scanner; no partial result is available.",
+        ),
+        Cause::InvalidRange => lang.text(
+            "Der 4D-Tokenscanner lehnte ungültige Zeichen- oder Kombinationsgrenzen ab.",
+            "The 4D token scanner rejected invalid character or combining boundaries.",
+        ),
+        Cause::CoreStale => lang.text(
+            "Die Textgrundlage des 4D-Scanners ist veraltet.",
+            "The 4D scanner text basis is stale.",
+        ),
+        Cause::InvalidApproval => lang.text(
+            "Die interne Prüfungsfreigabe ist ungültig.",
+            "The internal review approval is invalid.",
+        ),
+        Cause::DiscoveryTimeout => lang.text(
+            "Die Suche nach dem isolierten 4D-Worker hat das Zeitlimit von 2 Sekunden überschritten.",
+            "Discovery of the isolated 4D worker exceeded its 2-second timeout.",
+        ),
+        Cause::WorkerInputLimit => lang.text(
+            "Makro-Worker-Eingabegrenze: 8 MiB (JSON-Anfrage zu groß); es gibt kein Teilergebnis.",
+            "Macro worker input limit: 8 MiB (JSON request too large); no partial result is available.",
+        ),
+        Cause::ProcessOutputLimit | Cause::WorkerResultLimit | Cause::RequestLimit | Cause::Limit => lang.text(
+            "Eine sichere Größen- oder Ausgabegrenze wurde erreicht; es gibt kein Teilergebnis.",
+            "A safe size or output limit was reached; no partial result is available.",
+        ),
+        Cause::CopyDepth => lang.text(
+            "Das Engine-Projekt überschreitet die maximale Verzeichnistiefe von 32.",
+            "The engine project exceeds the maximum directory depth of 32.",
+        ),
+        Cause::CopyEntries => lang.text(
+            "Das Engine-Projekt überschreitet das Limit von 16.384 Einträgen; kein Teillauf.",
+            "The engine project exceeds the 16,384-entry limit; no partial run.",
+        ),
+        Cause::CopyBudget => lang.text(
+            "Das Engine-Projekt überschreitet das Kopierbudget (32 MiB je Datei, 256 MiB insgesamt); kein Teillauf.",
+            "The engine project exceeds the copy budget (32 MiB per file, 256 MiB total); no partial run.",
+        ),
+        Cause::UnsupportedFile => lang.text(
+            "Die Engine-Kopie akzeptiert nur reguläre Dateien und echte Verzeichnisse; Symlinks und Spezialdateien werden nicht unterstützt.",
+            "The engine copy accepts only regular files and real directories; symlinks and special files are unsupported.",
+        ),
+        Cause::DirectoryChanged => lang.text(
+            "Ein Verzeichnis des Engine-Projekts hat sich während des Kopierens geändert.",
+            "An engine project directory changed during copy.",
+        ),
+        Cause::FileGrew => lang.text(
+            "Eine Datei des Engine-Projekts wuchs während des Kopierens; kein Teillauf.",
+            "An engine project file grew during copy; no partial run.",
+        ),
+        Cause::FileChanged => lang.text(
+            "Eine Datei des Engine-Projekts hat sich während des Kopierens geändert.",
+            "An engine project file changed during copy.",
+        ),
+        Cause::InvalidProjectPath | Cause::EngineReplaced | Cause::ProjectNotFile => lang.text(
+            "Das Engine-Projekt konnte nicht vollständig und sicher kopiert werden.",
+            "The engine project could not be copied completely and safely.",
+        ),
+        Cause::MissingIcu => lang.text(
+            "Im Paket fehlt das benachbarte Verzeichnis lib/ mit ICU 78.3.",
+            "The packaged application is missing its sibling lib/ directory with ICU 78.3.",
+        ),
+        Cause::MissingWorker => lang.text(
+            "Der gepackte GTK-freie 4D-Worker fehlt.",
+            "The packaged GTK-free 4D worker is missing.",
+        ),
+        Cause::ApplicationLayout => lang.text(
+            "Das Installationslayout der Anwendung ist unvollständig.",
+            "The application installation layout is incomplete.",
+        ),
+        Cause::ShellNotExecutable => lang.text(
+            "Die System-Shell /bin/sh ist nicht ausführbar.",
+            "The system shell /bin/sh is not executable.",
+        ),
+        Cause::InvalidRequest => lang.text(
+            "Ungültige Anfrage an den 4D-Makro-Worker.",
+            "Invalid request sent to the 4D macro worker.",
+        ),
+        Cause::WorkerFailed => lang.text(
+            "Der isolierte 4D-Makro-Worker wurde unerwartet beendet.",
+            "The isolated 4D macro worker exited unexpectedly.",
+        ),
+        Cause::InvalidResponse => lang.text(
+            "Ungültige Antwort vom 4D-Makro-Worker.",
+            "Invalid response from the 4D macro worker.",
+        ),
+        Cause::ForeignResponse => lang.text(
+            "Fremde oder nicht zugehörige Antwort vom 4D-Makro-Worker abgewiesen.",
+            "Rejected a foreign or mismatched response from the 4D macro worker.",
+        ),
+        Cause::NetworkNamespace | Cause::Loopback => lang.text(
+            "Der Netzwerk-Namespace des 4D-Makro-Workers ist nicht vollständig isoliert.",
+            "The 4D macro worker network namespace is not fully isolated.",
+        ),
+        Cause::Unavailable => lang.text(
+            "Ein erforderliches Programm für die Makro-Sandbox ist nicht verfügbar.",
+            "A required program for the macro sandbox is unavailable.",
+        ),
+        Cause::InvalidPolicy => lang.text(
+            "Ungültige Prozess-Richtlinie für die Makro-Sandbox.",
+            "Invalid process policy for the macro sandbox.",
+        ),
+        Cause::RuntimeParent | Cause::RuntimeExecutable => lang.text(
+            "Der Pfad zur gewählten Tool4D-Runtime ist unvollständig.",
+            "The path to the selected Tool4D runtime is incomplete.",
+        ),
+        Cause::RuntimeType => lang.text(
+            "Ein Eintrag der gewählten Tool4D-Runtime hat einen unerwarteten Dateityp.",
+            "An entry in the selected Tool4D runtime has an unexpected file type.",
+        ),
+        Cause::ProjectCount | Cause::MissingMethod => lang.text(
+            "Das gewählte Engine-Projekt braucht eine eindeutige .4DProject-Datei und die Methode MacroRun.",
+            "The selected engine project needs one .4DProject file and the MacroRun method.",
+        ),
+    }
+}
+
 pub(super) fn can_prepare(state: &State, m: &Macro) -> bool {
     match core::capability(m) {
         Capability::NativeText => true,
@@ -690,66 +490,88 @@ pub(super) fn settings_controls(
         buttons.remove(0),
     )
 }
-fn settings_owner(state: &State) -> Option<Owner> {
-    state
-        .hub
-        .ui
-        .upgrade()
-        .and_then(|ui| source(&ui).map(|(_, owner, _)| owner))
-}
-fn owns_settings(state: &State, generation: u64, owner: &Owner) -> bool {
-    state.generation.get() == generation
-        && state.window.is_visible()
-        && state.hub.ui.upgrade().is_some_and(|ui| current(&ui, owner))
-}
 pub(super) fn save_setting(state: &Rc<State>, change: discovery::Change) {
-    let Some(owner) = settings_owner(state) else {
-        return;
-    };
+    let hub = state.hub.clone();
     state.invalidate();
-    let generation = state.generation.get();
+    let settings_generation = hub.settings_generation.get() + 1;
+    hub.settings_generation.set(settings_generation);
+    hub.settings_pending
+        .set(hub.settings_pending.get().saturating_add(1));
     // Das Einreihen geschieht hier auf dem UI-Thread; Hintergrundtasks dürfen die Schreibfolge nicht vertauschen.
     let pending = discovery::update_config(change);
-    state.prepare.set_sensitive(false);
-    state.status.set_text(state.lang().text(
+    let lang = state.lang();
+    state.update_prepare_sensitivity();
+    state.status.set_text(lang.text(
         "Makro-Auswahl wird gespeichert …",
         "Saving macro selection …",
     ));
+    let weak_hub = Rc::downgrade(&hub);
     let weak = Rc::downgrade(state);
     git_view::background(
         move || {
-            pending
-                .recv()
-                .map_err(|_| "Settings worker unavailable".to_owned())?
+            pending.recv().map_err(|_| {
+                lang.text(
+                    "Der Hintergrunddienst für die Einstellungen ist nicht verfügbar.",
+                    "The settings worker is unavailable.",
+                )
+                .to_owned()
+            })?
         },
         move |result| {
-            let Some(s) = weak.upgrade() else { return };
-            if !owns_settings(&s, generation, &owner) {
-                return;
-            }
+            let Some(h) = weak_hub.upgrade() else { return };
+            let remaining = h.settings_pending.get().saturating_sub(1);
+            h.settings_pending.set(remaining);
+            let is_latest = h.settings_generation.get() == settings_generation;
+            let all_settled = remaining == 0;
             match result {
                 Ok(config) => {
-                    *s.hub.config.borrow_mut() = config;
-                    s.hub.refresh(true, true);
-                    s.status.set_text(s.lang().text("Auswahl gespeichert. Erst Vorschau vorbereiten startet Tool4D; Originalprojekt und Dateien bleiben unverändert.", "Selection saved. Only Prepare preview starts Tool4D; original project and files remain unchanged."));
+                    // Auch bei schneller Folge zweier Saves bleibt die neueste erfolgreiche Konfiguration erhalten.
+                    if settings_generation > h.last_applied_settings_generation.get() {
+                        h.last_applied_settings_generation.set(settings_generation);
+                        h.settings_loaded.set(true);
+                        *h.config.borrow_mut() = config;
+                        if h.dialog.borrow().upgrade().is_some() {
+                            h.refresh(true, false);
+                        } else {
+                            // Fenster wurde inzwischen geschlossen: Katalog-Cache für den nächsten Start invalidieren.
+                            h.key.borrow_mut().take();
+                            h.catalog.borrow_mut().take();
+                        }
+                    }
+                    if let Some(s) = weak.upgrade() {
+                        render_settings(&s);
+                        s.update_prepare_sensitivity();
+                        if is_latest && all_settled {
+                            s.status.set_text(s.lang().text("Auswahl gespeichert. Erst Vorschau vorbereiten startet Tool4D; Originalprojekt und Dateien bleiben unverändert.", "Selection saved. Only Prepare preview starts Tool4D; original project and files remain unchanged."));
+                        }
+                    }
                 }
                 Err(e) => {
-                    s.render();
-                    s.status.set_text(&format!("{}: {e}", s.lang().text("Die Auswahl wurde nicht gespeichert; die bisherige Wahl bleibt erhalten", "Selection was not saved; the previous choice is retained")));
+                    if let Some(s) = weak.upgrade() {
+                        s.update_prepare_sensitivity();
+                        if is_latest {
+                            s.render();
+                            s.status.set_text(&sanitize_gtk_text(format!(
+                                "{}: {e}",
+                                s.lang().text(
+                                    "Die Auswahl wurde nicht gespeichert; die bisherige Wahl bleibt erhalten",
+                                    "Selection was not saved; the previous choice is retained",
+                                )
+                            )));
+                        }
+                    }
                 }
             }
         },
     );
 }
 pub(super) fn choose_setting(state: &Rc<State>, field: discovery::Field, folder: bool) {
-    let Some(owner) = settings_owner(state) else {
-        return;
-    };
-    let generation = state.generation.get();
+    let choose_generation = state.choose_generation.get() + 1;
+    state.choose_generation.set(choose_generation);
     let weak = Rc::downgrade(state);
     let completion = move |result: Result<gio::File, glib::Error>| {
         let Some(s) = weak.upgrade() else { return };
-        if !owns_settings(&s, generation, &owner) {
+        if s.choose_generation.get() != choose_generation || !s.window.is_visible() {
             return;
         }
         if let Ok(file) = result {
@@ -840,7 +662,7 @@ impl State {
             }
             if !valid {
                 s.invalidate();
-                s.prepare.set_sensitive(true);
+                s.update_prepare_sensitivity();
                 s.status.set_text(lang.text(
                     "Dokument, Auswahl, Fenster oder Projekt geändert. Makrolauf abgebrochen.",
                     "Document, selection, window or project changed. Macro run cancelled.",
@@ -849,6 +671,7 @@ impl State {
             }
             glib::ControlFlow::Continue
         });
+        let finish_owner = owner.clone();
         let weak = Rc::downgrade(self);
         git_view::background(
             move || {
@@ -903,16 +726,14 @@ impl State {
                     return;
                 }
                 s.running.set(false);
-                s.prepare.set_sensitive(true);
+                s.update_prepare_sensitivity();
+                let is_valid_owner = |expected: &Owner| {
+                    s.window.is_visible()
+                        && s.hub.ui.upgrade().is_some_and(|ui| current(&ui, expected))
+                };
                 match result {
                     Ok(Some(preview)) => {
-                        if !s.window.is_visible()
-                            || !s
-                                .hub
-                                .ui
-                                .upgrade()
-                                .is_some_and(|ui| current(&ui, &preview.owner))
-                        {
+                        if !is_valid_owner(&preview.owner) {
                             s.status.set_text(lang.text(
                                 "Vorschau veraltet. Erneut vorbereiten.",
                                 "Preview is stale. Prepare again.",
@@ -926,10 +747,19 @@ impl State {
                         s.notebook.set_current_page(Some(1));
                         s.status.set_text(lang.text("Vollständigen Diff prüfen. Erst Übernehmen ändert den gebundenen Editor.","Review the complete diff. Only Apply changes the bound editor."));
                     }
-                    Ok(None) => s.status.set_text(lang.text(
-                        "Keine Änderungen – die Methode ist bereits vollständig.",
-                        "No changes – the method is already complete.",
-                    )),
+                    Ok(None) => {
+                        if !is_valid_owner(&finish_owner) {
+                            s.status.set_text(lang.text(
+                                "Vorschau veraltet. Erneut vorbereiten.",
+                                "Preview is stale. Prepare again.",
+                            ));
+                            return;
+                        }
+                        s.status.set_text(lang.text(
+                            "Keine Änderungen – die Methode ist bereits vollständig.",
+                            "No changes – the method is already complete.",
+                        ));
+                    }
                     Err(e) => s.status.set_text(&sanitize_gtk_text(e)),
                 }
             },
@@ -1030,7 +860,7 @@ mod validation_tests {
             generation: 1,
             project: None,
             selection: (0, 0),
-            pane:(0,0,0,0),
+            pane: (0, 0, 0, 0),
         }
     }
     #[test]
@@ -1085,16 +915,35 @@ mod validation_tests {
         assert!(!nul_msg.contains('\0'));
         assert!(nul_msg.contains("Anfang\\0Ende"));
 
+        let detail = "runtime project has limit in its filename";
+        assert!(failure(Language(true), &engine::Failure::System(detail.into())).ends_with(detail));
+
         let multiline_stderr = "  erste Zeile\n    eingerückt  ";
         let sandbox_msg = failure(
             Language(true),
-            &engine::Failure::SandboxStderr(multiline_stderr.into()),
+            &engine::Failure::SandboxExit {
+                exit_code: Some(128),
+                signal: None,
+                stderr: multiline_stderr.into(),
+            },
         );
         assert!(sandbox_msg.ends_with(multiline_stderr));
+        assert!(sandbox_msg.contains("Exitcode 128"));
+        let killed = failure(
+            Language(false),
+            &engine::Failure::SandboxExit {
+                exit_code: None,
+                signal: Some(9),
+                stderr: String::new(),
+            },
+        );
+        assert!(killed.contains("Signal 9"));
+        assert!(!killed.contains("started"));
 
         let capture_msg = failure(
             Language(true),
             &engine::Failure::ProcessCapture {
+                cause: CaptureCause::IncompleteInput,
                 message: "child exited before complete stdin".into(),
                 stderr: multiline_stderr.into(),
             },
@@ -1106,191 +955,164 @@ mod validation_tests {
         assert!(failure(Language(false), &engine::Failure::TimedOut(65)).contains("65 seconds"));
 
         assert!(
-            failure(
-                Language(true),
-                &engine::Failure::Internal("Engine copy depth limit: 32".into())
-            )
-            .contains("32")
+            failure(Language(true), &engine::Failure::Internal(Cause::CopyDepth)).contains("32")
         );
         assert!(
             failure(
                 Language(true),
-                &engine::Failure::Internal("Regular UTF-8 result up to 16384 bytes required".into())
+                &engine::Failure::ResultFileLimit {
+                    kind: ResultFileKind::Status,
+                    bytes: 16384,
+                }
             )
             .contains("16 KiB")
         );
         assert!(
             failure(
                 Language(true),
-                &engine::Failure::Internal("Status OK, but result file is missing or empty".into())
-            )
-            .contains("Ergebnisdatei fehlt")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::ProcessCapture {
-                    message: "child stdin: broken pipe".into(),
-                    stderr: String::new(),
+                &engine::Failure::ResultFileLimit {
+                    kind: ResultFileKind::Output,
+                    bytes: 8388608,
                 }
             )
-            .contains("broken pipe")
+            .contains("8 MiB")
         );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::ProcessCapture {
-                    message: "private host output transport stalled".into(),
-                    stderr: String::new(),
-                }
-            )
-            .contains("Host-Ausgabekanal")
+        assert!(failure(
+            Language(true),
+            &engine::Failure::Internal(Cause::MissingResult)
+        )
+        .contains("Ergebnisdatei fehlt"));
+        let stdin_msg = failure(
+            Language(true),
+            &engine::Failure::ProcessCapture {
+                cause: CaptureCause::Stdin,
+                message: "broken pipe".into(),
+                stderr: String::new(),
+            },
         );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::Signaled {
-                    signal: 9,
-                    stderr: multiline_stderr.into(),
-                }
-            )
-            .ends_with(multiline_stderr)
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::Internal("InvalidRange".into())
-            )
-            .contains("Zeichen- oder Kombinationsgrenzen")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::Internal("MacroRun retokenize source limit: 4 MiB".into())
-            )
-            .contains("4-MiB-Quellgrenze")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::Internal("Worker discovery timed out".into())
-            )
-            .contains("2 Sekunden")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::ProcessLaunch("invalid private host descriptor".into())
-            )
-            .contains("Host-Kanal")
-        );
-        assert!(
-            failure(Language(true), &engine::Failure::CoreEngine(7)).contains("Code 7")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::RuntimeAccess("No such file or directory".into())
-            )
-            .contains("Resources-Verzeichnis")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::RuntimeBindingChanged("tool4d".into())
-            )
-            .contains("Runtime-Bindung wurde geändert (tool4d)")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::ProcessCapture {
-                    message: "private host channel: host read stopped".into(),
-                    stderr: String::new(),
-                }
-            )
-            .contains("Transportfrist")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::ProcessCapture {
-                    message: "private host channel: invalid host discovery response".into(),
-                    stderr: String::new(),
-                }
-            )
-            .contains("Ungültige Protokollantwort")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::ProcessCapture {
-                    message: "private host channel: truncated host message".into(),
-                    stderr: String::new(),
-                }
-            )
-            .contains("unvollständig")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::ProcessCapture {
-                    message: "private host channel: host channel closed during read".into(),
-                    stderr: String::new(),
-                }
-            )
-            .contains("vorzeitig geschlossen")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::Internal("Packaged GTK-free 4D worker missing".into())
-            )
-            .contains("4D-Worker fehlt")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::Internal(
-                    "Packaged application sibling lib/ with ICU 78.3 required".into()
-                )
-            )
-            .contains("ICU 78.3")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::Internal("Invalid MacroRun worker response".into())
-            )
-            .contains("Ungültige Antwort")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::Internal("Layout: Runtime parent missing".into())
-            )
-            .contains("unvollständig")
-        );
-        assert!(
-            failure(
-                Language(false),
-                &engine::Failure::Internal("Layout: Runtime executable name".into())
-            )
-            .contains("incomplete")
-        );
-        assert!(
-            failure(
-                Language(true),
-                &engine::Failure::Internal("Layout: Runtime binding has wrong file type".into())
-            )
-            .contains("unerwarteten Dateityp")
-        );
-        assert!(
-            failure(
-                Language(false),
-                &engine::Failure::Internal("Invalid macro worker request".into())
-            )
-            .contains("Invalid request")
-        );
+        assert!(stdin_msg.contains("broken pipe"));
+        assert!(!stdin_msg.contains("child stdin: child stdin:"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::ProcessCapture {
+                cause: CaptureCause::HostStalled,
+                message: "private host output transport stalled".into(),
+                stderr: String::new(),
+            }
+        )
+        .contains("Host-Ausgabekanal"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::Signaled {
+                signal: 9,
+                stderr: multiline_stderr.into(),
+            }
+        )
+        .ends_with(multiline_stderr));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::Internal(Cause::InvalidRange)
+        )
+        .contains("Zeichen- oder Kombinationsgrenzen"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::Internal(Cause::RetokenizeLimit)
+        )
+        .contains("4-MiB-Quellgrenze"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::Internal(Cause::DiscoveryTimeout)
+        )
+        .contains("2 Sekunden"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::ProcessLaunch {
+                cause: LaunchCause::PrivateChannel,
+                message: "invalid private host descriptor".into()
+            }
+        )
+        .contains("Host-Kanal"));
+        assert!(failure(Language(true), &engine::Failure::CoreEngine(7)).contains("Code 7"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::RuntimeAccess("No such file or directory".into())
+        )
+        .contains("Resources-Verzeichnis"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::RuntimeBindingChanged("tool4d".into())
+        )
+        .contains("Runtime-Bindung wurde geändert (tool4d)"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::ProcessCapture {
+                cause: CaptureCause::HostInterrupted,
+                message: "private host channel: host read stopped".into(),
+                stderr: String::new(),
+            }
+        )
+        .contains("Transportfrist"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::ProcessCapture {
+                cause: CaptureCause::HostProtocol,
+                message: "private host channel: invalid host discovery response".into(),
+                stderr: String::new(),
+            }
+        )
+        .contains("Ungültige Protokollantwort"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::ProcessCapture {
+                cause: CaptureCause::HostTruncated,
+                message: "private host channel: truncated host message".into(),
+                stderr: String::new(),
+            }
+        )
+        .contains("unvollständig"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::ProcessCapture {
+                cause: CaptureCause::HostClosed,
+                message: "private host channel: host channel closed during read".into(),
+                stderr: String::new(),
+            }
+        )
+        .contains("vorzeitig geschlossen"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::Internal(Cause::MissingWorker)
+        )
+        .contains("4D-Worker fehlt"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::Internal(Cause::MissingIcu)
+        )
+        .contains("ICU 78.3"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::Internal(Cause::InvalidResponse)
+        )
+        .contains("Ungültige Antwort"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::Internal(Cause::RuntimeParent)
+        )
+        .contains("unvollständig"));
+        assert!(failure(
+            Language(false),
+            &engine::Failure::Internal(Cause::RuntimeExecutable)
+        )
+        .contains("incomplete"));
+        assert!(failure(
+            Language(true),
+            &engine::Failure::Internal(Cause::RuntimeType)
+        )
+        .contains("unerwarteten Dateityp"));
+        assert!(failure(
+            Language(false),
+            &engine::Failure::Internal(Cause::InvalidRequest)
+        )
+        .contains("Invalid request"));
     }
 }

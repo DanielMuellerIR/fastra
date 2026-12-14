@@ -13253,8 +13253,9 @@
   var INLINE_HTML_MARK_NAMES = INLINE_HTML_TAGS.map((t) => `html_${t}`);
 
   // src/parser.js
+  var UPPER_INLINE_HTML_TAGS = INLINE_HTML_TAGS.map((tag) => tag.toUpperCase());
   var INLINE_WRAP_TAGS = /* @__PURE__ */ new Set(["STRONG", "B", "EM", "I", "MARK", "DEL", "S", "STRIKE", "SPAN", "FONT"]);
-  var ALLOWED_PASTE_ATTRS = /* @__PURE__ */ new Set(["href", "src", "alt", "title", "align", "colspan", "rowspan", "start", "type", "checked", "data-md-table", "data-task"]);
+  var ALLOWED_PASTE_ATTRS = /* @__PURE__ */ new Set(["href", "src", "alt", "title", "align", "colspan", "rowspan", "span", "start", "type", "checked", "data-md-table", "data-task"]);
   var ALLOWED_CLIPBOARD_TAGS = /* @__PURE__ */ new Set([
     "P",
     "DIV",
@@ -13267,16 +13268,7 @@
     "DEL",
     "S",
     "STRIKE",
-    "U",
-    "INS",
-    "SMALL",
-    "SUB",
-    "SUP",
-    "KBD",
-    "SAMP",
-    "VAR",
-    "Q",
-    "CITE",
+    ...UPPER_INLINE_HTML_TAGS,
     "H1",
     "H2",
     "H3",
@@ -13290,7 +13282,16 @@
     "PRE",
     "CODE",
     "A",
+    "TIME",
+    "DL",
+    "DT",
+    "DD",
+    "FIGURE",
+    "FIGCAPTION",
     "TABLE",
+    "CAPTION",
+    "COLGROUP",
+    "COL",
     "THEAD",
     "TBODY",
     "TFOOT",
@@ -13638,26 +13639,28 @@
     if (raw === "left" || raw === "center" || raw === "right") return raw;
     return null;
   }
-  function nextOpaquePasteKey(opaqueSources) {
+  function nextOpaquePasteKey(opaqueSources, existingOpaqueSources = null) {
     let key = "";
     for (let attempt = 0; attempt < 16; attempt++) {
       const rand = typeof crypto !== "undefined" && crypto.getRandomValues ? Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(16)).join("") : Math.random().toString(16).slice(2) + Math.random().toString(16).slice(2);
       key = `paste-table-${rand}`;
-      if (!opaqueSources || !(key in opaqueSources)) return key;
+      if ((!opaqueSources || !(key in opaqueSources)) && (!existingOpaqueSources || !(key in existingOpaqueSources))) {
+        return key;
+      }
     }
     return `paste-table-${Date.now()}`;
   }
   var SAFE_OPAQUE_TABLE_TAGS = /* @__PURE__ */ new Set([
     "TABLE",
     "CAPTION",
+    "COLGROUP",
+    "COL",
     "THEAD",
     "TBODY",
     "TFOOT",
     "TR",
     "TH",
     "TD",
-    "COLGROUP",
-    "COL",
     "P",
     "DIV",
     "BR",
@@ -13669,16 +13672,21 @@
     "DEL",
     "S",
     "STRIKE",
-    "U",
-    "INS",
-    "SMALL",
-    "SUB",
-    "SUP",
-    "KBD",
-    "SAMP",
-    "VAR",
-    "Q",
-    "CITE",
+    ...UPPER_INLINE_HTML_TAGS,
+    "H1",
+    "H2",
+    "H3",
+    "H4",
+    "H5",
+    "H6",
+    "PRE",
+    "BLOCKQUOTE",
+    "TIME",
+    "DL",
+    "DT",
+    "DD",
+    "FIGURE",
+    "FIGCAPTION",
     "CODE",
     "A",
     "SPAN",
@@ -13687,14 +13695,89 @@
     "LI",
     "IMG"
   ]);
+  var DROP_OPAQUE_TABLE_TAGS = /* @__PURE__ */ new Set([
+    "SCRIPT",
+    "STYLE",
+    "IFRAME",
+    "OBJECT",
+    "EMBED",
+    "SVG",
+    "MATH",
+    "LINK",
+    "META",
+    "TEMPLATE",
+    "BASE",
+    "TITLE",
+    "HEAD",
+    "FORM",
+    "INPUT",
+    "BUTTON",
+    "TEXTAREA",
+    "SELECT",
+    "OPTION",
+    "OPTGROUP",
+    "AUDIO",
+    "VIDEO",
+    "SOURCE",
+    "TRACK",
+    "PICTURE",
+    "NOSCRIPT",
+    "FRAME",
+    "FRAMESET",
+    "APPLET",
+    "CANVAS",
+    "DIALOG",
+    "PORTAL",
+    "SLOT",
+    "NOFRAMES"
+  ]);
   function stripDisallowedTagsInSubtree(rootEl) {
     for (const el of Array.from(rootEl.querySelectorAll("*"))) {
-      if (!SAFE_OPAQUE_TABLE_TAGS.has(el.tagName)) {
+      if (DROP_OPAQUE_TABLE_TAGS.has(el.tagName)) {
         el.remove();
       }
     }
+    for (const el of Array.from(rootEl.querySelectorAll("*")).reverse()) {
+      if (!SAFE_OPAQUE_TABLE_TAGS.has(el.tagName)) {
+        el.replaceWith(...el.childNodes);
+      }
+    }
   }
-  function normalizePastedTables(container, ownerDocument, { opaqueSources = null } = {}) {
+  function stripInternalMarkdownAttrs(rootEl) {
+    for (const el of [rootEl, ...Array.from(rootEl.querySelectorAll("*"))]) {
+      for (const attr of Array.from(el.attributes)) {
+        if (attr.name.startsWith("data-md-")) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+  }
+  function serializeOpaqueTableHTML(table) {
+    const clone = table.cloneNode(true);
+    stripInternalMarkdownAttrs(clone);
+    const raw = clone.outerHTML;
+    const prePattern = /<pre(?:\s[^>]*)?>[\s\S]*?<\/pre>/gi;
+    let result = "";
+    let lastIndex = 0;
+    let match;
+    while ((match = prePattern.exec(raw)) !== null) {
+      const before = raw.slice(lastIndex, match.index).replace(/\r\n?/g, "\n").replace(/\n(?:[ \t]*\n)+/g, "\n");
+      const preBlock = match[0].replace(/\r\n?|\n/g, "&#10;");
+      result += before + preBlock;
+      lastIndex = match.index + match[0].length;
+    }
+    result += raw.slice(lastIndex).replace(/\r\n?/g, "\n").replace(/\n(?:[ \t]*\n)+/g, "\n");
+    return result.trim();
+  }
+  function normalizedPositiveSpan(node) {
+    const raw = (node.getAttribute("span") || "").trim();
+    return /^[1-9]\d{0,2}$/.test(raw) ? raw : null;
+  }
+  function normalizePastedTables(container, ownerDocument, {
+    opaqueSources = null,
+    existingOpaqueSources = null,
+    rejectOpaqueImages = false
+  } = {}) {
     const tables = Array.from(container.querySelectorAll("table")).filter(
       (table) => !table.parentElement?.closest("table,[data-md-opaque],[data-tex]")
     );
@@ -13706,7 +13789,10 @@
       const rows = Array.from(table.querySelectorAll("tr")).filter((tr) => tr.closest("table") === table);
       const hasNestedTable = !!table.querySelector("table");
       const hasCaption = Array.from(table.children).some(
-        (child) => child.tagName === "CAPTION" && (child.textContent || "").trim().length > 0
+        (child) => child.tagName === "CAPTION" && ((child.textContent || "").trim().length > 0 || child.childElementCount > 0)
+      );
+      const hasColGroup = Array.from(table.querySelectorAll("colgroup,col")).some(
+        (el) => el.closest("table") === table
       );
       const hasMerged = Array.from(table.querySelectorAll("th,td")).some((cell) => {
         if (cell.closest("table") !== table) return false;
@@ -13716,7 +13802,7 @@
       });
       const rowCells = rows.map((tr) => Array.from(tr.children).filter((c) => c.tagName === "TH" || c.tagName === "TD"));
       const maxCols = rowCells.reduce((m, cells) => Math.max(m, cells.length), 0);
-      const canBeGfm = !hasNestedTable && !hasCaption && !hasMerged && rows.length >= 1 && rows.length <= 1e3 && maxCols >= 1 && maxCols <= 100 && rows.length * maxCols <= 1e4;
+      const canBeGfm = !hasNestedTable && !hasCaption && !hasColGroup && !hasMerged && rows.length >= 1 && rows.length <= 1e3 && maxCols >= 1 && maxCols <= 100 && rows.length * maxCols <= 1e4;
       if (canBeGfm) {
         const colAligns = Array.from({ length: maxCols }, (_, col) => {
           for (let r = 0; r < rowCells.length; r++) {
@@ -13760,9 +13846,13 @@
         }
         table.replaceWith(cleanTable);
       } else if (opaqueSources) {
+        if (rejectOpaqueImages && table.querySelector("img")) {
+          return { ok: false, reason: "images" };
+        }
         stripDisallowedTagsInSubtree(table);
-        const key = nextOpaquePasteKey(opaqueSources);
-        opaqueSources[key] = table.outerHTML;
+        stripInternalMarkdownAttrs(table);
+        const key = nextOpaquePasteKey(opaqueSources, existingOpaqueSources);
+        opaqueSources[key] = serializeOpaqueTableHTML(table);
         const section = ownerDocument.createElement("section");
         section.setAttribute("data-md-opaque", key);
         section.setAttribute("contenteditable", "false");
@@ -13770,17 +13860,24 @@
         table.replaceWith(section);
       }
     }
+    return { ok: true };
   }
-  function sanitizePasteHTML(html, ownerDocument = document, { opaqueSources = null } = {}) {
+  function sanitizePasteHTML(html, ownerDocument = document, { opaqueSources = null, existingOpaqueSources = null } = {}) {
     const template = ownerDocument.createElement("template");
     template.innerHTML = html || "";
-    template.content.querySelectorAll("script,style,iframe,object,embed,svg,math,link,meta,template,base,form,input,button,textarea,select,option,audio,video,source,track,picture,noscript,frame,frameset,applet,canvas,dialog").forEach((n) => n.remove());
+    template.content.querySelectorAll("script,style,iframe,object,embed,svg,math,link,meta,template,base,title,form,input,button,textarea,select,option,audio,video,source,track,picture,noscript,frame,frameset,applet,canvas,dialog").forEach((n) => n.remove());
     template.content.querySelectorAll("*").forEach((n) => {
       const language = n.tagName === "CODE" ? n.className.match(/(?:^|\s)language-([\w+-]+)(?=\s|$)/)?.[1] : null;
       const styles = inlineClipboardStyles(n);
       const cellAlign = n.tagName === "TH" || n.tagName === "TD" ? normalizedTableAlign(n) : null;
+      const colSpan = n.tagName === "COLGROUP" || n.tagName === "COL" ? normalizedPositiveSpan(n) : null;
       for (const a of Array.from(n.attributes)) {
         if (!ALLOWED_PASTE_ATTRS.has(a.name)) n.removeAttribute(a.name);
+        else if (a.name === "span" && n.tagName !== "COLGROUP" && n.tagName !== "COL") n.removeAttribute(a.name);
+      }
+      if (n.tagName === "COLGROUP" || n.tagName === "COL") {
+        if (colSpan) n.setAttribute("span", colSpan);
+        else n.removeAttribute("span");
       }
       if (cellAlign && !n.hasAttribute("align")) n.setAttribute("align", cellAlign);
       if (language) n.className = "language-" + language;
@@ -13799,10 +13896,10 @@
       }
       if (styles.length) replaceStyledInline(n, styles, ownerDocument);
     });
-    normalizePastedTables(template.content, ownerDocument, { opaqueSources });
+    normalizePastedTables(template.content, ownerDocument, { opaqueSources, existingOpaqueSources });
     return template.innerHTML;
   }
-  function inspectAndCleanClipboardHTML(html, collectImages = false, ownerDocument = document, { opaqueSources = null } = {}) {
+  function inspectAndCleanClipboardHTML(html, collectImages = false, ownerDocument = document, { opaqueSources = null, existingOpaqueSources = null } = {}) {
     const images = [];
     if (new TextEncoder().encode(html || "").length > 2097152) return { ok: false, reason: "size" };
     const template = ownerDocument.createElement("template");
@@ -13839,16 +13936,28 @@
       }
       const styles = inlineClipboardStyles(node);
       const cellAlign = node.tagName === "TH" || node.tagName === "TD" ? normalizedTableAlign(node) : null;
+      const colSpan = node.tagName === "COLGROUP" || node.tagName === "COL" ? normalizedPositiveSpan(node) : null;
       for (const attr of Array.from(node.attributes)) {
-        const permitted = node.tagName === "A" && (attr.name === "href" || attr.name === "title") || node.tagName === "OL" && attr.name === "start" || (node.tagName === "TH" || node.tagName === "TD") && (attr.name === "align" || attr.name === "colspan" || attr.name === "rowspan");
+        const permitted = node.tagName === "A" && (attr.name === "href" || attr.name === "title") || node.tagName === "OL" && attr.name === "start" || (node.tagName === "COLGROUP" || node.tagName === "COL") && attr.name === "span" || (node.tagName === "TH" || node.tagName === "TD") && (attr.name === "align" || attr.name === "colspan" || attr.name === "rowspan");
         if (!permitted) node.removeAttribute(attr.name);
+      }
+      if (node.tagName === "COLGROUP" || node.tagName === "COL") {
+        if (colSpan) node.setAttribute("span", colSpan);
+        else node.removeAttribute("span");
       }
       if (cellAlign && !node.hasAttribute("align")) node.setAttribute("align", cellAlign);
       if (node.tagName === "SPAN" || node.tagName === "FONT") {
         replaceStyledInline(node, styles, ownerDocument);
       }
     }
-    normalizePastedTables(template.content, ownerDocument, { opaqueSources });
+    const normalized = normalizePastedTables(template.content, ownerDocument, {
+      opaqueSources,
+      existingOpaqueSources,
+      rejectOpaqueImages: collectImages
+    });
+    if (!normalized.ok) {
+      return { ok: false, reason: normalized.reason };
+    }
     return { ok: true, html: template.innerHTML, images };
   }
 
@@ -14415,7 +14524,8 @@ ${fence}`;
           item.content.forEach((child, _, index) => {
             if (index === 0) return;
             const prev = item.child(index - 1);
-            if (child.type.name === "paragraph" && (prev.type.name === "paragraph" || prev.type.name === "blockquote" || prev.type.name === "blank_line" || prev.type.name === "bullet_list" || prev.type.name === "ordered_list") || child.type.name === "blank_line" && prev.type.name === "paragraph" || child.type.name === "ordered_list" && prev.type.name === "paragraph" && Number(child.attrs.order ?? 1) !== 1 || child.type.name === "table" && prev.type.name === "paragraph") {
+            const isOpaqueType6Interruptible = child.type.name === "opaque_block" && !child.attrs.mathSourceKey && /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[\s/>]|$)/i.test(String(opaqueSources[child.attrs.opaqueKey] || ""));
+            if (prev.type.name === "opaque_block" || child.type.name === "paragraph" && (prev.type.name === "paragraph" || prev.type.name === "blockquote" || prev.type.name === "blank_line" || prev.type.name === "bullet_list" || prev.type.name === "ordered_list" || prev.type.name === "table") || child.type.name === "blank_line" && prev.type.name === "paragraph" || child.type.name === "ordered_list" && prev.type.name === "paragraph" && Number(child.attrs.order ?? 1) !== 1 || child.type.name === "table" && prev.type.name === "paragraph" || child.type.name === "opaque_block" && prev.type.name === "paragraph" && !isOpaqueType6Interruptible) {
               isLoose = true;
             }
           });
@@ -16186,7 +16296,7 @@ $$`;
               });
             }
             for (const { node, pos } of itemTargets) {
-              if (node.attrs.task === null && node.firstChild?.type === schema2.nodes.paragraph) {
+              if (node.attrs.task === null && isTaskEligibleListItem(node, schema2)) {
                 tr.setNodeMarkup(pos, null, { ...node.attrs, task: false });
               }
             }
@@ -16233,14 +16343,7 @@ $$`;
       const listAttrs = mode === "ordered" ? { tight: true, order } : { tight: true };
       wrapInList(listType2, listAttrs)(workState, (tr2) => {
         if (mode === "task") {
-          const markFrom = Math.min(tr2.selection.from, tr2.doc.content.size);
-          const markTo = Math.min(tr2.selection.to, tr2.doc.content.size);
-          tr2.doc.nodesBetween(markFrom, markTo, (node, pos) => {
-            if (node.type === schema2.nodes.list_item && node.attrs.task === null) {
-              tr2.setNodeMarkup(pos, null, { ...node.attrs, task: false });
-            }
-            return true;
-          });
+          markEligibleTaskItemsInSelection(tr2, schema2);
         }
         mixedSteps.push(tr2);
         dispatchMerged(state, mixedSteps, dispatch);
@@ -16286,7 +16389,7 @@ $$`;
       const partialSplit = (untouchedBefore.length > 0 || untouchedAfter.length > 0) && parentList.type !== targetListType;
       if (partialSplit) {
         const convertedItems = touchedItems.map(({ child }) => {
-          const canTask = mode === "task" && child.firstChild?.type === schema2.nodes.paragraph;
+          const canTask = mode === "task" && isTaskEligibleListItem(child, schema2);
           return child.type.create({ ...child.attrs, task: canTask ? child.attrs.task ?? false : null }, child.content, child.marks);
         });
         const replacements = [];
@@ -16322,7 +16425,7 @@ $$`;
         tr.setNodeMarkup(fromList.pos, targetListType, listAttrs);
       }
       for (const { child, pos } of touchedItems) {
-        const canTask = mode === "task" && child.firstChild?.type === schema2.nodes.paragraph;
+        const canTask = mode === "task" && isTaskEligibleListItem(child, schema2);
         const nextTask = canTask ? child.attrs.task ?? false : null;
         if (child.attrs.task !== nextTask) {
           tr.setNodeMarkup(pos, null, { ...child.attrs, task: nextTask });
@@ -16355,14 +16458,7 @@ $$`;
       return wrapInList(listType, { tight: true })(intermediateState, (tr2) => {
         if (!dispatch) return;
         if (mode === "task") {
-          const markFrom = Math.min(tr2.selection.from, tr2.doc.content.size);
-          const markTo = Math.min(tr2.selection.to, tr2.doc.content.size);
-          tr2.doc.nodesBetween(markFrom, markTo, (node, pos) => {
-            if (node.type === schema2.nodes.list_item && node.attrs.task === null) {
-              tr2.setNodeMarkup(pos, null, { ...node.attrs, task: false });
-            }
-            return true;
-          });
+          markEligibleTaskItemsInSelection(tr2, schema2);
         }
         dispatchMerged(state, [prepTr, tr2], dispatch);
       });
@@ -16370,21 +16466,84 @@ $$`;
     return wrapInList(listType, { tight: true })(state, (tr) => {
       if (!dispatch) return;
       if (mode === "task") {
-        const markFrom = Math.min(tr.selection.from, tr.doc.content.size);
-        const markTo = Math.min(tr.selection.to, tr.doc.content.size);
-        tr.doc.nodesBetween(markFrom, markTo, (node, pos) => {
-          if (node.type === schema2.nodes.list_item && node.attrs.task === null) {
-            tr.setNodeMarkup(pos, null, { ...node.attrs, task: false });
-          }
-          return true;
-        });
+        markEligibleTaskItemsInSelection(tr, schema2);
       }
       dispatch(tr);
     });
   }
+  function isTaskEligibleListItem(node, schema2) {
+    return node?.type === schema2.nodes.list_item && node.firstChild?.type === schema2.nodes.paragraph;
+  }
+  function markEligibleTaskItemsInSelection(tr, schema2) {
+    const markFrom = Math.min(tr.selection.from, tr.doc.content.size);
+    const markTo = Math.min(tr.selection.to, tr.doc.content.size);
+    tr.doc.nodesBetween(markFrom, markTo, (node, pos) => {
+      if (node.attrs?.task === null && isTaskEligibleListItem(node, schema2)) {
+        tr.setNodeMarkup(pos, null, { ...node.attrs, task: false });
+      }
+      return true;
+    });
+  }
+  function clearParentTaskIfFirstChild(tr, $start, schema2) {
+    if ($start.depth < 2) return;
+    const parentDepth = $start.depth - 1;
+    const parent = $start.node(parentDepth);
+    if (parent.type === schema2.nodes.list_item && parent.attrs.task !== null && $start.index(parentDepth) === 0) {
+      const mappedPos = tr.mapping.map($start.before(parentDepth));
+      const current = tr.doc.nodeAt(mappedPos);
+      if (current && current.type === schema2.nodes.list_item && current.attrs.task !== null) {
+        tr.setNodeMarkup(mappedPos, null, { ...current.attrs, task: null });
+      }
+    }
+  }
+  function hasProtectedOrCrossCellTableSelection(state, schema2) {
+    const { $from, $to, from: from2, to, empty: empty2 } = state.selection;
+    const fromCell = findAncestorOfType($from, schema2.nodes.table_cell) || findAncestorOfType($from, schema2.nodes.table_header);
+    const toCell = findAncestorOfType($to, schema2.nodes.table_cell) || findAncestorOfType($to, schema2.nodes.table_header);
+    if ((fromCell || toCell) && !$from.sameParent($to)) return true;
+    let touchedTable = findAncestorOfType($from, schema2.nodes.table)?.node || findAncestorOfType($to, schema2.nodes.table)?.node || null;
+    if (!touchedTable && !empty2) {
+      state.doc.nodesBetween(from2, to, (node) => {
+        if (node.type === schema2.nodes.table) {
+          touchedTable = node;
+          return false;
+        }
+        return true;
+      });
+      if (touchedTable) return true;
+    }
+    if (!touchedTable) return false;
+    if (touchedTable.attrs.gfm === false) return true;
+    let hasMerged = false;
+    touchedTable.descendants((node) => {
+      if (node.type === schema2.nodes.table_cell || node.type === schema2.nodes.table_header) {
+        if ((node.attrs.colspan ?? 1) !== 1 || (node.attrs.rowspan ?? 1) !== 1) {
+          hasMerged = true;
+          return false;
+        }
+      }
+      return true;
+    });
+    return hasMerged;
+  }
+  function isSelectionPurelyInCodeBlock(state) {
+    const { $from, from: from2, to, empty: empty2 } = state.selection;
+    if (empty2) return !!$from.parent.type.spec.code;
+    let hasNonCodeTextblock = false;
+    let hasCodeBlock = false;
+    state.doc.nodesBetween(from2, to, (node) => {
+      if (node.isTextblock) {
+        if (node.type.spec.code) hasCodeBlock = true;
+        else hasNonCodeTextblock = true;
+      }
+      return !hasNonCodeTextblock;
+    });
+    return hasCodeBlock && !hasNonCodeTextblock;
+  }
   function insertHardBreakCommand(state, dispatch, schema2) {
     const initialCtx = insideCellOrProtected(state, schema2);
     if (initialCtx.protectedAtom || initialCtx.containsProtected) return false;
+    if (hasProtectedOrCrossCellTableSelection(state, schema2)) return false;
     let workState = state;
     const prepTr = workState.tr;
     if (!workState.selection.empty) {
@@ -16621,6 +16780,7 @@ $$`;
           level,
           outlineIgnore: false
         });
+        clearParentTaskIfFirstChild(tr, $start, schema2);
         return tr;
       }),
       new InputRule(/^>\s$/, (state, _match, start, end) => {
@@ -16637,6 +16797,7 @@ $$`;
         const combined = state.tr;
         for (const s of tr.steps) combined.step(s);
         for (const s of wrapTr.steps) combined.step(s);
+        clearParentTaskIfFirstChild(combined, $start, schema2);
         if (wrapTr.selectionSet) combined.setSelection(Selection.fromJSON(combined.doc, wrapTr.selection.toJSON()));
         return combined;
       })
@@ -16682,6 +16843,27 @@ $$`;
     }
     const backspace2 = deleteInDirection("Backspace", -1);
     const deleteForward = deleteInDirection("Delete", 1);
+    const hardBreakKey = (state, dispatch) => {
+      if (isBlocked()) return true;
+      const tableRes = getTableEditor?.()?.handleHardBreak?.();
+      if (tableRes?.handled) return true;
+      const ctx = insideCellOrProtected(state, schema2);
+      if (ctx.protectedAtom || ctx.containsProtected) {
+        onProtectedFormat?.();
+        return true;
+      }
+      if (onHardBreak) return onHardBreak(state, dispatch);
+      return insertHardBreakCommand(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null, schema2);
+    };
+    const inlineMarkKey = (markType) => (state, dispatch) => {
+      if (isBlocked()) return true;
+      const ctx = insideCellOrProtected(state, schema2);
+      if (ctx.protectedAtom || ctx.containsProtected || isSelectionPurelyInCodeBlock(state)) {
+        onProtectedFormat?.();
+        return true;
+      }
+      return toggleMark(markType)(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null);
+    };
     return keymap({
       Enter: buildEnterCommand(schema2),
       Backspace: backspace2,
@@ -16689,64 +16871,12 @@ $$`;
       "Shift-Backspace": backspace2,
       Delete: deleteForward,
       "Mod-Delete": deleteForward,
-      "Shift-Enter": (state, dispatch) => {
-        if (isBlocked()) return true;
-        const ctx = insideCellOrProtected(state, schema2);
-        if (ctx.protectedAtom || ctx.containsProtected) {
-          onProtectedFormat?.();
-          return true;
-        }
-        if (onHardBreak) return onHardBreak(state, dispatch);
-        return insertHardBreakCommand(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null, schema2);
-      },
-      "Alt-Enter": (state, dispatch) => {
-        if (isBlocked()) return true;
-        const ctx = insideCellOrProtected(state, schema2);
-        if (ctx.protectedAtom || ctx.containsProtected) {
-          onProtectedFormat?.();
-          return true;
-        }
-        if (onHardBreak) return onHardBreak(state, dispatch);
-        return insertHardBreakCommand(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null, schema2);
-      },
-      "Shift-Alt-Enter": (state, dispatch) => {
-        if (isBlocked()) return true;
-        const ctx = insideCellOrProtected(state, schema2);
-        if (ctx.protectedAtom || ctx.containsProtected) {
-          onProtectedFormat?.();
-          return true;
-        }
-        if (onHardBreak) return onHardBreak(state, dispatch);
-        return insertHardBreakCommand(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null, schema2);
-      },
-      "Mod-Alt-Enter": (state, dispatch) => {
-        if (isBlocked()) return true;
-        const ctx = insideCellOrProtected(state, schema2);
-        if (ctx.protectedAtom || ctx.containsProtected) {
-          onProtectedFormat?.();
-          return true;
-        }
-        if (onHardBreak) return onHardBreak(state, dispatch);
-        return insertHardBreakCommand(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null, schema2);
-      },
-      "Mod-b": (state, dispatch) => {
-        if (isBlocked()) return true;
-        const ctx = insideCellOrProtected(state, schema2);
-        if (ctx.protectedAtom || ctx.containsProtected) {
-          onProtectedFormat?.();
-          return true;
-        }
-        return toggleMark(schema2.marks.strong)(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null);
-      },
-      "Mod-i": (state, dispatch) => {
-        if (isBlocked()) return true;
-        const ctx = insideCellOrProtected(state, schema2);
-        if (ctx.protectedAtom || ctx.containsProtected) {
-          onProtectedFormat?.();
-          return true;
-        }
-        return toggleMark(schema2.marks.em)(state, dispatch ? (tr) => dispatch(closeHistory(tr)) : null);
-      },
+      "Shift-Enter": hardBreakKey,
+      "Alt-Enter": hardBreakKey,
+      "Shift-Alt-Enter": hardBreakKey,
+      "Mod-Alt-Enter": hardBreakKey,
+      "Mod-b": inlineMarkKey(schema2.marks.strong),
+      "Mod-i": inlineMarkKey(schema2.marks.em),
       Tab: (state, dispatch) => {
         if (isBlocked()) return true;
         const tables = getTableEditor?.();
@@ -16802,7 +16932,8 @@ $$`;
     }
     const { state } = view;
     const ctx = insideCellOrProtected(state, schema2);
-    if ((ctx.protectedAtom || ctx.containsProtected) && command !== "deleteImage" && command !== "delete") {
+    const codeBlockFormat = ["bold", "italic", "code", "highlight", "strike"].includes(command) && isSelectionPurelyInCodeBlock(state);
+    if (codeBlockFormat || (ctx.protectedAtom || ctx.containsProtected) && command !== "deleteImage" && command !== "delete") {
       postMessage?.({ kind: "protectedFormat", session });
       return { executed: false, changed: false, reason: "protected" };
     }
@@ -16890,9 +17021,14 @@ $$`;
         handled = wrapIn(schema2.nodes.blockquote)(state, dispatch);
         break;
       }
-      case "hardBreak":
+      case "hardBreak": {
+        const tableRes = tableEditor?.handleHardBreak?.();
+        if (tableRes?.handled) {
+          return { executed: tableRes.ok, changed: tableRes.ok, reason: tableRes.ok ? void 0 : "table" };
+        }
         handled = insertHardBreakCommand(state, dispatch, schema2);
         break;
+      }
       case "insertParagraph":
         handled = buildEnterCommand(schema2)(state, dispatch);
         break;
@@ -16982,7 +17118,9 @@ $$`;
           const { from: from2, to, empty: empty2, $from } = state.selection;
           const mark = schema2.marks.link.create({ href, title: null });
           if (empty2) {
-            if ($from.parent.type.spec.code || !$from.parent.type.allowsMarkType(schema2.marks.link)) break;
+            if (!$from.parent.isTextblock || $from.parent.type.spec.code || !$from.parent.type.allowsMarkType(schema2.marks.link)) {
+              return { executed: false, changed: false, reason: "protected" };
+            }
             const linkNode = schema2.text(href, [mark]);
             const tr = state.tr.insert(from2, linkNode);
             tr.setSelection(TextSelection.create(tr.doc, from2 + linkNode.nodeSize));
@@ -16998,7 +17136,9 @@ $$`;
               }
               return !canLink;
             });
-            if (!canLink) break;
+            if (!canLink) {
+              return { executed: false, changed: false, reason: "protected" };
+            }
             dispatch(state.tr.addMark(from2, to, mark));
             handled = true;
           }
@@ -18077,6 +18217,14 @@ $$`;
       fail("size");
       return true;
     }
+    function handleHardBreak() {
+      const found2 = locate();
+      if (!found2) return null;
+      if (found2.reason === "busy") return { handled: true, ok: false, reason: "busy" };
+      const result = found2.reason ? failure(found2.reason) : commit(view.state.tr.replaceSelectionWith(hardBreak.create(), false).scrollIntoView());
+      if (!result.ok) fail(result.reason);
+      return { handled: true, ok: result.ok, reason: result.reason };
+    }
     function handleKeyDown2(viewOrEvent, maybeEvent) {
       const event = maybeEvent ?? viewOrEvent;
       if (!["Shift", "Alt", "Control", "Meta"].includes(event.key)) setMouseSelection(false);
@@ -18165,6 +18313,7 @@ $$`;
       execute,
       insertTable,
       handleKeyDown: handleKeyDown2,
+      handleHardBreak,
       rejectOversizedTabAtDOM,
       handlePaste,
       handleCopy,
@@ -18923,10 +19072,18 @@ $$`;
                 insertPlainText(view.state.selection, plain || clipboardPlainText(html));
                 return true;
               }
-              const cleaned = sanitizePasteHTML(html, root.ownerDocument, { opaqueSources });
+              const pastedOpaque = /* @__PURE__ */ Object.create(null);
+              const cleaned = sanitizePasteHTML(html, root.ownerDocument, {
+                opaqueSources: pastedOpaque,
+                existingOpaqueSources: opaqueSources
+              });
               const slice2 = buildPasteSlice(cleaned);
               if (slice2) {
-                applyTransaction2(closeHistory(view.state.tr).replaceSelection(slice2).scrollIntoView(), { inputType: "insertFromPaste" });
+                const tr = closeHistory(view.state.tr).replaceSelection(slice2).scrollIntoView();
+                if (tr.docChanged) {
+                  Object.assign(opaqueSources, pastedOpaque);
+                  applyTransaction2(tr, { inputType: "insertFromPaste" });
+                }
               }
               return true;
             }
@@ -19292,10 +19449,20 @@ $$`;
       const maxX = Math.max(minX, Math.min(vw - 8, colLeft + colWidth - 12));
       return Math.max(minX, Math.min(maxX, rawX));
     }
+    function viewportScrollMetrics() {
+      const scrollingEl = document.scrollingElement || document.documentElement || document.body;
+      const vh = document.documentElement?.clientHeight || window.innerHeight || 0;
+      const scrollHeight = Math.max(
+        scrollingEl?.scrollHeight || 0,
+        document.documentElement?.scrollHeight || 0,
+        document.body?.scrollHeight || 0
+      );
+      return { vh, maxScroll: Math.max(0, scrollHeight - vh) };
+    }
     function extendDragSelectionAtEdge(direction, scrollY, maxScroll) {
       if (!view || !root || !mouseDragLast) return;
       const doc3 = view.state.doc;
-      const vh = window.innerHeight || 0;
+      const { vh } = viewportScrollMetrics();
       const anchorPos = typeof view.state.selection?.anchor === "number" ? view.state.selection.anchor : mouseDragAnchor;
       if (typeof anchorPos !== "number") return;
       let headPos = null;
@@ -19347,7 +19514,7 @@ $$`;
           dragAutoScrollLastTime = 0;
           return;
         }
-        const vh = window.innerHeight || 0;
+        const { vh, maxScroll } = viewportScrollMetrics();
         if (vh <= EDGE_ZONE * 2) {
           dragAutoScrollLastTime = 0;
           return;
@@ -19368,8 +19535,6 @@ $$`;
         const dt = dragAutoScrollLastTime ? Math.min(0.05, Math.max(4e-3, (now - dragAutoScrollLastTime) / 1e3)) : 1 / 60;
         dragAutoScrollLastTime = now;
         const speedPxPerSec = Math.min(1800, 200 + overshoot * 14);
-        const scrollHeight = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
-        const maxScroll = Math.max(0, scrollHeight - vh);
         const currentY = window.scrollY || 0;
         let nextY = currentY + direction * speedPxPerSec * dt;
         if (direction < 0) {
@@ -19377,11 +19542,15 @@ $$`;
         } else {
           nextY = nextY >= maxScroll - 2 ? maxScroll : Math.min(maxScroll, nextY);
         }
-        if (Math.abs(nextY - currentY) >= 0.5) {
+        const attemptedScroll = Math.abs(nextY - currentY) >= 0.5;
+        if (attemptedScroll) {
           window.scrollTo(window.scrollX || 0, nextY);
         }
-        extendDragSelectionAtEdge(direction, nextY, maxScroll);
-        const atLimit = direction < 0 && nextY <= 0 || direction > 0 && nextY >= maxScroll;
+        const afterY = window.scrollY || 0;
+        const noProgress = attemptedScroll && Math.abs(afterY - currentY) < 0.5;
+        const effectiveMaxScroll = noProgress && direction > 0 ? afterY : maxScroll;
+        extendDragSelectionAtEdge(direction, afterY, effectiveMaxScroll);
+        const atLimit = noProgress || direction < 0 && afterY <= 0 || direction > 0 && afterY >= maxScroll - 0.5;
         if (!atLimit) {
           dragAutoScrollFrame = requestAnimationFrame(step);
         } else {
@@ -19424,11 +19593,9 @@ $$`;
           "mousedown",
           (e) => {
             if (e.button === 0) {
-              const vh = window.innerHeight || 0;
+              const { vh } = viewportScrollMetrics();
               const margin = 24;
               lastPointerDown = {
-                y: e.clientY,
-                time: Date.now(),
                 draggingOutside: vh > margin * 2 && (e.clientY < margin || e.clientY > vh - margin)
               };
             }
@@ -19496,7 +19663,7 @@ $$`;
               return;
             }
             mouseDragLast = { x: e.clientX, y: e.clientY };
-            const vh = window.innerHeight || 0;
+            const { vh, maxScroll } = viewportScrollMetrics();
             const EDGE_ZONE = 44;
             const inEdgeZone = vh > EDGE_ZONE * 2 && (e.clientY < EDGE_ZONE || e.clientY > vh - EDGE_ZONE);
             if (lastPointerDown && inEdgeZone) {
@@ -19512,8 +19679,6 @@ $$`;
                 if (e.clientY < 8 || e.clientY > vh - 8) {
                   e.preventDefault();
                   e.stopImmediatePropagation();
-                  const scrollHeight = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
-                  const maxScroll = Math.max(0, scrollHeight - vh);
                   extendDragSelectionAtEdge(e.clientY < 8 ? -1 : 1, window.scrollY || 0, maxScroll);
                 }
               } else {
@@ -19531,8 +19696,6 @@ $$`;
             if (inEdgeZone) {
               startDragAutoScroll();
               if (e.clientY < 8 || e.clientY > vh - 8) {
-                const scrollHeight = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
-                const maxScroll = Math.max(0, scrollHeight - vh);
                 extendDragSelectionAtEdge(e.clientY < 8 ? -1 : 1, window.scrollY || 0, maxScroll);
                 return;
               }
@@ -19594,7 +19757,6 @@ $$`;
           }
         };
         window.addEventListener("mouseup", finishMouseSelection, true);
-        document.addEventListener("mouseup", finishMouseSelection, true);
         document.addEventListener("pointercancel", finishMouseSelection, true);
         document.documentElement.addEventListener("mouseleave", (e) => {
           if (!selectingWithMouse) return;
@@ -20113,7 +20275,10 @@ $$`;
       },
       inspectClipboardHTML(html) {
         const tempOpaque = /* @__PURE__ */ Object.create(null);
-        const cleaned = inspectAndCleanClipboardHTML(html, true, document, { opaqueSources: tempOpaque });
+        const cleaned = inspectAndCleanClipboardHTML(html, true, document, {
+          opaqueSources: tempOpaque,
+          existingOpaqueSources: opaqueSources
+        });
         if (cleaned.ok && cleaned.images.length) {
           const nodes2 = parseHTMLToNodes(cleaned.html, { schema, ownerDocument: document });
           const doc3 = schema.nodes.doc.create(null, nodes2.length ? nodes2 : void 0);
@@ -20129,7 +20294,10 @@ $$`;
       },
       insertClipboardHTML(key, html) {
         const pastedOpaque = /* @__PURE__ */ Object.create(null);
-        const cleaned = inspectAndCleanClipboardHTML(html, false, document, { opaqueSources: pastedOpaque });
+        const cleaned = inspectAndCleanClipboardHTML(html, false, document, {
+          opaqueSources: pastedOpaque,
+          existingOpaqueSources: opaqueSources
+        });
         if (!cleaned.ok) {
           bookmarks.delete(key);
           return cleaned;

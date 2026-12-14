@@ -298,7 +298,7 @@ pub(crate) fn print_description(context: &pango::Context, size: u8, lang: crate:
         return Err(lang.text("Die Quellschrift wird noch geladen oder gespeichert", "The source font is still loading or saving").into());
     }
     if let Some(error) = state.error.borrow().as_ref() { return Err(error.clone()); }
-    let mut description = state.description().unwrap_or_else(|| pango::FontDescription::from_string("Monospace"));
+    let mut description = state.description().unwrap_or_else(|| pango::FontDescription::from_string("Geist Mono"));
     description.set_size(i32::from(size) * pango::SCALE);
     Ok(description)
 }

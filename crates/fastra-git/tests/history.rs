@@ -138,17 +138,17 @@ fn history_search_uses_literal_occurrence_counts_and_opens_immutable_diffs() {
     let repo = repo(r);
     let policy = Policy::default();
     let cancel = Cancellation::default();
-    let history = repo.search_history(term, 200, policy.clone(), &cancel).unwrap();
+    let history = repo.search_history(term, 200, policy, &cancel).unwrap();
     assert_eq!(
         history.commits.iter().map(|commit| &commit.oid).collect::<Vec<_>>(),
         [&removed, &added]
     );
     assert!(!history.has_more);
-    let changes = history.commit_changes(1, 0, policy.clone(), &cancel).unwrap();
-    let pair = changes.pair(0, policy.clone(), &cancel).unwrap();
+    let changes = history.commit_changes(1, 0, policy, &cancel).unwrap();
+    let pair = changes.pair(0, policy, &cancel).unwrap();
     assert_eq!(pair.before.text(), Some("first\nlast\n"));
     assert_eq!(pair.after.text(), Some("needle[4D]\nfirst\nlast\n"));
-    let limited = repo.search_history(term, 1, policy.clone(), &cancel).unwrap();
+    let limited = repo.search_history(term, 1, policy, &cancel).unwrap();
     assert!(limited.has_more);
     assert_eq!(limited.commits[0].oid, removed);
     assert!(repo.search_history("absent", 200, policy, &cancel).unwrap().commits.is_empty());
@@ -399,15 +399,15 @@ fn review_uses_real_parents_when_shallow_metadata_hides_them() {
     let repository = repo(root);
     let cancel = Cancellation::default();
     let policy = Policy::default();
-    let base = repository.review_changes(&first, None, policy.clone(), &cancel).unwrap();
+    let base = repository.review_changes(&first, None, policy, &cancel).unwrap();
     assert_eq!(base.parent, None);
 
     fs::write(root.join(".git/shallow"), format!("{reviewed}\n")).unwrap();
     assert!(matches!(
-        repository.review_changes(&reviewed, None, policy.clone(), &cancel),
+        repository.review_changes(&reviewed, None, policy, &cancel),
         Err(Error::InvalidInput("review parent"))
     ));
-    let review = repository.review_changes(&reviewed, Some(&first), policy.clone(), &cancel).unwrap();
+    let review = repository.review_changes(&reviewed, Some(&first), policy, &cancel).unwrap();
     let pair = review.pair(0, policy, &cancel).unwrap();
     assert_eq!(pair.before.text(), Some("old 🚀\r\n"));
     assert_eq!(pair.after.text(), Some("new 🚀\r\n"));

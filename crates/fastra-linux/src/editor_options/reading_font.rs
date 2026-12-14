@@ -82,12 +82,12 @@ impl State {
         let error = self.error.borrow().clone();
         self.controls.borrow_mut().retain(|controls| {
             let Some(choice)=controls.choice.upgrade() else { return false };
-            let missing = self.selection.sync_choice(&choice, controls.lang, controls.lang.text("Systemschrift", "System font"));
+            let missing = self.selection.sync_choice(&choice, controls.lang, controls.lang.text("Standard (Geist)", "Default (Geist)"));
             choice.set_sensitive(self.loaded.get());
             if let Some(status)=controls.status.upgrade() {
                 status.set_text(&if let Some(error)=&error { format!("{}: {error}",controls.lang.text("Leseschrift konnte nicht geladen oder gespeichert werden","Reading font could not be loaded or saved")) }
                     else if !self.loaded.get() { controls.lang.text("Leseschrift wird geladen …","Loading reading font …").into() }
-                    else if missing { controls.lang.text("Die gespeicherte Schrift fehlt. Vorläufig wird die Systemschrift verwendet; die gespeicherte Wahl bleibt erhalten.","The saved font is unavailable. The system font is used temporarily; the saved choice is retained.").into() }
+                    else if missing { controls.lang.text("Die gespeicherte Schrift fehlt. Vorläufig wird Geist verwendet; die gespeicherte Wahl bleibt erhalten.","The saved font is unavailable. Geist is used temporarily; the saved choice is retained.").into() }
                     else if self.busy.get() || self.queued.get() { controls.lang.text("Leseschrift angewendet; Einstellung wird gespeichert …","Reading font applied; saving preference …").into() } else { String::new() });
                 status.set_visible(!status.text().is_empty()); status.set_tooltip_text(Some(&status.text()));
             }

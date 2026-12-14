@@ -15,7 +15,7 @@ pub(super) fn parse_request(bytes: &[u8], token: &mut String) -> Result<Request,
                     *token = partial.token;
                 }
             }
-            Err("Invalid macro worker request".into())
+            Err(Failure::Internal(Cause::InvalidRequest))
         }
     }
 }
@@ -29,13 +29,13 @@ pub(super) fn entry() -> i32 {
                 .read_to_end(&mut bytes)
                 .map_err(io)?;
             if bytes.len() > WORKER_INPUT_LIMIT {
-                return Err("Macro worker input limit: 8 MiB".into());
+                return Err(Failure::Internal(Cause::WorkerInputLimit));
             }
             let request = parse_request(&bytes, &mut token)?;
             run(request)
         },
     ))
-    .unwrap_or_else(|_| Err("Macro worker failed".into()));
+    .unwrap_or(Err(Failure::Internal(Cause::WorkerFailed)));
     let mut envelope = Envelope {
         version: 1,
         token,
@@ -43,16 +43,17 @@ pub(super) fn entry() -> i32 {
     };
     let mut bytes = serde_json::to_vec(&envelope).unwrap_or_default();
     if bytes.len() > JSON_LIMIT {
-        envelope.result = Err("Macro worker result limit".into());
+        envelope.result = Err(Failure::Internal(Cause::WorkerResultLimit));
         bytes = serde_json::to_vec(&envelope).unwrap_or_default();
     }
-    i32::from(std::io::stdout().write_all(&bytes).is_err())
+    let mut out = std::io::stdout().lock();
+    i32::from(out.write_all(&bytes).and_then(|()| out.flush()).is_err())
 }
 fn run(request: Request) -> Result<Outcome, Failure> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     validate(&request.variant, &request.method)?;
     if request.code.len() > SOURCE_LIMIT || request.token.is_empty() || request.token.len() > 128 {
-        return Err("Macro request limits".into());
+        return Err(Failure::Internal(Cause::RequestLimit));
     }
     let project = Path::new(&request.project);
     if project.is_absolute()
@@ -63,7 +64,7 @@ fn run(request: Request) -> Result<Outcome, Failure> {
             .extension()
             .is_none_or(|e| !e.eq_ignore_ascii_case("4dproject"))
     {
-        return Err("Invalid engine project path".into());
+        return Err(Failure::Internal(Cause::InvalidProjectPath));
     }
     // Fremde Bibliotheken werden erst nach dem identischen Runtime-Proof wie im Leseadapter geladen.
     let _held = runtime::verify_runtime_mounts(Path::new("/runtime"), &request.runtime)
@@ -74,7 +75,7 @@ fn run(request: Request) -> Result<Outcome, Failure> {
             .to_string_lossy()
             == request.parent_net
     {
-        return Err("Macro worker network namespace is not isolated".into());
+        return Err(Failure::Internal(Cause::NetworkNamespace));
     }
     if fs::read_to_string("/proc/net/dev")
         .map_err(io)?
@@ -83,16 +84,16 @@ fn run(request: Request) -> Result<Outcome, Failure> {
         .filter_map(|l| l.split_once(':'))
         .any(|(name, _)| name.trim() != "lo")
     {
-        return Err("Only isolated loopback is allowed".into());
+        return Err(Failure::Internal(Cause::Loopback));
     }
     let meta = fs::symlink_metadata("/engine").map_err(io)?;
     if !meta.is_dir() || (meta.dev(), meta.ino()) != request.project_identity {
-        return Err("Mounted engine identity changed".into());
+        return Err(Failure::Internal(Cause::EngineReplaced));
     }
     let project = Path::new("/engine").join(project);
-    let _project = crate::open_path(&project, false)?;
+    let _project = crate::open_path(&project, false).map_err(io)?;
     if !_project.metadata().map_err(io)?.is_file() {
-        return Err("Regular engine project file required".into());
+        return Err(Failure::Internal(Cause::ProjectNotFile));
     }
     let input = Path::new("/output/input.4dm");
     let output = Path::new("/output/output.4dm");
@@ -125,9 +126,13 @@ fn run(request: Request) -> Result<Outcome, Failure> {
     // Auch eine früh geschriebene OK-Datei macht einen abgebrochenen/ausufernden Lauf nicht vollständig.
     let process = result.map_err(|e| process_failure(e, TIMEOUT.as_secs()))?;
     finish_worker_process(&process, || {
-        let status = bounded_file(Path::new("/output/output.4dm.status"), STATUS_LIMIT)?;
+        let status = bounded_file(
+            Path::new("/output/output.4dm.status"),
+            ResultFileKind::Status,
+            STATUS_LIMIT,
+        )?;
         let output = if status.as_deref().is_some_and(|s| s.trim() == "OK") {
-            bounded_file(output, OUTPUT_LIMIT)?
+            bounded_file(output, ResultFileKind::Output, OUTPUT_LIMIT)?
         } else {
             None
         };

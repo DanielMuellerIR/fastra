@@ -850,10 +850,18 @@ export function installFastraVisualBridge() {
               insertPlainText(view.state.selection, plain || clipboardPlainText(html));
               return true;
             }
-            const cleaned = sanitizePasteHTML(html, root.ownerDocument, { opaqueSources });
+            const pastedOpaque = Object.create(null);
+            const cleaned = sanitizePasteHTML(html, root.ownerDocument, {
+              opaqueSources: pastedOpaque,
+              existingOpaqueSources: opaqueSources
+            });
             const slice = buildPasteSlice(cleaned);
             if (slice) {
-              applyTransaction(closeHistory(view.state.tr).replaceSelection(slice).scrollIntoView(), { inputType: 'insertFromPaste' });
+              const tr = closeHistory(view.state.tr).replaceSelection(slice).scrollIntoView();
+              if (tr.docChanged) {
+                Object.assign(opaqueSources, pastedOpaque);
+                applyTransaction(tr, { inputType: 'insertFromPaste' });
+              }
             }
             return true;
           }
@@ -1267,10 +1275,21 @@ export function installFastraVisualBridge() {
     return Math.max(minX, Math.min(maxX, rawX));
   }
 
+  function viewportScrollMetrics() {
+    const scrollingEl = document.scrollingElement || document.documentElement || document.body;
+    const vh = document.documentElement?.clientHeight || window.innerHeight || 0;
+    const scrollHeight = Math.max(
+      scrollingEl?.scrollHeight || 0,
+      document.documentElement?.scrollHeight || 0,
+      document.body?.scrollHeight || 0
+    );
+    return { vh, maxScroll: Math.max(0, scrollHeight - vh) };
+  }
+
   function extendDragSelectionAtEdge(direction, scrollY, maxScroll) {
     if (!view || !root || !mouseDragLast) return;
     const doc = view.state.doc;
-    const vh = window.innerHeight || 0;
+    const { vh } = viewportScrollMetrics();
     const anchorPos = typeof view.state.selection?.anchor === 'number'
       ? view.state.selection.anchor
       : mouseDragAnchor;
@@ -1330,7 +1349,7 @@ export function installFastraVisualBridge() {
         dragAutoScrollLastTime = 0;
         return;
       }
-      const vh = window.innerHeight || 0;
+      const { vh, maxScroll } = viewportScrollMetrics();
       if (vh <= EDGE_ZONE * 2) {
         dragAutoScrollLastTime = 0;
         return;
@@ -1351,8 +1370,6 @@ export function installFastraVisualBridge() {
       const dt = dragAutoScrollLastTime ? Math.min(0.05, Math.max(0.004, (now - dragAutoScrollLastTime) / 1000)) : (1 / 60);
       dragAutoScrollLastTime = now;
       const speedPxPerSec = Math.min(1800, 200 + overshoot * 14);
-      const scrollHeight = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
-      const maxScroll = Math.max(0, scrollHeight - vh);
       const currentY = window.scrollY || 0;
       let nextY = currentY + direction * speedPxPerSec * dt;
       if (direction < 0) {
@@ -1360,11 +1377,15 @@ export function installFastraVisualBridge() {
       } else {
         nextY = nextY >= maxScroll - 2 ? maxScroll : Math.min(maxScroll, nextY);
       }
-      if (Math.abs(nextY - currentY) >= 0.5) {
+      const attemptedScroll = Math.abs(nextY - currentY) >= 0.5;
+      if (attemptedScroll) {
         window.scrollTo(window.scrollX || 0, nextY);
       }
-      extendDragSelectionAtEdge(direction, nextY, maxScroll);
-      const atLimit = (direction < 0 && nextY <= 0) || (direction > 0 && nextY >= maxScroll);
+      const afterY = window.scrollY || 0;
+      const noProgress = attemptedScroll && Math.abs(afterY - currentY) < 0.5;
+      const effectiveMaxScroll = noProgress && direction > 0 ? afterY : maxScroll;
+      extendDragSelectionAtEdge(direction, afterY, effectiveMaxScroll);
+      const atLimit = noProgress || (direction < 0 && afterY <= 0) || (direction > 0 && afterY >= maxScroll - 0.5);
       if (!atLimit) {
         dragAutoScrollFrame = requestAnimationFrame(step);
       } else {
@@ -1409,11 +1430,9 @@ export function installFastraVisualBridge() {
         'mousedown',
         e => {
           if (e.button === 0) {
-            const vh = window.innerHeight || 0;
+            const { vh } = viewportScrollMetrics();
             const margin = 24;
             lastPointerDown = {
-              y: e.clientY,
-              time: Date.now(),
               draggingOutside: vh > margin * 2 && (e.clientY < margin || e.clientY > vh - margin)
             };
           }
@@ -1489,7 +1508,7 @@ export function installFastraVisualBridge() {
             return;
           }
           mouseDragLast = { x: e.clientX, y: e.clientY };
-          const vh = window.innerHeight || 0;
+          const { vh, maxScroll } = viewportScrollMetrics();
           const EDGE_ZONE = 44;
           const inEdgeZone = vh > EDGE_ZONE * 2 && (e.clientY < EDGE_ZONE || e.clientY > vh - EDGE_ZONE);
           if (lastPointerDown && inEdgeZone) {
@@ -1505,8 +1524,6 @@ export function installFastraVisualBridge() {
               if (e.clientY < 8 || e.clientY > vh - 8) {
                 e.preventDefault();
                 e.stopImmediatePropagation();
-                const scrollHeight = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
-                const maxScroll = Math.max(0, scrollHeight - vh);
                 extendDragSelectionAtEdge(e.clientY < 8 ? -1 : 1, window.scrollY || 0, maxScroll);
               }
             } else {
@@ -1524,8 +1541,6 @@ export function installFastraVisualBridge() {
           if (inEdgeZone) {
             startDragAutoScroll();
             if (e.clientY < 8 || e.clientY > vh - 8) {
-              const scrollHeight = Math.max(document.documentElement?.scrollHeight || 0, document.body?.scrollHeight || 0);
-              const maxScroll = Math.max(0, scrollHeight - vh);
               extendDragSelectionAtEdge(e.clientY < 8 ? -1 : 1, window.scrollY || 0, maxScroll);
               return;
             }
@@ -1583,7 +1598,6 @@ export function installFastraVisualBridge() {
         }
       };
       window.addEventListener('mouseup', finishMouseSelection, true);
-      document.addEventListener('mouseup', finishMouseSelection, true);
       document.addEventListener('pointercancel', finishMouseSelection, true);
       document.documentElement.addEventListener('mouseleave', e => {
         if (!selectingWithMouse) return;
@@ -2129,7 +2143,10 @@ export function installFastraVisualBridge() {
     },
     inspectClipboardHTML(html) {
       const tempOpaque = Object.create(null);
-      const cleaned = inspectAndCleanClipboardHTML(html, true, document, { opaqueSources: tempOpaque });
+      const cleaned = inspectAndCleanClipboardHTML(html, true, document, {
+        opaqueSources: tempOpaque,
+        existingOpaqueSources: opaqueSources
+      });
       if (cleaned.ok && cleaned.images.length) {
         const nodes = parseHTMLToNodes(cleaned.html, { schema, ownerDocument: document });
         const doc = schema.nodes.doc.create(null, nodes.length ? nodes : undefined);
@@ -2145,7 +2162,10 @@ export function installFastraVisualBridge() {
     },
     insertClipboardHTML(key, html) {
       const pastedOpaque = Object.create(null);
-      const cleaned = inspectAndCleanClipboardHTML(html, false, document, { opaqueSources: pastedOpaque });
+      const cleaned = inspectAndCleanClipboardHTML(html, false, document, {
+        opaqueSources: pastedOpaque,
+        existingOpaqueSources: opaqueSources
+      });
       if (!cleaned.ok) {
         bookmarks.delete(key);
         return cleaned;

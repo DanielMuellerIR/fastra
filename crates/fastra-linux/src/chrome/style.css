@@ -191,10 +191,10 @@
 
 .fastra-search .search-inline-preview { background: alpha(@fastra_control, .5); border-radius: 4px; padding: 6px 8px; margin-bottom: 4px; }
 .fastra-search .search-inline-preview label { font-family: "Geist Mono", monospace; font-size: 11px; }
-.fastra-search .search-inline-preview .search-inline-title { font-family: sans-serif; font-size: 10px; font-weight: 600; letter-spacing: .8px; }
+.fastra-search .search-inline-preview .search-inline-title { font-family: "Geist", "Noto Sans", sans-serif; font-size: 10px; font-weight: 600; letter-spacing: .8px; }
 .fastra-search .search-inline-before { color: @fastra_removed; }
 .fastra-search .search-inline-after { color: @fastra_added; }
-.fastra-search .search-inline-preview .search-inline-remaining { font-family: sans-serif; font-size: 10px; }
+.fastra-search .search-inline-preview .search-inline-remaining { font-family: "Geist", "Noto Sans", sans-serif; font-size: 10px; }
 
 .search-folder-sources { background: alpha(@fastra_control,.5); border-radius: 6px; padding: 8px; }
 .search-folder-list, .search-folder-list > row { background: transparent; }

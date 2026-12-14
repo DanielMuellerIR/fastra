@@ -1385,3 +1385,195 @@ test('mouseleave with held mouse button does not abort drag selection and top-ed
   assert.ok(selText.includes('Titel'), `Dragging past top edge must reach doc start, got: ${JSON.stringify(selText)}`);
   assert.ok(selText.includes('Absatz eins'), `Dragging from last block up must keep lower selection, got: ${JSON.stringify(selText)}`);
 });
+
+test('review regressions (2026-12-12): opaque tables preserve safe tags, collapse blank lines, strip data-md-src, and reject Linux data-URL images in opaque tables', async t => {
+  const source = 'Vorher\n';
+  const html = '<div data-md-block="1"><p>Vorher</p></div>';
+  const { api, root, ...env } = await mountBridge(t, html, source, [{ id: 1, source }]);
+
+  // 1. Safe tags (abbr/time/h3/pre/font) preserved/unwrapped, blank lines collapsed, data-md-src stripped
+  const p = root.querySelector('p');
+  const r = env.document.createRange();
+  r.setStart(p.firstChild, p.firstChild.data.length);
+  r.collapse(true);
+  env.window.getSelection().removeAllRanges();
+  env.window.getSelection().addRange(r);
+  const complexTable = [
+    '<table>',
+    '<caption>Übersicht</caption>',
+    '',
+    '<tr><th colspan="2"><h3>Abschnitt</h3></th></tr>',
+    '',
+    '<tr><td><abbr>API</abbr> <time>2026-05-01</time> <font color="red">Text</font></td>',
+    '<td><pre>zeile1\n\nzeile2</pre><img src="https://example.com/a.png" alt="A"></td></tr>',
+    '</table>'
+  ].join('\n');
+  const pasteEv = new env.window.Event('paste', { bubbles: true, cancelable: true });
+  pasteEv.clipboardData = {
+    getData(type) { return type === 'text/html' ? complexTable : ''; },
+    files: []
+  };
+  root.dispatchEvent(pasteEv);
+  const md = api.markdown();
+  assert.ok(md.includes('<h3>Abschnitt</h3>'), `Heading in opaque table must survive: ${md}`);
+  assert.ok(md.includes('<abbr>API</abbr>'), `<abbr> in opaque table must survive: ${md}`);
+  assert.ok(md.includes('<time>2026-05-01</time>'), `<time> in opaque table must survive: ${md}`);
+  assert.ok(md.includes('Text') && !md.includes('<font'), `Harmless wrapper <font> must unwrap keeping text: ${md}`);
+  assert.ok(md.includes('<pre>zeile1&#10;&#10;zeile2</pre>'), `<pre> newlines must stay encoded without physical blank lines: ${md}`);
+  assert.ok(!md.includes('data-md-src'), `Internal data-md-src must not leak into opaque table HTML: ${md}`);
+  const tableStart = md.indexOf('<table>');
+  const tableEnd = md.indexOf('</table>');
+  assert.ok(tableStart >= 0 && tableEnd > tableStart);
+  assert.ok(!/\n[ \t]*\n/.test(md.slice(tableStart, tableEnd)), `Opaque table must not contain physical blank lines: ${md.slice(tableStart, tableEnd)}`);
+
+  // 2. Linux clipboard inspection accepts caption/colgroup/abbr/time and rejects data-URL image inside opaque table or caption
+  const captionRes = api.inspectClipboardHTML('<table><caption>Titel</caption><colgroup><col span="2"></colgroup><tr><th><abbr>A</abbr></th><th><time>2026-05-01</time></th></tr></table>');
+  assert.equal(captionRes.ok, true, `Linux clipboard must accept caption/colgroup/abbr/time: ${JSON.stringify(captionRes)}`);
+  assert.ok(captionRes.html.includes('span="2"'), `Valid numeric span must be kept: ${captionRes.html}`);
+
+  const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const opaqueImgRes = api.inspectClipboardHTML(`<table><tr><td colspan="2"><img src="data:image/png;base64,${tinyPng}" alt="x"></td></tr></table>`);
+  assert.equal(opaqueImgRes.ok, false);
+  assert.equal(opaqueImgRes.reason, 'images');
+
+  const captionImgRes = api.inspectClipboardHTML(`<table><caption><img src="data:image/png;base64,${tinyPng}" alt="x"></caption><tr><th>A</th></tr><tr><td>1</td></tr></table>`);
+  assert.equal(captionImgRes.ok, false);
+  assert.equal(captionImgRes.reason, 'images');
+});
+
+test('review regressions (2026-12-12): tight list after table/opaque_block, taskList eligibility, hardBreak table guard, link/Mod-b/i in code block', async t => {
+  // 1. Tight list with table + paragraph and opaque_block + paragraph must serialize loose (\n\n)
+  {
+    const doc = schema.nodes.doc.create(null, [
+      schema.nodes.bullet_list.create({ tight: true }, [
+        schema.nodes.list_item.create({ task: null }, [
+          schema.nodes.table.create({ gfm: true }, [
+            schema.nodes.table_row.create(null, [schema.nodes.table_header.create(null, schema.text('A'))]),
+            schema.nodes.table_row.create(null, [schema.nodes.table_cell.create(null, schema.text('1'))])
+          ]),
+          schema.nodes.paragraph.create(null, schema.text('Nach Tabelle'))
+        ])
+      ])
+    ]);
+    const out = serializeDocument(doc, { contexts: new Map(), originals: new Map(), opaqueSources: {} });
+    assert.ok(out.includes('\n\n  Nach Tabelle'), `Paragraph after table in tight list needs blank line: ${JSON.stringify(out)}`);
+  }
+  {
+    const doc = schema.nodes.doc.create(null, [
+      schema.nodes.bullet_list.create({ tight: true }, [
+        schema.nodes.list_item.create({ task: null }, [
+          schema.nodes.opaque_block.create({ opaqueKey: 't1', rawHTML: '<table><tr><td>1</td></tr></table>' }),
+          schema.nodes.heading.create({ level: 2 }, schema.text('Nach HTML'))
+        ])
+      ])
+    ]);
+    const out = serializeDocument(doc, { contexts: new Map(), originals: new Map(), opaqueSources: { t1: '<table><tr><td>1</td></tr></table>' } });
+    assert.ok(out.includes('\n\n  ## Nach HTML'), `Heading after opaque_block in tight list needs blank line: ${JSON.stringify(out)}`);
+  }
+
+  // 2. taskList on heading must not create ghost checkbox; # / > input rule clears task on direct first child
+  {
+    const source = '## Kopf\n';
+    const html = '<div data-md-block="1"><h2>Kopf</h2></div>';
+    const { api, root, ...env } = await mountBridge(t, html, source, [{ id: 1, source }]);
+    const h2 = root.querySelector('h2');
+    const r = env.document.createRange();
+    r.setStart(h2.firstChild, 1);
+    r.collapse(true);
+    env.window.getSelection().removeAllRanges();
+    env.window.getSelection().addRange(r);
+    env.document.dispatchEvent(new env.window.Event('selectionchange'));
+    api.command('taskList');
+    assert.equal(root.querySelector('input[type="checkbox"]'), null, 'Heading wrapped via taskList must not render a ghost checkbox');
+  }
+
+  for (const [prefix, block] of [['#', 'heading'], ['>', 'blockquote']]) {
+    const { root } = createDOMEnv(t);
+    const item = schema.nodes.list_item.create({ task: true }, schema.nodes.paragraph.create(null, schema.text(prefix)));
+    const view = makeView(root, schema.nodes.doc.create(null, schema.nodes.bullet_list.create(null, item)));
+    view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc)));
+    const pos = view.state.selection.from;
+    assert.ok(view.someProp('handleTextInput', handler => handler(view, pos, pos, ' ')));
+    const changed = view.state.doc.firstChild.firstChild;
+    assert.equal(changed.firstChild.type.name, block);
+    assert.equal(changed.attrs.task, null);
+    assert.equal(root.querySelector('input[type="checkbox"]'), null);
+    view.destroy();
+  }
+
+  // 3. Befehl und Tastenkürzel müssen dieselben Tabellengrenzen respektieren.
+  const modKey = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform) ? 'metaKey' : 'ctrlKey';
+  function checkBreakKey(root, window, api, before) {
+    const event = new window.KeyboardEvent('keydown', {
+      key: 'Enter', [modKey]: true, altKey: true, bubbles: true, cancelable: true
+    });
+    root.dispatchEvent(event);
+    assert.ok(event.defaultPrevented);
+    assert.equal(api.markdown(), before);
+  }
+  {
+    const source = '<table><tr><td colspan="2">Verbunden</td></tr></table>\n';
+    const html = '<div data-md-block="1"><table><tr><td colspan="2">Verbunden</td></tr></table></div>';
+    const { api, root, ...env } = await mountBridge(t, html, source, [{ id: 1, source }]);
+    const td = root.querySelector('td');
+    const r = env.document.createRange();
+    r.setStart(td.firstChild, 3);
+    r.collapse(true);
+    env.window.getSelection().removeAllRanges();
+    env.window.getSelection().addRange(r);
+    env.document.dispatchEvent(new env.window.Event('selectionchange'));
+    const before = api.markdown();
+    const ok = api.command('hardBreak');
+    assert.equal(ok, false, 'hardBreak inside protected HTML table must be rejected');
+    assert.equal(api.markdown(), before, 'Protected HTML table must remain unmodified');
+    checkBreakKey(root, env.window, api, before);
+  }
+  {
+    const source = '| A | B |\n| --- | --- |\n| links | rechts |\n';
+    const html = '<div data-md-block="1"><table data-md-table="gfm"><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>links</td><td>rechts</td></tr></tbody></table></div>';
+    const { api, root, document, window } = await mountBridge(t, html, source, [{ id: 1, source }]);
+    const [left, right] = root.querySelectorAll('td');
+    const range = document.createRange();
+    range.setStart(left.firstChild, 1);
+    range.setEnd(right.firstChild, 2);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    document.dispatchEvent(new window.Event('selectionchange'));
+    const before = api.markdown();
+    assert.equal(api.command('hardBreak'), false);
+    assert.equal(api.markdown(), before);
+    checkBreakKey(root, window, api, before);
+  }
+
+  // 4. link in code block must not emit command-noop anomaly; Mod-b/Mod-i in code block must be consumed
+  {
+    const source = '```js\nconst x = 1;\n```\n';
+    const html = '<div data-md-block="1"><pre><code class="language-js">const x = 1;\n</code></pre></div>';
+    const { api, root, messages, ...env } = await mountBridge(t, html, source, [{ id: 1, source }]);
+    const code = root.querySelector('code');
+    const r = env.document.createRange();
+    r.setStart(code.firstChild, 2);
+    r.collapse(true);
+    env.window.getSelection().removeAllRanges();
+    env.window.getSelection().addRange(r);
+    env.document.dispatchEvent(new env.window.Event('selectionchange'));
+    const beforeAnomalies = api.diagnosticReport(false).anomalies.length;
+    assert.equal(api.command('link', 'https://example.com'), false);
+    const afterAnomalies = api.diagnosticReport(false).anomalies;
+    assert.equal(afterAnomalies.length, beforeAnomalies, `link in code block must not log command-noop anomaly: ${JSON.stringify(afterAnomalies)}`);
+    const before = api.markdown();
+    for (const command of ['bold', 'italic', 'code', 'highlight', 'strike']) {
+      const count = messages.filter(m => m.kind === 'protectedFormat').length;
+      assert.equal(api.command(command), false, command);
+      assert.equal(messages.filter(m => m.kind === 'protectedFormat').length, count + 1, command);
+      assert.equal(api.diagnosticReport(false).anomalies.length, beforeAnomalies, command);
+      assert.equal(api.markdown(), before);
+    }
+    for (const key of ['b', 'i']) {
+      const event = new env.window.KeyboardEvent('keydown', { key, [modKey]: true, bubbles: true, cancelable: true });
+      root.dispatchEvent(event);
+      assert.ok(event.defaultPrevented);
+      assert.equal(messages.at(-1).kind, 'protectedFormat');
+    }
+  }
+});

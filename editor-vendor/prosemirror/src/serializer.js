@@ -709,18 +709,26 @@ export function serializeBlockNode(
           if (index === 0) return;
           const prev = item.child(index - 1);
           // Blockpaare, die ohne Leerzeile in CommonMark/GFM verschmelzen oder
-          // ihre Bedeutung verlieren (Lazy Continuation, Setext/Tabelle, Liste != 1.).
+          // ihre Bedeutung verlieren (Lazy Continuation, Setext/Tabelle,
+          // Roh-HTML-Blöcke vom Typ 6/7, Liste != 1.).
+          const isOpaqueType6Interruptible = child.type.name === 'opaque_block' &&
+            !child.attrs.mathSourceKey &&
+            /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[\s/>]|$)/i
+              .test(String(opaqueSources[child.attrs.opaqueKey] || ''));
           if (
+            prev.type.name === 'opaque_block' ||
             (child.type.name === 'paragraph' && (
               prev.type.name === 'paragraph' ||
               prev.type.name === 'blockquote' ||
               prev.type.name === 'blank_line' ||
               prev.type.name === 'bullet_list' ||
-              prev.type.name === 'ordered_list'
+              prev.type.name === 'ordered_list' ||
+              prev.type.name === 'table'
             )) ||
             (child.type.name === 'blank_line' && prev.type.name === 'paragraph') ||
             (child.type.name === 'ordered_list' && prev.type.name === 'paragraph' && Number(child.attrs.order ?? 1) !== 1) ||
-            (child.type.name === 'table' && prev.type.name === 'paragraph')
+            (child.type.name === 'table' && prev.type.name === 'paragraph') ||
+            (child.type.name === 'opaque_block' && prev.type.name === 'paragraph' && !isOpaqueType6Interruptible)
           ) {
             isLoose = true;
           }

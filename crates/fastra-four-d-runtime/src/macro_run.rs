@@ -14,6 +14,8 @@ use std::{
     },
     time::Duration,
 };
+mod cause;
+pub use cause::{CaptureCause, Cause, LaunchCause};
 mod private_project;
 mod sandbox;
 #[cfg(test)]
@@ -49,6 +51,12 @@ struct Request {
     method: String,
     token: String,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultFileKind {
+    Status,
+    Output,
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "snake_case")]
 pub enum Failure {
@@ -64,17 +72,24 @@ pub enum Failure {
     /// Tool4D schrieb keine Statusdatei; Prozessstatus und fremdes stderr bleiben getrennt.
     MissingStatus {
         exit_code: Option<i32>,
-        signal: Option<i32>,
         stderr: String,
     },
     /// Unbekannte Statuszeile aus `<output>.status`.
     UnrecognizedStatus(String),
-    /// Externe Sandbox-Fehlermeldung (nur das eigentliche fremde stderr).
-    SandboxStderr(String),
+    /// Status des äußeren Workers, getrennt vom Status des inneren Tool4D-Prozesses.
+    SandboxExit {
+        exit_code: Option<i32>,
+        signal: Option<i32>,
+        stderr: String,
+    },
     /// Fehler beim Starten eines Prozesses oder beim Öffnen des privaten Host-Kanals.
-    ProcessLaunch(String),
+    ProcessLaunch {
+        cause: LaunchCause,
+        message: String,
+    },
     /// Interner Prozess-Capture-Fehler getrennt von eventuell bereits erfasstem stderr.
     ProcessCapture {
+        cause: CaptureCause,
         message: String,
         stderr: String,
     },
@@ -90,17 +105,14 @@ pub enum Failure {
         offset: i32,
     },
     /// Anwendungseigener Fehlercode aus Fastra.
-    Internal(String),
-}
-impl From<String> for Failure {
-    fn from(message: String) -> Self {
-        Self::Internal(message)
-    }
-}
-impl From<&'static str> for Failure {
-    fn from(message: &'static str) -> Self {
-        Self::Internal(message.to_owned())
-    }
+    Internal(Cause),
+    /// Unveränderter Fehler des Betriebssystems oder einer externen Bibliothek.
+    System(String),
+    ResultFileLimit {
+        kind: ResultFileKind,
+        bytes: usize,
+    },
+    RuntimeSetup(String),
 }
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -118,20 +130,33 @@ impl std::fmt::Display for Failure {
             }
             Self::MissingStatus {
                 exit_code,
-                signal,
                 stderr,
             } => write!(
                 f,
-                "Tool4D did not write a status file. The selected engine project requires MacroRun.\nTool4D exit {exit_code:?}, signal {signal:?}: {stderr}"
+                "Tool4D did not write a status file. The selected engine project requires MacroRun.\nTool4D exit {exit_code:?}: {stderr}"
             ),
             Self::UnrecognizedStatus(line) => write!(f, "Unrecognized MacroRun status: {line}"),
-            Self::SandboxStderr(stderr) => write!(f, "Macro sandbox failed: {stderr}"),
-            Self::ProcessLaunch(message) => write!(f, "Macro process launch failed: {message}"),
-            Self::ProcessCapture { message, stderr } => {
+            Self::SandboxExit {exit_code, signal, stderr} => write!(f, "Macro sandbox failed (exit {exit_code:?}, signal {signal:?}): {stderr}"),
+            Self::ProcessLaunch { message, .. } => write!(f, "Macro process launch failed: {message}"),
+            Self::ProcessCapture {
+                cause,
+                message,
+                stderr,
+            } => {
+                let prefix = match cause {
+                    CaptureCause::Stdin if !message.starts_with("child stdin: ") => "child stdin: ",
+                    CaptureCause::Host if !message.starts_with("private host channel: ") => {
+                        "private host channel: "
+                    }
+                    _ => "",
+                };
                 if stderr.trim().is_empty() {
-                    write!(f, "Macro process capture failed: {message}")
+                    write!(f, "Macro process capture failed: {prefix}{message}")
                 } else {
-                    write!(f, "Macro process capture failed: {message}\n{stderr}")
+                    write!(
+                        f,
+                        "Macro process capture failed: {prefix}{message}\n{stderr}"
+                    )
                 }
             }
             Self::RuntimeAccess(detail) => write!(f, "Tool4D runtime access failed: {detail}"),
@@ -146,49 +171,65 @@ impl std::fmt::Display for Failure {
             Self::CoreRegex { code, offset } => {
                 write!(f, "Core regex error {code} at offset {offset}")
             }
-            Self::Internal(message) => write!(f, "{message}"),
+            Self::Internal(cause) => cause.fmt(f),
+            Self::System(detail) | Self::RuntimeSetup(detail) => f.write_str(detail),
+            Self::ResultFileLimit { kind, bytes } => {
+                let label = match kind {
+                    ResultFileKind::Status => "status",
+                    ResultFileKind::Output => "result",
+                };
+                write!(f, "Regular UTF-8 {label} up to {bytes} bytes required")
+            }
         }
     }
 }
 fn process_failure(error: process::Error, timeout_seconds: u64) -> Failure {
     match error {
         process::Error::TimedOut(_) => Failure::TimedOut(timeout_seconds),
-        process::Error::Cancelled(_) => Failure::Internal("MacroRun was cancelled".into()),
-        process::Error::OutputLimit(_) => {
-            Failure::Internal("MacroRun exceeded its process output limit and was stopped".into())
-        }
-        process::Error::Unavailable => Failure::Internal("Macro sandbox process unavailable".into()),
-        process::Error::InvalidPolicy => {
-            Failure::Internal("Macro sandbox invalid process policy".into())
-        }
-        process::Error::Launch(message) => Failure::ProcessLaunch(message),
-        process::Error::Capture { message, output } => Failure::ProcessCapture {
+        process::Error::Cancelled(_) => Failure::Internal(Cause::Cancelled),
+        process::Error::OutputLimit(_) => Failure::Internal(Cause::ProcessOutputLimit),
+        process::Error::Unavailable => Failure::Internal(Cause::Unavailable),
+        process::Error::InvalidPolicy => Failure::Internal(Cause::InvalidPolicy),
+        process::Error::Launch(message) => Failure::ProcessLaunch {
+            cause: LaunchCause::classify(&message),
             message,
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         },
+        process::Error::Capture { message, output } => {
+            let cause = CaptureCause::classify(&message);
+            let detail = match cause {
+                CaptureCause::Stdin => message.strip_prefix("child stdin: "),
+                CaptureCause::Host => message.strip_prefix("private host channel: "),
+                _ => None,
+            };
+            Failure::ProcessCapture {
+                cause,
+                message: detail.map(str::to_owned).unwrap_or(message),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            }
+        }
     }
 }
-fn worker_discovery_failure(error: process::Error, timeout_seconds: u64) -> Failure {
+fn worker_discovery_failure(error: process::Error) -> Failure {
     match error {
-        process::Error::TimedOut(_) => Failure::Internal("Worker discovery timed out".into()),
-        other => process_failure(other, timeout_seconds),
+        process::Error::TimedOut(_) => Failure::Internal(Cause::DiscoveryTimeout),
+        other => process_failure(other, 0),
     }
 }
 fn core_failure(error: fastra_core::Error) -> Failure {
     match error {
-        fastra_core::Error::Cancelled => Failure::Internal("MacroRun was cancelled".into()),
-        fastra_core::Error::Limit => Failure::Internal("Limit".into()),
-        fastra_core::Error::InvalidRange => Failure::Internal("InvalidRange".into()),
-        fastra_core::Error::Stale => Failure::Internal("CoreStale".into()),
-        fastra_core::Error::InvalidApproval => Failure::Internal("CoreInvalidApproval".into()),
+        fastra_core::Error::Cancelled => Failure::Internal(Cause::Cancelled),
+        fastra_core::Error::Limit => Failure::Internal(Cause::Limit),
+        fastra_core::Error::InvalidRange => Failure::Internal(Cause::InvalidRange),
+        fastra_core::Error::Stale => Failure::Internal(Cause::CoreStale),
+        fastra_core::Error::InvalidApproval => Failure::Internal(Cause::InvalidApproval),
         fastra_core::Error::Engine(code) => Failure::CoreEngine(code),
         fastra_core::Error::Regex { code, offset } => Failure::CoreRegex { code, offset },
     }
 }
 fn runtime_read_failure(error: runtime::Error) -> Failure {
     match error.kind {
-        runtime::ErrorKind::Cancelled => Failure::Internal("MacroRun was cancelled".into()),
-        runtime::ErrorKind::Limit => Failure::Internal("Limit".into()),
+        runtime::ErrorKind::Cancelled => Failure::Internal(Cause::Cancelled),
+        runtime::ErrorKind::Limit => Failure::Internal(Cause::Limit),
         runtime::ErrorKind::Stale => {
             let name = error
                 .detail
@@ -196,10 +237,14 @@ fn runtime_read_failure(error: runtime::Error) -> Failure {
                 .unwrap_or(&error.detail);
             Failure::RuntimeBindingChanged(name.to_owned())
         }
-        runtime::ErrorKind::Layout
-        | runtime::ErrorKind::Isolation
-        | runtime::ErrorKind::Unavailable => {
-            Failure::Internal(format!("{:?}: {}", error.kind, error.detail))
+        runtime::ErrorKind::Layout => match error.detail.as_str() {
+            "Runtime parent missing" => Failure::Internal(Cause::RuntimeParent),
+            "Runtime executable name" => Failure::Internal(Cause::RuntimeExecutable),
+            "Runtime binding has wrong file type" => Failure::Internal(Cause::RuntimeType),
+            _ => Failure::RuntimeSetup(error.detail),
+        },
+        runtime::ErrorKind::Isolation | runtime::ErrorKind::Unavailable => {
+            Failure::RuntimeSetup(error.detail)
         }
         _ => Failure::RuntimeAccess(error.detail),
     }
@@ -211,21 +256,21 @@ struct Envelope {
     token: String,
     result: Result<Outcome, Failure>,
 }
-fn check(cancel: &Cancellation) -> Result<(), String> {
-    cancel.check().map_err(|e| e.to_string())
+fn check(cancel: &Cancellation) -> Result<(), Failure> {
+    cancel.check().map_err(core_failure)
 }
-fn io(e: impl std::fmt::Display) -> String {
-    e.to_string()
+fn io(e: impl std::fmt::Display) -> Failure {
+    Failure::System(e.to_string())
 }
-fn validate(variant: &str, method: &str) -> Result<(), String> {
+fn validate(variant: &str, method: &str) -> Result<(), Failure> {
     if !VARIANTS.contains(&variant) {
-        return Err("Unsupported MacroRun variant".into());
+        return Err(Failure::Internal(Cause::UnsupportedVariant));
     }
     if method.is_empty() || method.len() > 1024 || method.contains(['|', '\0', '\r', '\n']) {
-        return Err("MacroRun method name must not contain |, NUL or a line break".into());
+        return Err(Failure::Internal(Cause::InvalidMethod));
     }
     if method == "00_DM_Info" || method.starts_with("Compiler_") {
-        return Err("00_DM_Info and Compiler_* methods are excluded from completion macros".into());
+        return Err(Failure::Internal(Cause::ExcludedMethod));
     }
     Ok(())
 }
@@ -235,13 +280,14 @@ fn arguments(
     output: &Path,
     variant: &str,
     method: &str,
-) -> Result<Vec<OsString>, String> {
+) -> Result<Vec<OsString>, Failure> {
     validate(variant, method)?;
-    let paths = [project, input, output].map(|p| p.to_str().ok_or("MacroRun paths must be UTF-8"));
+    let paths =
+        [project, input, output].map(|p| p.to_str().ok_or(Failure::Internal(Cause::PathEncoding)));
     let [project, input, output] = paths;
     let (project, input, output) = (project?, input?, output?);
     if [input, output].iter().any(|p| p.contains(['|', '\0'])) {
-        return Err("MacroRun input/output paths must not contain | or NUL".into());
+        return Err(Failure::Internal(Cause::PathDelimiter));
     }
     Ok(vec![
         "--project".into(),
@@ -256,35 +302,25 @@ fn arguments(
         format!("{input}|{output}|{variant}|{method}").into(),
     ])
 }
-fn interpret_detailed(status: Option<&str>, output: Option<String>) -> Result<Outcome, Failure> {
-    let line = status
-        .ok_or(
-            "Tool4D did not write a status file. The selected engine project requires MacroRun.",
-        )?
-        .trim();
+fn interpret_detailed(status: &str, output: Option<String>) -> Result<Outcome, Failure> {
+    let line = status.trim();
     if line == "OK" {
         return output
             .filter(|s| !s.is_empty())
             .map(Outcome::Changed)
-            .ok_or_else(|| {
-                Failure::Internal("Status OK, but result file is missing or empty".into())
-            });
+            .ok_or(Failure::Internal(Cause::MissingResult));
     }
     if line == "UNVERAENDERT" {
         return Ok(Outcome::Unchanged);
     }
     if let Some(detail) = line.strip_prefix("FEHLER") {
         return Err(if detail.trim().is_empty() {
-            Failure::Internal("MacroRun reported an error without details".into())
+            Failure::Internal(Cause::MissingErrorDetail)
         } else {
             Failure::External(detail.trim().into())
         });
     }
     Err(Failure::UnrecognizedStatus(line.into()))
-}
-#[cfg(test)]
-fn interpret(status: Option<&str>, output: Option<String>) -> Result<Outcome, String> {
-    interpret_detailed(status, output).map_err(|e| e.to_string())
 }
 fn finish_worker_process<F>(process: &process::Output, read_files: F) -> Result<Outcome, Failure>
 where
@@ -297,16 +333,19 @@ where
         });
     }
     let (status, output) = read_files()?;
-    if status.is_none() {
+    let Some(status) = status else {
         return Err(Failure::MissingStatus {
             exit_code: process.exit_code,
-            signal: process.signal,
             stderr: String::from_utf8_lossy(&process.stderr).into_owned(),
         });
-    }
-    interpret_detailed(status.as_deref(), output)
+    };
+    interpret_detailed(&status, output)
 }
-fn bounded_file(path: &Path, limit: usize) -> Result<Option<String>, String> {
+fn bounded_file(
+    path: &Path,
+    kind: ResultFileKind,
+    limit: usize,
+) -> Result<Option<String>, Failure> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = match fs::OpenOptions::new()
         .read(true)
@@ -319,7 +358,7 @@ fn bounded_file(path: &Path, limit: usize) -> Result<Option<String>, String> {
     };
     let meta = file.metadata().map_err(io)?;
     if !meta.is_file() || meta.len() > limit as u64 {
-        return Err(format!("Regular UTF-8 result up to {limit} bytes required"));
+        return Err(Failure::ResultFileLimit { kind, bytes: limit });
     }
     let mut bytes = Vec::new();
     (&mut file)
@@ -327,18 +366,18 @@ fn bounded_file(path: &Path, limit: usize) -> Result<Option<String>, String> {
         .read_to_end(&mut bytes)
         .map_err(io)?;
     if bytes.len() > limit || bytes.len() != meta.len() as usize {
-        return Err("Result changed during bounded read".into());
+        return Err(Failure::Internal(Cause::ResultChanged));
     }
     String::from_utf8(bytes)
         .map(|s| Some(s.strip_prefix('\u{feff}').unwrap_or(&s).to_owned()))
-        .map_err(|_| "MacroRun result is not valid UTF-8".into())
+        .map_err(|_| Failure::Internal(Cause::ResultEncoding))
 }
 // FIFO statt eines blockierenden Mutex: wartende Fenster können ihren Auftrag abbrechen.
 static QUEUE: OnceLock<(Mutex<std::collections::VecDeque<u64>>, Condvar)> = OnceLock::new();
 static NEXT: AtomicU64 = AtomicU64::new(1);
 struct Slot(u64);
 impl Slot {
-    fn acquire(cancel: &Cancellation) -> Result<Self, String> {
+    fn acquire(cancel: &Cancellation) -> Result<Self, Failure> {
         let (mutex, wake) = QUEUE.get_or_init(Default::default);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let mut queue = mutex.lock().map_err(io)?;
@@ -383,15 +422,13 @@ pub fn execute_detailed(query: Query<'_>) -> Result<Outcome, Failure> {
     validate(query.variant, query.method)?;
     check(query.cancel)?;
     if query.original.len() > SOURCE_LIMIT {
-        return Err("MacroRun source limit: 4 MiB".into());
+        return Err(Failure::Internal(Cause::SourceLimit));
     }
     let _slot = Slot::acquire(query.cancel)?;
-    let verify = || -> Result<(), String> {
+    let verify = || -> Result<(), Failure> {
         check(query.cancel)?;
         if !(query.should_start)() {
-            return Err(
-                "Document, selection, path, window or project changed before MacroRun start".into(),
-            );
+            return Err(Failure::Internal(Cause::ChangedBeforeStart));
         }
         Ok(())
     };
@@ -435,7 +472,7 @@ pub fn execute_detailed(query: Query<'_>) -> Result<Outcome, Failure> {
         Outcome::Changed(text) => {
             let text = text.replace("\r\n", "\n").replace('\r', "\n");
             if text.len() > four_d::MAX_SOURCE_BYTES {
-                return Err("MacroRun retokenize source limit: 4 MiB".into());
+                return Err(Failure::Internal(Cause::RetokenizeLimit));
             }
             let result = four_d::retokenize(
                 &text,
