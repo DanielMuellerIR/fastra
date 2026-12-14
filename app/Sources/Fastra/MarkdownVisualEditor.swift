@@ -325,6 +325,7 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
     var style = ""
     private(set) var documentURL: URL?
     var pasteboard: NSPasteboard = .general
+    var openSystemURL: (URL) -> Bool = { NSWorkspace.shared.open($0) }
     var clipboardQueue = DispatchQueue.global(qos: .userInitiated)
     var imageIOQueue = MarkdownImageUndoSideEffect.ioQueue
     var imageRemovalHooks = MarkdownImageRemoval.Hooks()
@@ -1115,6 +1116,12 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
                     )
                 }
             }
+        case "linkMenu":
+            guard ready, workspace.activeTabID == tabID, let web,
+                  let href = body["href"] as? String, !href.isEmpty,
+                  let x = body["x"] as? Double, let y = body["y"] as? Double else { return }
+            let menu = linkMenu(href)
+            menu.popUp(positioning: nil, at: NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y), in: web)
         case "imageMenu":
             guard let web, let x = body["x"] as? Double, let y = body["y"] as? Double else { return }
             let menu = NSMenu()
@@ -1806,6 +1813,53 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
                     }
                 }
             }
+        }
+    }
+
+    func linkMenu(_ href: String) -> NSMenu {
+        let menu = NSMenu()
+        func add(_ title: String, _ action: Selector, _ target: Any) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = target
+        }
+        if MarkdownHTMLWhitelist.isSafeLink(href),
+           href.rangeOfCharacter(from: .controlCharacters) == nil {
+            if let url = URL(string: href), let scheme = url.scheme?.lowercased(),
+               ["http", "https"].contains(scheme), url.host?.isEmpty == false {
+                add(L10n.string("Im Standardbrowser öffnen"), #selector(openExternalLink), url)
+            } else if href.lowercased().hasPrefix("mailto:"), let url = URL(string: href), !url.path.isEmpty {
+                add(L10n.string("Im Mailprogramm öffnen"), #selector(openExternalLink), url)
+            } else if !href.hasPrefix("#"),
+                      case let .local(url?, _) = MarkdownReferences.destination(href, documentURL: documentURL),
+                      MarkdownReferences.markdownExtensions.contains(url.pathExtension.lowercased()) {
+                add(L10n.string("Als separate Datei öffnen"), #selector(openMarkdownLink), url)
+            }
+        }
+        add(L10n.string("Link kopieren"), #selector(copyLink), href)
+        return menu
+    }
+
+    @objc private func copyLink(_ item: NSMenuItem) {
+        guard let href = item.representedObject as? String else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(href, forType: .string)
+    }
+
+    @objc private func openExternalLink(_ item: NSMenuItem) {
+        guard let url = item.representedObject as? URL else { return }
+        if !openSystemURL(url) {
+            workspace?.saveSafetyWarningHandler(L10n.string("Link konnte nicht geöffnet werden"), url.absoluteString)
+        }
+    }
+
+    @objc private func openMarkdownLink(_ item: NSMenuItem) {
+        guard let url = item.representedObject as? URL, let workspace else { return }
+        let origin = documentURL
+        synchronize { [weak self] success in
+            guard success, let self, self.documentIdentityMatches,
+                  self.tabID == workspace.activeTabID, self.documentURL == origin else { return }
+            workspace.loadFile(at: url)
         }
     }
 

@@ -838,7 +838,9 @@ zählen in ihrer aktuellen Fassung. Der Bericht ist eine datierte Momentaufnahme
 **Erneut prüfen** liest externe Änderungen neu.
 
 
-Vorschau und WYSIWYG zeigen Fließtext in einer zentrierten Lesespalte. Breite Tabellen dürfen darüber hinausgehen und besitzen bei Bedarf einen eigenen horizontalen Rollbalken; die übrige Seite bleibt an ihrer Position.
+Im visuellen Schreibmodus beginnen Überschriften, Text und Tabellen am selben linken Rand. Breite Tabellen lassen sich bei Bedarf horizontal scrollen. Die separate Vorschau behält ihre zentrierte Lesespalte.
+
+Klicke mit der rechten Maustaste auf einen Link im visuellen Schreibmodus. **Im Standardbrowser öffnen** öffnet eine Webadresse. Bei einer E-Mail-Adresse startet **Im Mailprogramm öffnen** das Standardprogramm. **Als separate Datei öffnen** öffnet eine verlinkte Markdown-Datei in einem eigenen Tab desselben Fensters oder aktiviert ihren vorhandenen Tab. Relative Pfade beziehen sich auf den Ordner der gespeicherten Datei. Ein Abschnitt hinter `#` wird dabei nicht angesprungen. **Link kopieren** übernimmt die Adresse einschließlich eines solchen Abschnitts.
 
 Über jedem Codeblock steht ein Kopierknopf. Er kopiert den dargestellten Code als Klartext, einschließlich Leerzeichen und Zeilenumbrüchen, ohne Markdown-Zäune oder Syntaxfarben. Mit Tastaturfokus lässt sich der Knopf per Leertaste auslösen; ein Häkchen bestätigt die Kopie. Quelle und Rückgängig-Verlauf bleiben unverändert. Im Ausdruck fehlen die Knöpfe.
 

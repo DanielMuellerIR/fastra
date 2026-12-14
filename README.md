@@ -224,7 +224,7 @@ and support bounded JSON import/export.
 
 ## Markdown that stays local
 
-Preview and WYSIWYG use a centered reading column. Wide tables can use more space and scroll horizontally within the table. Each code block has a Copy Code button that copies plain code without Markdown fences; the buttons are omitted when printing.
+In visual editing mode, headings, text and tables share the same left edge. Wide tables scroll horizontally when needed. The separate preview keeps its centered reading column. Each code block has a Copy Code button that copies plain code without Markdown fences; the buttons are omitted when printing.
 
 Markdown can also be edited in a WYSIWYG view with no visible source. Choose your default on first opening; change it in Settings or switch the current document with the button beside Text/Hex (⌃⇧⌘M). Save As copies only referenced local images; newly added images receive short filenames.
 

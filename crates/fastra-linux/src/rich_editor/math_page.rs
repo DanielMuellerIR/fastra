@@ -111,7 +111,7 @@ pub(super) fn page(
                 }
                 Event::Html(_) => true,
                 Event::InlineHtml(raw) => !safe_inline(raw),
-                Event::Start(Tag::Link { dest_url, .. }) => !safe_link(dest_url),
+                Event::Start(Tag::Link { dest_url, .. }) => !links::renderable(dest_url),
                 Event::Start(Tag::Image { dest_url, .. }) => {
                     images.is_none_or(|s| !s.0.contains_key(dest_url.as_ref()))
                 }

@@ -33,6 +33,7 @@ mod asset_gui_transfer;
 mod asset_gui_drop;
 mod viewport;
 mod navigation;
+mod links;
 pub(crate) mod mode;
 mod find;
 pub(crate) mod snippet;
@@ -263,7 +264,7 @@ fn page_images(source:&str,session:&str,dark:bool,de:bool,image_sources:Option<&
         protected |= match &event {
             Event::Html(_) => true,
             Event::InlineHtml(raw) => !safe_inline(raw),
-            Event::Start(Tag::Link { dest_url, .. }) => !safe_link(dest_url),
+            Event::Start(Tag::Link { dest_url, .. }) => !links::renderable(dest_url),
             Event::Start(Tag::Image{dest_url,..})=>image_sources.is_none_or(|sources|!sources.0.contains_key(dest_url.as_ref())),
             Event::Start(Tag::FootnoteDefinition(_)) => { true }
             Event::InlineMath(_) | Event::DisplayMath(_) | Event::FootnoteReference(_) => true,
@@ -388,6 +389,7 @@ pub struct RichEditor {
     failed: Cell<bool>,
     operation: Cell<u64>,
     clipboard_request: Cell<u64>,
+    link_request: RefCell<Option<markdown::external_links::Request>>,
     clipboard_busy: Cell<bool>,
     images:Rc<RefCell<images::Cache>>,
     staged_images:Rc<RefCell<Option<(u64, images::Cache)>>>,
@@ -528,6 +530,7 @@ impl RichEditor {
             failed: Cell::new(false),
             operation: Cell::new(0),
             clipboard_request: Cell::new(0),
+            link_request: RefCell::new(None),
             clipboard_busy: Cell::new(false),
             images:image_cache.clone(),staged_images:staged_cache,image_cancel:image_cancel.clone(),assets:Rc::new(RefCell::new(asset_ui::State::default())),
         });
@@ -614,7 +617,7 @@ impl RichEditor {
         link_box.append(&url);
         let insert = gtk::Button::with_label(ui.lang.text("Link einfügen", "Insert link"));
         let weak = Rc::downgrade(&editor);
-        insert.connect_clicked(move |_|{if let Some(editor)=weak.upgrade(){let value=url.text();if safe_link(&value){editor.command_value("link",json!(value.as_str()));}else{editor.status.set_text(editor.text("Nur HTTP(S)- oder Mailto-Adresse oder interner #-Verweis. Externes Öffnen bleibt gesperrt.","Only HTTP(S) or mailto addresses or internal # references. External navigation stays blocked."));}}});
+        insert.connect_clicked(move |_|{if let Some(editor)=weak.upgrade(){let value=url.text();if safe_link(&value){editor.command_value("link",json!(value.as_str()));}else{editor.status.set_text(editor.text("Nur HTTP(S)- oder Mailto-Adresse oder interner #-Verweis.","Only HTTP(S) or mailto addresses or internal # references."));}}});
         link_box.append(&insert);
         link_popover.set_child(Some(&link_box));
         link_menu.set_popover(Some(&link_popover));
@@ -774,6 +777,7 @@ impl RichEditor {
             return;
         }
         match value["kind"].as_str() {
+            Some("linkMenu") => self.link_menu(&value),
             Some("linuxPaste") => if let Some(bookmark) = value["bookmark"].as_str() { self.paste(bookmark.to_owned(), value["plain"].as_bool().unwrap_or(false)); },
             Some("clipboardError") => self.clipboard_error(value["reason"].as_str().unwrap_or("format")),
             Some("outlinePosition") => {

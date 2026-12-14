@@ -242,7 +242,7 @@ bleiben lokal und unterstützen begrenzten JSON-Import/-Export.
 
 ## Markdown bleibt lokal
 
-Vorschau und WYSIWYG verwenden eine zentrierte Lesespalte. Breite Tabellen dürfen mehr Platz nutzen und lassen sich innerhalb der Tabelle horizontal scrollen. Jeder Codeblock besitzt einen Kopierknopf für reinen Code ohne Markdown-Zäune; im Ausdruck erscheinen die Knöpfe nicht.
+Im visuellen Schreibmodus beginnen Überschriften, Text und Tabellen am selben linken Rand. Breite Tabellen lassen sich bei Bedarf horizontal scrollen. Die separate Vorschau behält ihre zentrierte Lesespalte. Jeder Codeblock besitzt einen Kopierknopf für reinen Code ohne Markdown-Zäune; im Ausdruck erscheinen die Knöpfe nicht.
 
 Markdown lässt sich auch im WYSIWYG-Modus ohne sichtbaren Quelltext bearbeiten. Beim ersten Öffnen wählst du den Standard; später änderst du ihn in den Einstellungen oder wechselst das aktuelle Dokument mit dem Button neben Text/Hex (⌃⇧⌘M). Speichern unter kopiert nur verwendete lokale Bilder; neue Bilder erhalten kurze Dateinamen.
 

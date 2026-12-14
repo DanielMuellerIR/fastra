@@ -3,3 +3,9 @@
 .math-source{white-space:pre-wrap}.math-source-notice{display:block;color:var(--secondary);font-size:.85em;margin:.2em 0 .5em}
 
 pre.mermaid-error::before,.mermaid-render.mermaid-error::before{content:attr(data-error);display:block;margin-bottom:.55em;color:var(--secondary)}
+@media screen {
+  #fastra-visual > * { max-width:650px; margin-inline:0; box-sizing:border-box }
+  #fastra-visual > :is(table,:has(table)) { max-width:100% }
+  #fastra-visual table { display:block; width:max-content; max-width:100%; overflow-x:auto; margin-inline:0 }
+  #fastra-visual th:not([align]) { text-align:left }
+}

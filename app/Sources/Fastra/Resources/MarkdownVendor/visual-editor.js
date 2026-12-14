@@ -19107,6 +19107,14 @@ $$`;
             return false;
           },
           contextmenu(_view, event) {
+            const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
+            const link = target?.closest?.("a[href]");
+            if (link && !target.closest("img")) {
+              const href = link.getAttribute("href");
+              event.preventDefault();
+              if (href && !fenced) postMessage({ kind: "linkMenu", session, href, x: event.clientX, y: event.clientY });
+              return true;
+            }
             const pos = imageNodePosition(event.target);
             if (pos === null || fenced) return false;
             event.preventDefault();

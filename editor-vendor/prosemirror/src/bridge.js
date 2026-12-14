@@ -885,6 +885,16 @@ export function installFastraVisualBridge() {
           return false;
         },
         contextmenu(_view, event) {
+          // Das DOM löst relative Ziele gegen die interne WebView-Adresse auf.
+          // Nur das unveränderte Attribut gehört zum Markdown-Dokument.
+          const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
+          const link = target?.closest?.('a[href]');
+          if (link && !target.closest('img')) {
+            const href = link.getAttribute('href');
+            event.preventDefault();
+            if (href && !fenced) postMessage({ kind: 'linkMenu', session, href, x: event.clientX, y: event.clientY });
+            return true;
+          }
           const pos = imageNodePosition(event.target);
           if (pos === null || fenced) return false;
           event.preventDefault();

@@ -782,7 +782,9 @@ their current contents. Reports are dated snapshots; **Check Again** reads exter
 changes anew.
 
 
-Preview and WYSIWYG show prose in a centered reading column. Wide tables may extend beyond it and get their own horizontal scrollbar when needed; the rest of the page stays in place.
+In visual editing mode, headings, text and tables share the same left edge. Wide tables scroll horizontally when needed. The separate preview keeps its centered reading column.
+
+Right-click a link in visual editing mode. **Open in Default Browser** opens a web address. **Open in Mail App** starts your default email app. **Open as Separate File** opens a linked Markdown file in its own tab in the same window or selects its existing tab. Relative paths start in the saved document’s folder. Opening a file does not jump to the section after `#`. **Copy Link** copies the address including any section fragment.
 
 A Copy Code button appears above each code block. It copies the displayed code as plain text, including spaces and line breaks, without Markdown fences or syntax colors. Press Space when the button has keyboard focus; a checkmark confirms the copy. The source and undo history stay unchanged. The buttons are omitted when printing.
 

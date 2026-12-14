@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc};
 mod portal;
 use webkit6::prelude::*;
 
-pub(super) fn allowed_uri(value: &str) -> bool {
+pub(crate) fn allowed_uri(value: &str) -> bool {
     if value.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
         return false;
     }
@@ -20,7 +20,7 @@ pub(super) fn allowed_uri(value: &str) -> bool {
 }
 
 pub(super) fn install(preview: &Rc<MarkdownView>) {
-    let pending = Rc::new(RefCell::new(None::<portal::Pending>));
+    let pending = Rc::new(RefCell::new(None::<Request>));
     let pending_unmap = pending.clone();
     preview.view.connect_unmap(move |_| {
         pending_unmap.borrow_mut().take();
@@ -67,56 +67,68 @@ pub(super) fn install(preview: &Rc<MarkdownView>) {
             if preview.rendered.borrow().is_none() {
                 return true;
             }
-            // Der optionale Startvertrag wurde bereits vor GTK validiert.
-            if std::env::var("FASTRA_NATIVE_RUNTIME").as_deref() == Ok("1") {
-                pending.borrow_mut().take();
-                let alive = Rc::downgrade(&preview);
-                let weak = Rc::downgrade(&preview);
-                let request = portal::open(
-                    &uri,
-                    move || {
-                        alive.upgrade().is_some_and(|preview| {
-                            preview.generation.get() == generation
-                                && preview.visible.get()
-                                && preview.view.is_mapped()
-                        })
-                    },
-                    move |result| {
-                        if let (Err(error), Some(preview)) = (result, weak.upgrade()) {
-                            if preview.generation.get() == generation && preview.visible.get() {
-                                let german = Language::from_environment().0;
-                                preview.status.set_text(&error.message(german));
-                            }
-                        }
-                    },
-                );
-                *pending.borrow_mut() = Some(request);
-                return true;
-            }
-            let context = gtk::gdk::Display::default().map(|display| display.app_launch_context());
             let weak = Rc::downgrade(&preview);
-            gio::AppInfo::launch_default_for_uri_async(
-                &uri,
-                context.as_ref(),
-                gio::Cancellable::NONE,
-                move |result| {
-                    if let (Err(error), Some(preview)) = (result, weak.upgrade()) {
-                        if preview.generation.get() == generation && preview.visible.get() {
-                            let german = Language::from_environment().0;
-                            preview.status.set_text(&format!(
-                                "{}: {error}",
-                                if german {
-                                    "Link konnte nicht geöffnet werden"
-                                } else {
-                                    "Could not open link"
-                                }
-                            ));
-                        }
-                    }
-                },
-            );
+            pending.borrow_mut().take();
+            *pending.borrow_mut() = launch(&uri, &preview.status, move || {
+                weak.upgrade().is_some_and(|preview| {
+                    preview.generation.get() == generation
+                        && preview.visible.get()
+                        && preview.view.is_mapped()
+                })
+            });
             true
         });
+}
+
+pub(crate) struct Request {
+    _pending: portal::Pending,
+}
+
+pub(crate) fn launch(
+    uri: &str,
+    status: &gtk::Label,
+    alive: impl Fn() -> bool + 'static,
+) -> Option<Request> {
+    if !allowed_uri(uri) {
+        return None;
+    }
+    let german = Language::from_environment().0;
+    let label = status.downgrade();
+    let alive = Rc::new(alive);
+    if std::env::var("FASTRA_NATIVE_RUNTIME").as_deref() == Ok("1") {
+        let check = alive.clone();
+        let request = portal::open(
+            uri,
+            move || check(),
+            move |result| {
+                if let (Err(error), Some(label)) = (result, label.upgrade()) {
+                    if alive() {
+                        label.set_text(&error.message(german));
+                    }
+                }
+            },
+        );
+        return Some(Request { _pending: request });
+    }
+    let context = gtk::gdk::Display::default().map(|display| display.app_launch_context());
+    gio::AppInfo::launch_default_for_uri_async(
+        uri,
+        context.as_ref(),
+        gio::Cancellable::NONE,
+        move |result| {
+            if let (Err(error), Some(label)) = (result, label.upgrade()) {
+                if alive() {
+                    let message = if german {
+                        "Link konnte nicht geöffnet werden"
+                    } else {
+                        "Could not open link"
+                    };
+                    label.set_text(&format!("{message}: {error}"));
+                }
+            }
+        },
+    );
+    None
 }
 
 #[cfg(test)]

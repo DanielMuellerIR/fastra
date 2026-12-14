@@ -294,7 +294,7 @@ impl Check<'_> {
         Ok(self.anchor(anchor, index))
     }
 }
-fn markdown(path: &Path) -> bool {
+pub(super) fn markdown(path: &Path) -> bool {
     path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
         matches!(
             s.to_ascii_lowercase().as_str(),

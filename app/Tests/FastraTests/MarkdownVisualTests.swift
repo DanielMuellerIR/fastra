@@ -2539,6 +2539,57 @@ struct MarkdownVisualTests {
         return try await editor(in: workspace, tab: tab, darkMode: false)
     }
 
+    @Test("Rechtsklick auf Tabellenlinks kopiert die Adresse und öffnet Markdown im selben Fenster")
+    @MainActor
+    func linkContextMenu() async throws {
+        let directory = testTemporaryDirectory().appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = directory.appendingPathComponent("Ziel 1.md")
+        try "# Ziel\n".write(to: target, atomically: true, encoding: .utf8)
+        let href = "https://example.org/a?q=1&b=2#ziel"
+        let source = "| Titel | Link |\n| --- | ---: |\n| [**Web**](\(href)) | [Datei](Ziel%201.md#ziel) |\n"
+        let (workspace, coordinator, web, window) = try await editor(source, documentURL: directory.appendingPathComponent("Start.md"))
+        defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close() }
+        let intercepted = try await web.evaluateJavaScript("""
+            (() => {
+              const handler = window.webkit.messageHandlers.visualMarkdown;
+              const original = handler.postMessage;
+              handler.postMessage = message => { window.linkRequest = message; };
+              try {
+                const node = document.querySelector('td a strong, td strong a');
+                return [node, node.firstChild].map(target => {
+                  window.linkRequest = null;
+                  return !target.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}))
+                    && window.linkRequest?.kind === 'linkMenu' && window.linkRequest.href;
+                });
+              } finally { handler.postMessage = original; }
+            })()
+            """)
+        #expect(intercepted as? [String] == [href, href])
+        let webMenu = coordinator.linkMenu(href)
+        try #require(webMenu.items.count == 2)
+        var opened: URL?
+        coordinator.openSystemURL = { opened = $0; return true }
+        webMenu.performActionForItem(at: 0)
+        #expect(opened?.absoluteString == href)
+        let mail = coordinator.linkMenu("mailto:test@example.org")
+        try #require(mail.items.count == 2)
+        mail.performActionForItem(at: 0)
+        #expect(opened?.absoluteString == "mailto:test@example.org")
+        webMenu.performActionForItem(at: 1)
+        #expect(coordinator.pasteboard.string(forType: .string) == href)
+        for blocked in ["javascript:x", "//example.org/x.md", "image.png", "#ziel", "file://host/a.md"] {
+            #expect(coordinator.linkMenu(blocked).items.count == 1)
+        }
+        let local = coordinator.linkMenu("Ziel%201.md#ziel")
+        try #require(local.items.count == 2)
+        local.performActionForItem(at: 0)
+        try #require(await waitUntil { workspace.activeTab?.url?.canonicalFileURL == target.canonicalFileURL })
+        #expect(workspace.tabs.count == 2)
+        #expect(workspace.tabs.first?.content == source)
+    }
+
     @Test("Fenstertransfer sichert aktuelle visuelle Markdown-Eingaben beider Fenster im Modell")
     @MainActor
     func transferBetweenVisualEditors() async throws {

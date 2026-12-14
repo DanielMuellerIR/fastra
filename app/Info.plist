@@ -79,9 +79,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.243.78</string>
+	<string>1.243.79</string>
 	<key>CFBundleVersion</key>
-	<string>624</string>
+	<string>625</string>
 	<key>FastraVersionDate</key>
 	<string>2026-12-14</string>
 	<key>LSApplicationCategoryType</key>

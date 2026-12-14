@@ -1752,6 +1752,11 @@
 "Einen Link für den ausgewählten Text einfügen." = "Insert a link for selected text.";
 "Einfügen abgebrochen" = "Insertion Cancelled";
 "Im WYSIWYG-Modus arbeitest du direkt in der formatierten Ansicht, ohne Markdown-Kürzel zu sehen. Im Quelltext-Modus stehen Text und Vorschau nebeneinander." = "In WYSIWYG mode you work directly in the formatted view without seeing Markdown syntax. In source mode, text and preview appear side by side.";
+"Im Standardbrowser öffnen" = "Open in Default Browser";
+"Im Mailprogramm öffnen" = "Open in Mail App";
+"Als separate Datei öffnen" = "Open as Separate File";
+"Link kopieren" = "Copy Link";
+"Link konnte nicht geöffnet werden" = "Could not open link";
 "Link einfügen" = "Insert Link";
 "Markdown im WYSIWYG-Modus bearbeiten" = "Edit Markdown in WYSIWYG mode";
 "Markdown-Ansicht konnte nicht gestartet werden" = "Markdown View Could Not Start";

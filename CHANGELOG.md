@@ -7,6 +7,13 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.79] — 2026-12-14
+
+### Behoben
+
+- **Visueller Markdown-Editor (macOS und Linux).** Tabellen beginnen am linken Textrand. Spaltenköpfe ohne eigene Ausrichtung stehen links. Breite Tabellen nutzen weiterhin den verfügbaren Platz und scrollen bei Bedarf horizontal.
+- **Linkmenü im visuellen Editor.** Per Rechtsklick lassen sich Webadressen im Standardbrowser, E-Mail-Adressen im Mailprogramm und lokale Markdown-Dateien in einem eigenen Tab öffnen. „Link kopieren“ kopiert das Ziel. Der wirkungslose Download-Befehl entfällt.
+
 ## [v1.243.78] — 2026-12-14
 
 ### Behoben

@@ -21154,6 +21154,17 @@ enum SelfTest {
                             let n = metrics.prefix(9).compactMap { ($0 as? NSNumber)?.doubleValue }
                             try require(n.count == 9 && n[4] <= n[5] + 1 && n[6] >= 26 && n[7] >= 26, "Seite oder Kopierknopf überschreitet Layout")
                             if wide { try require(n[0] < n[5] - 50 && n[1] > n[0] + 50, "Lesespalte oder Tabellen-Ausbruch fehlt") }
+                            if visual {
+                                let aligned = try await web.evaluateJavaScript("""
+                                    (() => {
+                                      const left = selector => document.querySelector(selector).getBoundingClientRect().left;
+                                      return Math.abs(left('p') - left('table')) < 1 &&
+                                        Math.abs(left('h1') - left('table')) < 1 &&
+                                        getComputedStyle(document.querySelector('th')).textAlign === 'left';
+                                    })()
+                                    """)
+                                try require(aligned as? Bool == true, "Tabelle und Text beginnen nicht linksbündig")
+                            }
                             try require(n[2] > n[3] + 100, "Breite Tabelle ist nicht horizontal erreichbar")
                             let name = mode + "-" + (dark ? "dark" : "light") + "-" + (wide ? "wide" : "minimum")
                             await capture(name)

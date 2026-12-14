@@ -9,6 +9,8 @@ enum MarkdownPresentation {
       }
       body > table, body > :has(table), #fastra-visual > table, #fastra-visual > :has(table) { max-width: 100%; }
       table { display: block; width: max-content; max-width: 100%; overflow-x: auto; margin-inline: auto; }
+      #fastra-visual > *, #fastra-visual table { margin-inline: 0; }
+      #fastra-visual th:not([align]) { text-align: left; }
       pre { overflow-x: auto; box-sizing: border-box; }
       pre:has(> code) { padding-top: 2.7em; }
     }
