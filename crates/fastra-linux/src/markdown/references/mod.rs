@@ -8,10 +8,20 @@ mod jump;
 pub(crate) use view::show;
 
 pub(crate) fn markdown_target(raw: &str, document: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
-    if raw.starts_with('#') || raw.to_ascii_lowercase().starts_with("file:") || raw.chars().any(char::is_control) {
+    if raw.chars().any(char::is_control) {
         return None;
     }
-    match parser::destination(raw, document) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+        return None;
+    }
+    // Ein Doppelpunkt vor `/`, `?` oder `#` bezeichnet ein URI-Schema und keinen relativen Dateipfad.
+    if let Some((before_colon, _)) = trimmed.split_once(':') {
+        if !before_colon.contains(['/', '?', '#']) {
+            return None;
+        }
+    }
+    match parser::destination(trimmed, document) {
         parser::Destination::Local(Some(path), _) if check::markdown(&path) => Some(path),
         _ => None,
     }

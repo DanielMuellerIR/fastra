@@ -1117,7 +1117,7 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
                 }
             }
         case "linkMenu":
-            guard ready, workspace.activeTabID == tabID, let web,
+            guard ready, workspace.activeTabID == tabID, workspace.visualMarkdownEditor === self, let web,
                   let href = body["href"] as? String, !href.isEmpty,
                   let x = body["x"] as? Double, let y = body["y"] as? Double else { return }
             let menu = linkMenu(href)
@@ -1541,9 +1541,12 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
             alert.window.initialFirstResponder = field
             alert.addButton(withTitle: L10n.string("Einfügen"))
             alert.addButton(withTitle: L10n.string("Abbrechen"))
-            guard alert.runModal() == .alertFirstButtonReturn,
-                  MarkdownHTMLWhitelist.isSafeLink(field.stringValue) else { return }
-            value = field.stringValue
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            let rawLink = field.stringValue
+            let link = rawLink.trimmingCharacters(in: .whitespaces)
+            guard rawLink.rangeOfCharacter(from: .controlCharacters) == nil,
+                  MarkdownHTMLWhitelist.isSafeLink(link) else { return }
+            value = link
         } else if command == .insertTable {
             guard let configuration = MarkdownAssist.promptForTable() else { return }
             value = ["rows": configuration.header ? 2 : 3, "columns": configuration.columns]
@@ -1823,15 +1826,20 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
             item.target = self
             item.representedObject = target
         }
-        if MarkdownHTMLWhitelist.isSafeLink(href),
+        let trimmed = href.trimmingCharacters(in: .whitespaces)
+        if MarkdownHTMLWhitelist.isSafeLink(trimmed),
            href.rangeOfCharacter(from: .controlCharacters) == nil {
-            if let url = URL(string: href), let scheme = url.scheme?.lowercased(),
+            // Ein Doppelpunkt vor `/`, `?` oder `#` kennzeichnet ein URI-Schema und darf nie lokal aufgelöst werden.
+            let hasScheme = trimmed.firstIndex(of: ":").map { colon in
+                !trimmed[..<colon].contains(where: { $0 == "/" || $0 == "?" || $0 == "#" })
+            } ?? false
+            if let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
                ["http", "https"].contains(scheme), url.host?.isEmpty == false {
                 add(L10n.string("Im Standardbrowser öffnen"), #selector(openExternalLink), url)
-            } else if href.lowercased().hasPrefix("mailto:"), let url = URL(string: href), !url.path.isEmpty {
+            } else if trimmed.lowercased().hasPrefix("mailto:"), let url = URL(string: trimmed), !url.path.isEmpty {
                 add(L10n.string("Im Mailprogramm öffnen"), #selector(openExternalLink), url)
-            } else if !href.hasPrefix("#"),
-                      case let .local(url?, _) = MarkdownReferences.destination(href, documentURL: documentURL),
+            } else if !hasScheme, !trimmed.hasPrefix("#"),
+                      case let .local(url?, _) = MarkdownReferences.destination(trimmed, documentURL: documentURL),
                       MarkdownReferences.markdownExtensions.contains(url.pathExtension.lowercased()) {
                 add(L10n.string("Als separate Datei öffnen"), #selector(openMarkdownLink), url)
             }

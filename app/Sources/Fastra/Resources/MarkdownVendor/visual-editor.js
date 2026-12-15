@@ -18422,12 +18422,13 @@ $$`;
     let lastTableContext = null;
     let lastReportedTableKey = null;
     let selectingWithMouse = false;
+    let mouseDragGestureId = 0;
     let mouseDragAnchor = null;
     let mouseDragStart = null;
     let mouseDragLast = null;
     let mouseDragMoved = false;
     let mouseDragHadButtons = false;
-    let mouseDragDidEdgeScroll = false;
+    let mouseDragTookOver = false;
     let dragAutoScrollFrame = null;
     let dragAutoScrollLastTime = 0;
     let lastPointerDown = null;
@@ -18946,11 +18947,14 @@ $$`;
       domObserverPausedForOversizedTable = false;
       lastEditableProp = null;
       lastReportedTableKey = null;
+      mouseDragGestureId++;
+      selectingWithMouse = false;
       mouseDragAnchor = null;
       mouseDragStart = null;
       mouseDragLast = null;
       mouseDragMoved = false;
-      mouseDragDidEdgeScroll = false;
+      mouseDragHadButtons = false;
+      mouseDragTookOver = false;
       stopDragAutoScroll();
       if (view) {
         tables?.destroy?.();
@@ -19109,18 +19113,27 @@ $$`;
           contextmenu(_view, event) {
             const target = event.target?.nodeType === 3 ? event.target.parentElement : event.target;
             const link = target?.closest?.("a[href]");
-            if (link && !target.closest("img")) {
+            const pos = imageNodePosition(target);
+            if (pos !== null) {
+              if (fenced) {
+                if (link) {
+                  event.preventDefault();
+                  return true;
+                }
+                return false;
+              }
+              event.preventDefault();
+              applyTransaction2(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)));
+              postMessage({ kind: "imageMenu", session, x: event.clientX, y: event.clientY });
+              return true;
+            }
+            if (link) {
               const href = link.getAttribute("href");
               event.preventDefault();
               if (href && !fenced) postMessage({ kind: "linkMenu", session, href, x: event.clientX, y: event.clientY });
               return true;
             }
-            const pos = imageNodePosition(event.target);
-            if (pos === null || fenced) return false;
-            event.preventDefault();
-            applyTransaction2(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos)));
-            postMessage({ kind: "imageMenu", session, x: event.clientX, y: event.clientY });
-            return true;
+            return false;
           },
           click(_view, event) {
             if (fenced) {
@@ -19447,75 +19460,216 @@ $$`;
       }
       dragAutoScrollLastTime = 0;
     }
-    function contentColumnX(rawX) {
-      const vw = window.innerWidth || 0;
-      const rootRect = root?.getBoundingClientRect?.();
-      if (!rootRect || rootRect.width <= 0) return Math.max(8, Math.min(Math.max(8, vw - 8), rawX));
-      const colWidth = Math.min(rootRect.width, 650);
-      const colLeft = rootRect.left + (rootRect.width - colWidth) / 2;
-      const minX = Math.max(8, colLeft + 12);
-      const maxX = Math.max(minX, Math.min(vw - 8, colLeft + colWidth - 12));
-      return Math.max(minX, Math.min(maxX, rawX));
-    }
     function viewportScrollMetrics() {
       const scrollingEl = document.scrollingElement || document.documentElement || document.body;
+      const vw = document.documentElement?.clientWidth || window.innerWidth || 0;
       const vh = document.documentElement?.clientHeight || window.innerHeight || 0;
       const scrollHeight = Math.max(
         scrollingEl?.scrollHeight || 0,
         document.documentElement?.scrollHeight || 0,
         document.body?.scrollHeight || 0
       );
-      return { vh, maxScroll: Math.max(0, scrollHeight - vh) };
+      return { vw, vh, maxScroll: Math.max(0, scrollHeight - vh) };
     }
-    function extendDragSelectionAtEdge(direction, scrollY, maxScroll) {
-      if (!view || !root || !mouseDragLast) return;
-      const doc3 = view.state.doc;
-      const { vh } = viewportScrollMetrics();
-      const anchorPos = typeof view.state.selection?.anchor === "number" ? view.state.selection.anchor : mouseDragAnchor;
-      if (typeof anchorPos !== "number") return;
-      let headPos = null;
-      if (direction < 0 && scrollY <= 0 && mouseDragLast.y <= 0) {
-        headPos = Selection.atStart(doc3).head;
-      } else if (direction > 0 && scrollY >= maxScroll && mouseDragLast.y >= vh) {
-        headPos = Selection.atEnd(doc3).head;
-      } else {
-        const safeX = contentColumnX(mouseDragLast.x);
-        const probes = direction < 0 ? [12, 26, 42] : [Math.max(8, vh - 12), Math.max(8, vh - 26), Math.max(8, vh - 42)];
-        for (const probeY of probes) {
-          try {
-            const hit = view.posAtCoords({ left: safeX, top: probeY });
-            if (hit && typeof hit.pos === "number") {
-              headPos = hit.pos;
-              break;
-            }
-          } catch (_) {
+    function hitForDocPos(doc3, pos) {
+      const clamped = Math.max(0, Math.min(pos, doc3.content.size));
+      const $pos = doc3.resolve(clamped);
+      const inside = $pos.depth > 0 ? $pos.before($pos.depth) : -1;
+      return { pos: clamped, inside };
+    }
+    const DRAG_LEAF_SELECTOR = "p, h1, h2, h3, h4, h5, h6, pre > code, pre, td, th, .fastra-visible-blank-line, hr, .math-block, .mermaid-render, section[data-md-opaque]";
+    function findVisualBandAtY(targetY, direction, visTop, visBottom, scrollY) {
+      if (!root) return null;
+      const candidates = root.querySelectorAll(DRAG_LEAF_SELECTOR);
+      const items = [];
+      for (const el of candidates) {
+        if (el.tagName === "PRE" && el.querySelector(":scope > code")) continue;
+        const rect = el.getBoundingClientRect?.();
+        if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+        items.push({ el, rect });
+      }
+      if (!items.length) return null;
+      let firstTop = Infinity;
+      let lastBottom = -Infinity;
+      const overlapping = [];
+      for (const item of items) {
+        if (item.rect.top < firstTop) firstTop = item.rect.top;
+        if (item.rect.bottom > lastBottom) lastBottom = item.rect.bottom;
+        if (item.rect.top <= targetY && item.rect.bottom >= targetY) {
+          overlapping.push(item);
+        }
+      }
+      const combineBand = (group2, probeY2) => {
+        let left = Infinity;
+        let right = -Infinity;
+        let top = Infinity;
+        let bottom = -Infinity;
+        for (const item of group2) {
+          if (item.rect.left < left) left = item.rect.left;
+          if (item.rect.right > right) right = item.rect.right;
+          if (item.rect.top < top) top = item.rect.top;
+          if (item.rect.bottom > bottom) bottom = item.rect.bottom;
+        }
+        group2.sort((a, b) => a.rect.left - b.rect.left);
+        return { left, right, top, bottom, probeY: probeY2, elements: group2.map((item) => item.el), relation: "band" };
+      };
+      if (overlapping.length) {
+        return combineBand(overlapping, targetY);
+      }
+      if (direction === 0) {
+        if (targetY < firstTop && scrollY <= 0) return { relation: "before-doc" };
+        if (targetY > lastBottom) return { relation: "after-doc" };
+      }
+      let picked = null;
+      if (direction < 0) {
+        for (const item of items) {
+          if (item.rect.bottom <= visTop) continue;
+          if (!picked || item.rect.top < picked.rect.top) picked = item;
+        }
+      } else if (direction > 0) {
+        for (const item of items) {
+          if (item.rect.top >= visBottom) continue;
+          if (!picked || item.rect.bottom > picked.rect.bottom) picked = item;
+        }
+      }
+      if (!picked) {
+        let bestDist = Infinity;
+        for (const item of items) {
+          const dist = targetY < item.rect.top ? item.rect.top - targetY : targetY - item.rect.bottom;
+          if (dist < bestDist) {
+            bestDist = dist;
+            picked = item;
           }
         }
-        if (headPos === null) {
-          if (direction < 0 && scrollY <= 0) headPos = Selection.atStart(doc3).head;
-          else if (direction > 0 && scrollY >= maxScroll) headPos = Selection.atEnd(doc3).head;
-          else return;
+      }
+      if (!picked) return null;
+      const sameRow = items.filter(
+        (item) => item.rect.top < picked.rect.bottom && item.rect.bottom > picked.rect.top
+      );
+      const group = sameRow.length ? sameRow : [picked];
+      let probeY;
+      if (direction < 0) {
+        probeY = Math.max(visTop, Math.min(visBottom, picked.rect.top + Math.min(6, picked.rect.height / 2)));
+      } else if (direction > 0) {
+        probeY = Math.max(visTop, Math.min(visBottom, picked.rect.bottom - Math.min(6, picked.rect.height / 2)));
+      } else if (targetY < picked.rect.top) {
+        probeY = Math.max(visTop, Math.min(visBottom, picked.rect.top + Math.min(4, picked.rect.height / 2)));
+      } else {
+        probeY = Math.max(visTop, Math.min(visBottom, picked.rect.bottom - Math.min(4, picked.rect.height / 2)));
+      }
+      return combineBand(group, probeY);
+    }
+    function resolveProjectedDragHit(rawX, rawY, scrollY, maxScroll) {
+      if (!view || !root) return null;
+      const doc3 = view.state.doc;
+      const { vw, vh } = viewportScrollMetrics();
+      if (rawY < 0 && scrollY <= 0.5) {
+        return hitForDocPos(doc3, Selection.atStart(doc3).head);
+      }
+      if (vh > 0 && rawY >= vh && scrollY >= maxScroll - 1) {
+        return hitForDocPos(doc3, Selection.atEnd(doc3).head);
+      }
+      const direction = rawY < 0 ? -1 : vh > 0 && rawY >= vh ? 1 : 0;
+      const rootRect = root.getBoundingClientRect?.();
+      const hasLayout = !!(rootRect && rootRect.width > 0 && rootRect.height > 0 && vw > 0 && vh > 0);
+      if (!hasLayout) {
+        const fallbackX = vw > 0 ? Math.max(1, Math.min(vw - 1, rawX)) : rawX;
+        const fallbackY = vh > 0 ? Math.max(1, Math.min(vh - 1, rawY)) : rawY;
+        try {
+          const direct = view.posAtCoords({ left: fallbackX, top: fallbackY });
+          if (direct && typeof direct.pos === "number") return direct;
+        } catch (_) {
+        }
+        if (direction < 0 && scrollY <= 0.5) return hitForDocPos(doc3, Selection.atStart(doc3).head);
+        if (direction > 0 && scrollY >= maxScroll - 1) return hitForDocPos(doc3, Selection.atEnd(doc3).head);
+        return null;
+      }
+      const visLeft = Math.max(1, Math.min(vw - 1, Math.ceil(rootRect.left) + 1));
+      const visRight = Math.min(vw - 1, Math.max(visLeft, Math.floor(rootRect.right) - 1));
+      const visTop = Math.max(1, Math.min(vh - 1, Math.ceil(rootRect.top) + 1));
+      const visBottom = Math.min(vh - 1, Math.max(visTop, Math.floor(rootRect.bottom) - 1));
+      const targetY = direction < 0 ? visTop : direction > 0 ? visBottom : Math.max(visTop, Math.min(visBottom, rawY));
+      const band = findVisualBandAtY(targetY, direction, visTop, visBottom, scrollY);
+      if (band?.relation === "before-doc") {
+        return hitForDocPos(doc3, Selection.atStart(doc3).head);
+      }
+      if (band?.relation === "after-doc") {
+        return hitForDocPos(doc3, Selection.atEnd(doc3).head);
+      }
+      const bandLeft = band ? Math.max(visLeft, Math.min(visRight, Math.ceil(band.left) + 1)) : visLeft;
+      const bandRight = band ? Math.min(visRight, Math.max(bandLeft, Math.floor(band.right) - 1)) : visRight;
+      const probeX = Math.max(bandLeft, Math.min(bandRight, rawX));
+      const primaryY = band ? Math.max(visTop, Math.min(visBottom, band.probeY)) : targetY;
+      const probeYList = [primaryY];
+      if (direction < 0) {
+        probeYList.push(Math.min(visBottom, primaryY + 10), Math.min(visBottom, primaryY + 24));
+      } else if (direction > 0) {
+        probeYList.push(Math.max(visTop, primaryY - 10), Math.max(visTop, primaryY - 24));
+      } else if (band) {
+        const midY = Math.max(visTop, Math.min(visBottom, (band.top + band.bottom) / 2));
+        if (Math.abs(midY - primaryY) >= 2) probeYList.push(midY);
+      }
+      for (const py of probeYList) {
+        try {
+          const hit = view.posAtCoords({ left: probeX, top: py });
+          if (hit && typeof hit.pos === "number") return hit;
+        } catch (_) {
         }
       }
-      const currentHead = view.state.selection.head;
-      if (direction < 0 && mouseDragLast.y <= 0 && headPos > currentHead) return;
-      if (direction > 0 && mouseDragLast.y >= vh && headPos < currentHead) return;
+      if (band?.elements?.length) {
+        const edgeEl = rawX > band.right ? band.elements[band.elements.length - 1] : band.elements[0];
+        const domOffset = rawX > band.right ? edgeEl.childNodes.length : 0;
+        try {
+          const domPos = view.posAtDOM(edgeEl, domOffset);
+          if (typeof domPos === "number") return hitForDocPos(doc3, domPos);
+        } catch (_) {
+        }
+      }
+      if (direction < 0 && scrollY <= 0) return hitForDocPos(doc3, Selection.atStart(doc3).head);
+      if (direction > 0 && scrollY >= maxScroll) return hitForDocPos(doc3, Selection.atEnd(doc3).head);
+      return null;
+    }
+    function applyProjectedDragHit(hit) {
+      if (!view || !hit || typeof hit.pos !== "number") return false;
+      const mouseDown = view.input?.mouseDown;
+      if (mouseDown && typeof mouseDown.select === "function") {
+        if (mouseDown.mightDrag) return false;
+        mouseDown.didMove = true;
+        const prevSel = view.state.selection;
+        mouseDown.select(hit, false);
+        if (!view.state.selection.eq(prevSel)) {
+          mouseDragTookOver = true;
+          syncProseMirrorSelectionToDOM({ force: true });
+          reportTableContext();
+        }
+        return true;
+      }
+      const anchorPos = typeof mouseDragAnchor === "number" ? mouseDragAnchor : view.state.selection.anchor;
+      if (typeof anchorPos !== "number") return false;
       try {
+        const doc3 = view.state.doc;
         const $anchor = doc3.resolve(Math.max(0, Math.min(anchorPos, doc3.content.size)));
-        const $head = doc3.resolve(Math.max(0, Math.min(headPos, doc3.content.size)));
+        const $head = doc3.resolve(Math.max(0, Math.min(hit.pos, doc3.content.size)));
         const sel = TextSelection.between($anchor, $head);
         if (!view.state.selection.eq(sel)) {
-          mouseDragDidEdgeScroll = true;
+          mouseDragTookOver = true;
           view.dispatch(view.state.tr.setSelection(sel).setMeta("pointer", true).setMeta("addToHistory", false));
           syncProseMirrorSelectionToDOM({ force: true });
+          reportTableContext();
         }
+        return true;
       } catch (_) {
+        return false;
       }
+    }
+    function updateDragSelectionForPoint(rawX, rawY, scrollY, maxScroll) {
+      const hit = resolveProjectedDragHit(rawX, rawY, scrollY, maxScroll);
+      if (!hit) return false;
+      return applyProjectedDragHit(hit);
     }
     function startDragAutoScroll() {
       if (dragAutoScrollFrame !== null) return;
       dragAutoScrollLastTime = 0;
-      const EDGE_ZONE = 44;
       const step = (now) => {
         dragAutoScrollFrame = null;
         if (!selectingWithMouse || !mouseDragLast || !view || !root || fenced || composing || domObserverPausedForOversizedTable) {
@@ -19523,26 +19677,26 @@ $$`;
           return;
         }
         const { vh, maxScroll } = viewportScrollMetrics();
-        if (vh <= EDGE_ZONE * 2) {
+        if (vh <= 0) {
           dragAutoScrollLastTime = 0;
           return;
         }
         const y = mouseDragLast.y;
         let direction = 0;
         let overshoot = 0;
-        if (y < EDGE_ZONE) {
+        if (y < 0) {
           direction = -1;
-          overshoot = EDGE_ZONE - y;
-        } else if (y > vh - EDGE_ZONE) {
+          overshoot = -y;
+        } else if (y >= vh) {
           direction = 1;
-          overshoot = y - (vh - EDGE_ZONE);
+          overshoot = y - vh;
         } else {
           dragAutoScrollLastTime = 0;
           return;
         }
         const dt = dragAutoScrollLastTime ? Math.min(0.05, Math.max(4e-3, (now - dragAutoScrollLastTime) / 1e3)) : 1 / 60;
         dragAutoScrollLastTime = now;
-        const speedPxPerSec = Math.min(1800, 200 + overshoot * 14);
+        const speedPxPerSec = Math.min(2200, 180 + overshoot * 14);
         const currentY = window.scrollY || 0;
         let nextY = currentY + direction * speedPxPerSec * dt;
         if (direction < 0) {
@@ -19557,7 +19711,7 @@ $$`;
         const afterY = window.scrollY || 0;
         const noProgress = attemptedScroll && Math.abs(afterY - currentY) < 0.5;
         const effectiveMaxScroll = noProgress && direction > 0 ? afterY : maxScroll;
-        extendDragSelectionAtEdge(direction, afterY, effectiveMaxScroll);
+        updateDragSelectionForPoint(mouseDragLast.x, mouseDragLast.y, afterY, effectiveMaxScroll);
         const atLimit = noProgress || direction < 0 && afterY <= 0 || direction > 0 && afterY >= maxScroll - 0.5;
         if (!atLimit) {
           dragAutoScrollFrame = requestAnimationFrame(step);
@@ -19601,33 +19755,50 @@ $$`;
           "mousedown",
           (e) => {
             if (e.button === 0) {
-              const { vh } = viewportScrollMetrics();
-              const margin = 24;
-              lastPointerDown = {
-                draggingOutside: vh > margin * 2 && (e.clientY < margin || e.clientY > vh - margin)
-              };
+              lastPointerDown = { draggingOutside: false };
             }
           },
           true
         );
         targetRoot.addEventListener("mousedown", (e) => {
           if (e.button === 0) {
+            mouseDragGestureId++;
             selectingWithMouse = true;
             mouseDragStart = { x: e.clientX, y: e.clientY };
             mouseDragLast = { x: e.clientX, y: e.clientY };
             mouseDragMoved = false;
             mouseDragHadButtons = false;
-            mouseDragDidEdgeScroll = false;
+            mouseDragTookOver = false;
             stopDragAutoScroll();
-            try {
-              const coords = view?.posAtCoords?.({ left: e.clientX, top: e.clientY });
-              mouseDragAnchor = coords && typeof coords.pos === "number" ? coords.pos : null;
-            } catch (_) {
-              mouseDragAnchor = null;
+            const currentAnchor = view?.state?.selection?.anchor;
+            if (e.shiftKey && typeof currentAnchor === "number") {
+              mouseDragAnchor = currentAnchor;
+            } else {
+              try {
+                const coords = view?.posAtCoords?.({ left: e.clientX, top: e.clientY });
+                mouseDragAnchor = coords && typeof coords.pos === "number" ? coords.pos : typeof currentAnchor === "number" ? currentAnchor : null;
+              } catch (_) {
+                mouseDragAnchor = typeof currentAnchor === "number" ? currentAnchor : null;
+              }
             }
           }
           clipboardSelectionGeneration++;
         });
+        targetRoot.addEventListener(
+          "dragstart",
+          () => {
+            stopDragAutoScroll();
+            selectingWithMouse = false;
+            mouseDragAnchor = null;
+            mouseDragStart = null;
+            mouseDragLast = null;
+            mouseDragMoved = false;
+            mouseDragHadButtons = false;
+            mouseDragTookOver = false;
+            if (tables) tables.selectingWithMouse = false;
+          },
+          true
+        );
         targetRoot.addEventListener("keydown", (event) => {
           if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key) || (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
             clipboardSelectionGeneration++;
@@ -19663,98 +19834,36 @@ $$`;
           tables = null;
           view = null;
         });
-        window.addEventListener(
-          "mousemove",
-          (e) => {
-            if (!selectingWithMouse || fenced || composing || domObserverPausedForOversizedTable || !view || !root) {
-              stopDragAutoScroll();
-              return;
-            }
-            mouseDragLast = { x: e.clientX, y: e.clientY };
-            const { vh, maxScroll } = viewportScrollMetrics();
-            const EDGE_ZONE = 44;
-            const inEdgeZone = vh > EDGE_ZONE * 2 && (e.clientY < EDGE_ZONE || e.clientY > vh - EDGE_ZONE);
-            if (lastPointerDown && inEdgeZone) {
-              lastPointerDown.draggingOutside = true;
-            }
-            if (e.buttons !== 0) {
-              mouseDragHadButtons = true;
-              if (!mouseDragMoved && mouseDragStart && Math.hypot(e.clientX - mouseDragStart.x, e.clientY - mouseDragStart.y) >= 4) {
-                mouseDragMoved = true;
-              }
-              if (mouseDragMoved && inEdgeZone) {
-                startDragAutoScroll();
-                if (e.clientY < 8 || e.clientY > vh - 8) {
-                  e.preventDefault();
-                  e.stopImmediatePropagation();
-                  extendDragSelectionAtEdge(e.clientY < 8 ? -1 : 1, window.scrollY || 0, maxScroll);
-                }
-              } else {
-                stopDragAutoScroll();
-              }
-              return;
-            }
-            if (mouseDragHadButtons) {
-              finishMouseSelection();
-              return;
-            }
-            if (mouseDragAnchor === null || !mouseDragStart) return;
-            if (!mouseDragMoved && Math.hypot(e.clientX - mouseDragStart.x, e.clientY - mouseDragStart.y) < 4) return;
-            mouseDragMoved = true;
-            if (inEdgeZone) {
-              startDragAutoScroll();
-              if (e.clientY < 8 || e.clientY > vh - 8) {
-                extendDragSelectionAtEdge(e.clientY < 8 ? -1 : 1, window.scrollY || 0, maxScroll);
-                return;
-              }
-            } else {
-              stopDragAutoScroll();
-            }
-            try {
-              const head = view.posAtCoords({ left: e.clientX, top: e.clientY });
-              if (!head || typeof head.pos !== "number") return;
-              const doc3 = view.state.doc;
-              const $anchor = doc3.resolve(Math.max(0, Math.min(mouseDragAnchor, doc3.content.size)));
-              const $head = doc3.resolve(Math.max(0, Math.min(head.pos, doc3.content.size)));
-              const sel = TextSelection.between($anchor, $head);
-              if (!view.state.selection.eq(sel)) {
-                view.dispatch(view.state.tr.setSelection(sel).setMeta("addToHistory", false));
-                syncProseMirrorSelectionToDOM({ force: true });
-                reportTableContext();
-              }
-            } catch (_) {
-            }
-          },
-          true
-        );
         const finishMouseSelection = () => {
           stopDragAutoScroll();
           if (selectingWithMouse) {
+            const gestureId = mouseDragGestureId;
             const didSyntheticDrag = mouseDragMoved && !mouseDragHadButtons;
-            const didEdgeScroll = mouseDragDidEdgeScroll;
+            const tookOver = mouseDragTookOver;
             selectingWithMouse = false;
             mouseDragAnchor = null;
             mouseDragStart = null;
             mouseDragLast = null;
             mouseDragMoved = false;
             mouseDragHadButtons = false;
-            mouseDragDidEdgeScroll = false;
-            if (didEdgeScroll) {
+            mouseDragTookOver = false;
+            if (tookOver || didSyntheticDrag) {
               try {
                 view?.input?.mouseDown?.done?.();
               } catch (_) {
               }
             }
             if (tables) tables.selectingWithMouse = false;
-            if (didSyntheticDrag || didEdgeScroll) {
+            if (didSyntheticDrag || tookOver) {
               syncProseMirrorSelectionToDOM({ force: true });
             } else if (!(view?.state?.selection instanceof NodeSelection)) {
               syncDOMSelectionToProseMirror();
             }
             reportTableContext();
             requestAnimationFrame(() => {
+              if (gestureId !== mouseDragGestureId) return;
               if (!selectingWithMouse && !fenced && !composing && !domObserverPausedForOversizedTable) {
-                if (didSyntheticDrag || didEdgeScroll) {
+                if (didSyntheticDrag || tookOver) {
                   syncProseMirrorSelectionToDOM({ force: true });
                 } else if (!(view?.state?.selection instanceof NodeSelection)) {
                   syncDOMSelectionToProseMirror();
@@ -19764,11 +19873,96 @@ $$`;
             });
           }
         };
-        window.addEventListener("mouseup", finishMouseSelection, true);
+        const handleDragPointerMove = (rawX, rawY, { primaryDown, event = null } = {}) => {
+          if (!selectingWithMouse || fenced || composing || domObserverPausedForOversizedTable || !view || !root) {
+            stopDragAutoScroll();
+            return;
+          }
+          const pmMouseDown = view.input?.mouseDown;
+          if (pmMouseDown?.mightDrag) {
+            stopDragAutoScroll();
+            return;
+          }
+          mouseDragLast = { x: rawX, y: rawY };
+          const { vw, vh, maxScroll } = viewportScrollMetrics();
+          const rootRect = root.getBoundingClientRect?.();
+          const hasRootRect = !!(rootRect && rootRect.width > 0 && rootRect.height > 0);
+          const aboveViewport = rawY < 0;
+          const belowViewport = vh > 0 && rawY >= vh;
+          const leftOfViewport = rawX < 0;
+          const rightOfViewport = vw > 0 && rawX >= vw;
+          const outsideViewportVertically = aboveViewport || belowViewport;
+          const outsideRoot = hasRootRect && (rawX < rootRect.left || rawX > rootRect.right || rawY < rootRect.top || rawY > rootRect.bottom);
+          const needsProjectedSelection = outsideViewportVertically || leftOfViewport || rightOfViewport || outsideRoot;
+          if (lastPointerDown && outsideViewportVertically) {
+            lastPointerDown.draggingOutside = true;
+          }
+          if (primaryDown) {
+            mouseDragHadButtons = true;
+            if (!mouseDragMoved && mouseDragStart && Math.hypot(rawX - mouseDragStart.x, rawY - mouseDragStart.y) >= 4) {
+              mouseDragMoved = true;
+            }
+            if (mouseDragMoved && needsProjectedSelection) {
+              if (outsideViewportVertically) {
+                startDragAutoScroll();
+              } else {
+                stopDragAutoScroll();
+              }
+              if (event) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+              }
+              updateDragSelectionForPoint(rawX, rawY, window.scrollY || 0, maxScroll);
+            } else {
+              stopDragAutoScroll();
+              if (mouseDragTookOver && pmMouseDown) {
+                pmMouseDown.lastPos = -1;
+              }
+            }
+            return;
+          }
+          if (mouseDragHadButtons) {
+            finishMouseSelection();
+            return;
+          }
+          if (mouseDragAnchor === null || !mouseDragStart) return;
+          if (event) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }
+          if (!mouseDragMoved && Math.hypot(rawX - mouseDragStart.x, rawY - mouseDragStart.y) < 4) return;
+          mouseDragMoved = true;
+          if (outsideViewportVertically) {
+            startDragAutoScroll();
+          } else {
+            stopDragAutoScroll();
+          }
+          if (needsProjectedSelection) {
+            updateDragSelectionForPoint(rawX, rawY, window.scrollY || 0, maxScroll);
+            return;
+          }
+          try {
+            const head = view.posAtCoords({ left: rawX, top: rawY });
+            if (!head || typeof head.pos !== "number") return;
+            applyProjectedDragHit(head);
+          } catch (_) {
+          }
+        };
+        window.addEventListener(
+          "mousemove",
+          (e) => {
+            handleDragPointerMove(e.clientX, e.clientY, {
+              primaryDown: (e.buttons & 1) !== 0,
+              event: e
+            });
+          },
+          true
+        );
+        window.addEventListener("mouseup", finishMouseSelection, false);
         document.addEventListener("pointercancel", finishMouseSelection, true);
         document.documentElement.addEventListener("mouseleave", (e) => {
           if (!selectingWithMouse) return;
-          if (e.buttons === 0 && mouseDragHadButtons) {
+          if ((e.buttons & 1) === 0 && mouseDragHadButtons) {
             finishMouseSelection();
           }
         });

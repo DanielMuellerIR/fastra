@@ -459,6 +459,7 @@ impl State {
             if let Some(problem) = self.hub.problem.borrow().as_ref() {
                 self.details.buffer().set_text(problem);
             }
+            self.update_prepare_sensitivity();
             return;
         };
         let mut sources = vec![None];
@@ -917,6 +918,7 @@ fn create(ui: &Rc<Ui>) -> Option<Rc<State>> {
     root.append(&status);
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let prepare = gtk::Button::with_label(lang.text("Vorschau vorbereiten", "Prepare preview"));
+    prepare.set_sensitive(false);
     let apply = gtk::Button::with_label(lang.text("Übernehmen", "Apply"));
     apply.set_sensitive(false);
     let cancel_job = gtk::Button::with_label(lang.text("Abbrechen", "Cancel"));

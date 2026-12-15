@@ -2579,9 +2579,26 @@ struct MarkdownVisualTests {
         #expect(opened?.absoluteString == "mailto:test@example.org")
         webMenu.performActionForItem(at: 1)
         #expect(coordinator.pasteboard.string(forType: .string) == href)
-        for blocked in ["javascript:x", "//example.org/x.md", "image.png", "#ziel", "file://host/a.md"] {
+        for blocked in [
+            "javascript:x",
+            "//example.org/x.md",
+            "image.png",
+            "#ziel",
+            "file://host/a.md",
+            "https://example.org:bad/doc.md",
+            "mailto:",
+            "\thttps://example.org/doc.md",
+        ] {
             #expect(coordinator.linkMenu(blocked).items.count == 1)
         }
+        let paddedWeb = coordinator.linkMenu(" https://example.org/doc.md ")
+        try #require(paddedWeb.items.count == 2)
+        paddedWeb.performActionForItem(at: 0)
+        #expect(opened?.absoluteString == "https://example.org/doc.md")
+        let paddedMail = coordinator.linkMenu(" mailto:user@domain.md ")
+        try #require(paddedMail.items.count == 2)
+        paddedMail.performActionForItem(at: 0)
+        #expect(opened?.absoluteString == "mailto:user@domain.md")
         let local = coordinator.linkMenu("Ziel%201.md#ziel")
         try #require(local.items.count == 2)
         local.performActionForItem(at: 0)
@@ -7405,5 +7422,202 @@ extension MarkdownVisualTests {
         #expect(blockedWorkspace.pasteFastraMarkdownIfEligible(from: pasteboard, into: blockedTextView))
         #expect(await waitUntil(timeout: 5.0) { !blockedWarnings.isEmpty })
         #expect(blockedTextView.string.isEmpty)
+    }
+
+    @Test("Teilauswahl auf letzter und erster Zeile springt nicht ans Zeilenende; Ziehen außerhalb des Fensters erweitert, verkleinert und kehrt um")
+    @MainActor
+    func dragSelectionOnEdgeLinesAndOutsideViewport() async throws {
+        // Reproduziert 2026-12-15 Fehler 1 (letzte Zeile mit Fett+NBSP im unteren Randbereich)
+        // und Fehler 2 (Ziehen mit Mauszeiger außerhalb des Fensters in alle Richtungen).
+        let filler = (1...24).map { "Absatz \($0) mit etwas normalem Text fuer echte Scrollhoehe im Fenster." }.joined(separator: "\n\n")
+        let source = "Erste Zeile mit mehreren Woertern\n\n\(filler)\n\n– ich habe **hier&nbsp;**\n"
+        let (_, coordinator, web, window) = try await editor(source)
+        defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close(); withExtendedLifetime(coordinator) {} }
+
+        // 1. Fehler 1: Ganz nach unten scrollen, sodass die letzte Zeile in den unteren 44 px liegt.
+        // Teilzug von links nach rechts ueber nur „ich“ darf NICHT auf „ich habe hier“ springen.
+        let bottomResult = try await web.callAsyncJavaScript("""
+                window.scrollTo(0, document.documentElement.scrollHeight);
+                await new Promise(r => setTimeout(r, 40));
+                const scrollBefore = window.scrollY;
+                const root = document.getElementById('fastra-visual');
+                const ps = root.querySelectorAll('p');
+                const lastP = ps[ps.length - 1];
+                const textNode = lastP.firstChild;
+                const rangeStart = document.createRange();
+                rangeStart.setStart(textNode, 2); // vor "ich"
+                rangeStart.setEnd(textNode, 3);
+                const startRect = rangeStart.getBoundingClientRect();
+                const rangeEnd = document.createRange();
+                rangeEnd.setStart(textNode, 5); // nach "ich"
+                rangeEnd.setEnd(textNode, 6);
+                const endRect = rangeEnd.getBoundingClientRect();
+                const y = (startRect.top + startRect.bottom) / 2;
+                const vh = document.documentElement.clientHeight;
+                const inOldEdgeZone = y > vh - 44;
+
+                root.dispatchEvent(new MouseEvent('mousedown', { button: 0, buttons: 1, clientX: startRect.left, clientY: y, bubbles: true, cancelable: true }));
+                document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: endRect.left, clientY: y, bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 40));
+                document.dispatchEvent(new MouseEvent('mouseup', { button: 0, buttons: 0, clientX: endRect.left, clientY: y, bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+                return {
+                    inOldEdgeZone,
+                    selected: getSelection().toString(),
+                    scrollChanged: Math.abs(window.scrollY - scrollBefore) > 1
+                };
+            """, arguments: [:], in: nil, contentWorld: .page) as? [String: Any]
+        let bottom = try #require(bottomResult)
+        #expect(bottom["inOldEdgeZone"] as? Bool == true)
+        let bottomSelected = try #require(bottom["selected"] as? String)
+        #expect(bottomSelected.contains("ich"))
+        #expect(!bottomSelected.contains("hier"))
+        #expect(bottom["scrollChanged"] as? Bool == false)
+
+        // 2. Erste Zeile ganz oben (ebenfalls in der alten 44-px-Zone): Teilzug ueber „Zeile“ springt nicht auf „Erste“.
+        let topResult = try await web.callAsyncJavaScript("""
+                window.scrollTo(0, 0);
+                await new Promise(r => setTimeout(r, 40));
+                const root = document.getElementById('fastra-visual');
+                const firstP = root.querySelector('p');
+                const textNode = firstP.firstChild;
+                const r1 = document.createRange();
+                r1.setStart(textNode, 6); // "Zeile"
+                r1.setEnd(textNode, 7);
+                const r2 = document.createRange();
+                r2.setStart(textNode, 11); // nach "Zeile"
+                r2.setEnd(textNode, 12);
+                const sRect = r1.getBoundingClientRect();
+                const eRect = r2.getBoundingClientRect();
+                const y = (sRect.top + sRect.bottom) / 2;
+                const inOldTopZone = y < 44;
+
+                root.dispatchEvent(new MouseEvent('mousedown', { button: 0, buttons: 1, clientX: sRect.left, clientY: y, bubbles: true, cancelable: true }));
+                document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: eRect.left, clientY: y, bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 40));
+                document.dispatchEvent(new MouseEvent('mouseup', { button: 0, buttons: 0, clientX: eRect.left, clientY: y, bubbles: true, cancelable: true }));
+                await new Promise(r => setTimeout(r, 20));
+                return { inOldTopZone, selected: getSelection().toString(), scrollY: window.scrollY };
+            """, arguments: [:], in: nil, contentWorld: .page) as? [String: Any]
+        let top = try #require(topResult)
+        #expect(top["inOldTopZone"] as? Bool == true)
+        let topSelected = try #require(top["selected"] as? String)
+        #expect(topSelected.contains("Zeile"))
+        #expect(!topSelected.contains("Erste"))
+
+        // 3. Fehler 2: Ziehen aus dem Fenster heraus nach links, dann hoch (erweitern), runter (verkleinern),
+        // ueber den Anker hinweg nach unten (umkehren), nach rechts draussen (Zeilenende) und ueber den oberen Rand.
+        let outsideResult = try await web.callAsyncJavaScript("""
+                window.scrollTo(0, 0);
+                await new Promise(r => setTimeout(r, 40));
+                const root = document.getElementById('fastra-visual');
+                const ps = Array.from(root.querySelectorAll('p'));
+                const pTop = ps[0].getBoundingClientRect();
+                const pMid = ps[4].getBoundingClientRect();
+                const pShrink = ps[2].getBoundingClientRect();
+                const pBelow = ps[6].getBoundingClientRect();
+                const midY = (pMid.top + pMid.bottom) / 2;
+
+                // Start mitten in Absatz 4
+                root.dispatchEvent(new MouseEvent('mousedown', { button: 0, buttons: 1, clientX: pMid.left + 120, clientY: midY, bubbles: true, cancelable: true }));
+                // Links aus dem Fenster ziehen und nach oben zu Absatz 1 (pTop)
+                document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: -90, clientY: (pTop.top + pTop.bottom) / 2, bubbles: true, cancelable: true }));
+                const extUp = getSelection().toString();
+                // Weiterhin links draussen nach unten zu Absatz 2 (pShrink) -> verkleinert Auswahl
+                document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: -90, clientY: (pShrink.top + pShrink.bottom) / 2, bubbles: true, cancelable: true }));
+                const shrunk = getSelection().toString();
+                // Weiterhin links draussen unterhalb des Ankers zu Absatz 6 (pBelow) -> kehrt Richtung um
+                document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: -90, clientY: (pBelow.top + pBelow.bottom) / 2, bubbles: true, cancelable: true }));
+                const revDown = getSelection().toString();
+                // Rechts aus dem Fenster auf Hoehe von Absatz 6 -> bis Zeilenende von Absatz 6
+                document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: 1200, clientY: (pBelow.top + pBelow.bottom) / 2, bubbles: true, cancelable: true }));
+                const rightOut = getSelection().toString();
+                // Oben ueber den Fensterrand -> Dokumentanfang
+                document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: -40, clientY: -50, bubbles: true, cancelable: true }));
+                const aboveTop = getSelection().toString();
+                // Wiedereintritt ins Fenster auf Absatz 2 -> Auswahl verkleinert sich sauber auf Innenposition
+                document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: pShrink.left + 60, clientY: (pShrink.top + pShrink.bottom) / 2, bubbles: true, cancelable: true }));
+                const reenter = getSelection().toString();
+                document.dispatchEvent(new MouseEvent('mouseup', { button: 0, buttons: 0, clientX: pShrink.left + 60, clientY: (pShrink.top + pShrink.bottom) / 2, bubbles: true, cancelable: true }));
+                return { extUp, shrunk, revDown, rightOut, aboveTop, reenter };
+            """, arguments: [:], in: nil, contentWorld: .page) as? [String: Any]
+        let outside = try #require(outsideResult)
+        let extUp = try #require(outside["extUp"] as? String)
+        let shrunk = try #require(outside["shrunk"] as? String)
+        let revDown = try #require(outside["revDown"] as? String)
+        let rightOut = try #require(outside["rightOut"] as? String)
+        let aboveTop = try #require(outside["aboveTop"] as? String)
+        let reenter = try #require(outside["reenter"] as? String)
+
+        #expect(extUp.contains("Erste Zeile"))
+        #expect(!shrunk.contains("Erste Zeile"))
+        #expect(shrunk.contains("Absatz 2"))
+        #expect(!revDown.contains("Absatz 2"))
+        #expect(revDown.contains("Absatz 5"))
+        #expect(rightOut.contains("Absatz 6"))
+        #expect(rightOut.contains("Fenster."))
+        #expect(aboveTop.contains("Erste Zeile"))
+        #expect(!reenter.contains("Erste Zeile"))
+        #expect(reenter.count < aboveTop.count)
+
+        // 4. Doppelklick-Wortauswahl + Ziehen ueber linken Rand hinaus erhaelt Wortanker und verkleinert/kehrt um.
+        let wordDragResult = try await web.callAsyncJavaScript("""
+                window.scrollTo(0, 0);
+                await new Promise(r => setTimeout(r, 30));
+                const root = document.getElementById('fastra-visual');
+                const ps = Array.from(root.querySelectorAll('p'));
+                const p3 = ps[3];
+                const tn = p3.firstChild;
+                const wr = document.createRange();
+                wr.setStart(tn, 10); // mitten in "mit etwas"
+                wr.setEnd(tn, 14);
+                const wRect = wr.getBoundingClientRect();
+                const p1Rect = ps[1].getBoundingClientRect();
+                const wy = (wRect.top + wRect.bottom) / 2;
+                const wx = (wRect.left + wRect.right) / 2;
+                root.dispatchEvent(new MouseEvent('mousedown', { button: 0, buttons: 1, clientX: wx, clientY: wy, bubbles: true, cancelable: true }));
+                document.dispatchEvent(new MouseEvent('mouseup', { button: 0, buttons: 0, clientX: wx, clientY: wy, bubbles: true, cancelable: true }));
+                root.dispatchEvent(new MouseEvent('mousedown', { button: 0, buttons: 1, clientX: wx, clientY: wy, bubbles: true, cancelable: true }));
+                const wordSel = getSelection().toString();
+                document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, clientX: -80, clientY: (p1Rect.top + p1Rect.bottom) / 2, bubbles: true, cancelable: true }));
+                const wordExt = getSelection().toString();
+                document.dispatchEvent(new MouseEvent('mouseup', { button: 0, buttons: 0, clientX: -80, clientY: (p1Rect.top + p1Rect.bottom) / 2, bubbles: true, cancelable: true }));
+                return { wordSel, wordExt };
+            """, arguments: [:], in: nil, contentWorld: .page) as? [String: String]
+        let wordDrag = try #require(wordDragResult)
+        #expect(!(wordDrag["wordSel"] ?? "").isEmpty)
+        #expect((wordDrag["wordExt"] ?? "").contains("Absatz 1"))
+        #expect((wordDrag["wordExt"] ?? "").contains(wordDrag["wordSel"] ?? ""))
+
+        // 5. Synthetischer AppKit-Pfad (mousedown buttons:1, danach mousemove buttons:0) behaelt Geste und Wortanker.
+        let syntheticResult = try await web.callAsyncJavaScript("""
+                window.scrollTo(0, 0);
+                await new Promise(r => setTimeout(r, 30));
+                const root = document.getElementById('fastra-visual');
+                const ps = Array.from(root.querySelectorAll('p'));
+                const p5 = ps[5];
+                const tn = p5.firstChild;
+                const wr = document.createRange();
+                wr.setStart(tn, 10);
+                wr.setEnd(tn, 14);
+                const wRect = wr.getBoundingClientRect();
+                const p1Rect = ps[1].getBoundingClientRect();
+                const wy = (wRect.top + wRect.bottom) / 2;
+                const wx = (wRect.left + wRect.right) / 2;
+                root.dispatchEvent(new MouseEvent('mousedown', { button: 0, buttons: 1, clientX: wx, clientY: wy, bubbles: true, cancelable: true }));
+                document.dispatchEvent(new MouseEvent('mouseup', { button: 0, buttons: 0, clientX: wx, clientY: wy, bubbles: true, cancelable: true }));
+                root.dispatchEvent(new MouseEvent('mousedown', { button: 0, buttons: 1, clientX: wx, clientY: wy, bubbles: true, cancelable: true }));
+                const wordSel = getSelection().toString();
+                document.dispatchEvent(new MouseEvent('mousemove', { buttons: 0, clientX: -80, clientY: (p1Rect.top + p1Rect.bottom) / 2, bubbles: true, cancelable: true }));
+                const extUp = getSelection().toString();
+                document.dispatchEvent(new MouseEvent('mousemove', { buttons: 0, clientX: -80, clientY: wy, bubbles: true, cancelable: true }));
+                const backWord = getSelection().toString();
+                document.dispatchEvent(new MouseEvent('mouseup', { button: 0, buttons: 0, clientX: -80, clientY: wy, bubbles: true, cancelable: true }));
+                return { wordSel, extUp, backWord };
+            """, arguments: [:], in: nil, contentWorld: .page) as? [String: String]
+        let synth = try #require(syntheticResult)
+        #expect(!(synth["wordSel"] ?? "").isEmpty)
+        #expect((synth["extUp"] ?? "").contains("Absatz 1"))
+        #expect((synth["backWord"] ?? "").contains(synth["wordSel"] ?? ""))
     }
 }

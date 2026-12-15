@@ -14,7 +14,7 @@ pub(crate) fn allowed_uri(value: &str) -> bool {
     };
     match uri.scheme().to_ascii_lowercase().as_str() {
         "http" | "https" => uri.host().is_some_and(|host| !host.is_empty()),
-        "mailto" => true,
+        "mailto" => !uri.path().is_empty(),
         _ => false,
     }
 }
@@ -150,6 +150,8 @@ mod tests {
             "fastra-preview://document/page",
             "//example.invalid",
             "https:",
+            "mailto:",
+            "mailto:?subject=test",
             "https://example.invalid/\n",
             "\thttps://example.invalid",
             "https://example.invalid/\0",

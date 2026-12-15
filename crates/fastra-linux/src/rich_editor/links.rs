@@ -14,6 +14,17 @@ impl RichEditor {
             .then_some((ui, doc))
     }
 
+    pub(super) fn close_link_menu(&self) {
+        // Borrow vor popdown()/unparent() freigeben, falls `closed` synchron feuert.
+        let menu = self.link_popover.borrow_mut().take();
+        if let Some(menu) = menu {
+            menu.popdown();
+            if menu.parent().is_some() {
+                menu.unparent();
+            }
+        }
+    }
+
     pub(super) fn link_menu(self: &Rc<Self>, value: &Value) {
         let (Some((_, doc)), Some(href), Some(x), Some(y)) = (
             self.link_origin(),
@@ -23,6 +34,7 @@ impl RichEditor {
         ) else {
             return;
         };
+        self.close_link_menu();
         let menu = gtk::Popover::new();
         menu.set_parent(&self.view);
         menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
@@ -68,7 +80,19 @@ impl RichEditor {
             editor.view.clipboard().set_text(href);
         });
         menu.set_child(Some(&items));
-        menu.connect_closed(|menu| menu.unparent());
+        let weak = Rc::downgrade(self);
+        menu.connect_closed(move |menu| {
+            if let Some(editor) = weak.upgrade() {
+                let mut current = editor.link_popover.borrow_mut();
+                if current.as_ref().is_some_and(|open| open == menu) {
+                    current.take();
+                }
+            }
+            if menu.parent().is_some() {
+                menu.unparent();
+            }
+        });
+        *self.link_popover.borrow_mut() = Some(menu.clone());
         menu.popup();
     }
 
@@ -115,13 +139,28 @@ mod tests {
         );
         assert!(markdown_target(href, None).is_none());
         for blocked in [
+            "",
+            "   ",
+            " javascript:alert(1)//.md",
+            " file:///etc/secret.md",
+            " //host/share/a.md",
+            "https://example.org/a.md",
             "javascript:x.md",
             "//host/file.md",
             "image.png",
             "#a",
+            " #a",
             "file://host/a.md",
         ] {
-            assert!(markdown_target(blocked, Some(document)).is_none());
+            assert!(markdown_target(blocked, Some(document)).is_none(), "{blocked:?}");
         }
+        assert!(!renderable(""));
+        assert!(!renderable(" javascript:alert(1)//.md"));
+        assert!(!renderable(" file:///etc/secret.md"));
+        assert!(!renderable(" //host/share/a.md"));
+        assert_eq!(
+            markdown_target("./2026:Notiz.md", Some(document)).as_deref(),
+            Some(Path::new("/notes/sub/./2026:Notiz.md"))
+        );
     }
 }

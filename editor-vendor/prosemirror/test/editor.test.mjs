@@ -1386,6 +1386,154 @@ test('mouseleave with held mouse button does not abort drag selection and top-ed
   assert.ok(selText.includes('Absatz eins'), `Dragging from last block up must keep lower selection, got: ${JSON.stringify(selText)}`);
 });
 
+test('drag inside bottom/top 44px does not jump to line boundary, and outside-viewport drag extends, shrinks and reverses', async t => {
+  const source = 'Erste Zeile oben\n\nMittlerer Absatz\n\n– ich habe **hier&nbsp;**\n';
+  const html =
+    '<div data-md-block="1"><p>Erste Zeile oben</p></div>' +
+    '<div data-md-block="2"><p>Mittlerer Absatz</p></div>' +
+    '<div data-md-block="3"><p>– ich habe <strong>hier\u00a0</strong></p></div>';
+  const { root, ...env } = await mountBridge(t, html, source, [
+    { id: 1, source: 'Erste Zeile oben\n\n' },
+    { id: 2, source: 'Mittlerer Absatz\n\n' },
+    { id: 3, source: '– ich habe **hier&nbsp;**\n' }
+  ]);
+  Object.defineProperty(env.window, 'innerWidth', { value: 700, configurable: true });
+  Object.defineProperty(env.window, 'innerHeight', { value: 400, configurable: true });
+  Object.defineProperty(env.document.documentElement, 'clientWidth', { value: 700, configurable: true });
+  Object.defineProperty(env.document.documentElement, 'clientHeight', { value: 400, configurable: true });
+  Object.defineProperty(env.document.documentElement, 'scrollHeight', { value: 400, configurable: true });
+  Object.defineProperty(env.window, 'scrollY', { value: 0, configurable: true });
+  let scrollCalls = 0;
+  env.window.scrollTo = () => { scrollCalls++; };
+
+  const paragraphs = root.querySelectorAll('p');
+  env.window.getSelection().modify = () => {};
+  const rect = (left, top, width, height) => ({
+    left, top, width, height, right: left + width, bottom: top + height, x: left, y: top
+  });
+  root.getBoundingClientRect = () => rect(20, 20, 660, 360);
+  paragraphs[0].getBoundingClientRect = () => rect(20, 20, 650, 20);
+  paragraphs[1].getBoundingClientRect = () => rect(20, 180, 650, 20);
+  paragraphs[2].getBoundingClientRect = () => rect(20, 360, 650, 20);
+
+  // Stub caret/element hit-testing so ProseMirror posAtCoords resolves deterministic points inside root.
+  const hitFor = (x, y) => {
+    const pIdx = y < 100 ? 0 : y < 280 ? 1 : 2;
+    const p = paragraphs[pIdx];
+    if (pIdx === 2) {
+      // "– ich habe " (len 11) + <strong>"hier\u00a0"</strong>
+      if (x <= 40) return { node: p.firstChild, offset: 2 }; // before "ich"
+      if (x <= 80) return { node: p.firstChild, offset: 5 }; // after "ich"
+      return { node: p.lastChild.firstChild, offset: p.lastChild.firstChild.data.length };
+    }
+    const textNode = p.firstChild;
+    if (x <= 40) return { node: textNode, offset: 0 };
+    if (x <= 120) return { node: textNode, offset: Math.min(5, textNode.data.length) };
+    return { node: textNode, offset: textNode.data.length };
+  };
+  env.document.elementFromPoint = (x, y) => {
+    if (x < 20 || x > 680 || y < 20 || y > 380) return env.document.body;
+    return y < 100 ? paragraphs[0] : y < 280 ? paragraphs[1] : paragraphs[2];
+  };
+  env.document.caretRangeFromPoint = (x, y) => {
+    if (x < 20 || x > 680 || y < 20 || y > 380) return null;
+    const h = hitFor(x, y);
+    const range = env.document.createRange();
+    range.setStart(h.node, h.offset);
+    range.collapse(true);
+    return range;
+  };
+  const rafQueue = [];
+  const origGlobalRAF = globalThis.requestAnimationFrame;
+  const origGlobalCAF = globalThis.cancelAnimationFrame;
+  const stubRAF = cb => { rafQueue.push(cb); return rafQueue.length; };
+  const stubCAF = () => {};
+  env.window.requestAnimationFrame = stubRAF;
+  env.window.cancelAnimationFrame = stubCAF;
+  globalThis.requestAnimationFrame = stubRAF;
+  globalThis.cancelAnimationFrame = stubCAF;
+  t.after(() => {
+    globalThis.requestAnimationFrame = origGlobalRAF;
+    globalThis.cancelAnimationFrame = origGlobalCAF;
+  });
+
+  // 1. Fehler 1: Dragging horizontally inside bottom 44px (y=370) must NOT auto-scroll or jump to end of line.
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 35, clientY: 370, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: 70, clientY: 370, bubbles: true }));
+  while (rafQueue.length) rafQueue.shift()(16);
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, clientX: 70, clientY: 370, bubbles: true }));
+  assert.equal(scrollCalls, 0, 'Horizontal drag on bottom line must not trigger auto-scroll');
+  const partialBottom = env.window.getSelection().toString();
+  assert.equal(partialBottom, 'ich', `Bottom-line partial drag must not snap to whole line, got: ${JSON.stringify(partialBottom)}`);
+
+  // 2. Fehler 2: Drag from middle paragraph out LEFT (x=-80), move UP (extend), move DOWN (shrink),
+  // move further DOWN past anchor (reverse), move RIGHT outside (x=900 -> line end).
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 100, clientY: 190, bubbles: true }));
+  // Move left outside window & up to first paragraph -> extends upward to start of line 1
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: -80, clientY: 30, bubbles: true }));
+  const extendedUp = env.window.getSelection().toString();
+  assert.ok(extendedUp.includes('Erste Zeile oben'), `Outside-left drag UP must extend to top line, got: ${JSON.stringify(extendedUp)}`);
+
+  // Still outside left, move back down to middle paragraph -> shrinks selection!
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: -80, clientY: 190, bubbles: true }));
+  const shrunk = env.window.getSelection().toString();
+  assert.ok(!shrunk.includes('Erste'), `Outside-left drag DOWN must shrink selection, got: ${JSON.stringify(shrunk)}`);
+  assert.ok(shrunk.includes('Mittl'), `Shrunk selection must still cover start of middle line, got: ${JSON.stringify(shrunk)}`);
+
+  // Still outside left, move further down to bottom paragraph -> reverses across anchor!
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: -80, clientY: 370, bubbles: true }));
+  const reversedDown = env.window.getSelection().toString();
+  assert.ok(reversedDown.includes('erer Absatz'), `Outside-left drag below anchor must reverse downward, got: ${JSON.stringify(reversedDown)}`);
+  assert.ok(!reversedDown.includes('hier'), `Outside-left drag to start of bottom line must not jump to end of bottom line, got: ${JSON.stringify(reversedDown)}`);
+
+  // Move outside right on bottom paragraph -> extends to end of bottom line ("hier")
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: 900, clientY: 370, bubbles: true }));
+  const outsideRight = env.window.getSelection().toString();
+  assert.ok(outsideRight.includes('hier'), `Outside-right drag must reach end of bottom line, got: ${JSON.stringify(outsideRight)}`);
+
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, clientX: 900, clientY: 370, bubbles: true }));
+
+  // 3. Shift+Click preserves existing anchor when dragging outside left
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 100, clientY: 190, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, clientX: 100, clientY: 190, bubbles: true }));
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, shiftKey: true, clientX: 35, clientY: 30, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, shiftKey: true, clientX: -80, clientY: 370, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, shiftKey: true, clientX: -80, clientY: 370, bubbles: true }));
+  const shiftSel = env.window.getSelection().toString();
+  assert.ok(shiftSel.includes('erer Absatz'), `Shift+drag outside must keep original anchor from middle paragraph, got: ${JSON.stringify(shiftSel)}`);
+
+  // 4. dragstart cancels active mouse selection cleanly so subsequent mousemove outside does not alter selection
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 100, clientY: 190, bubbles: true }));
+  const selAtStart = env.window.getSelection().toString();
+  root.dispatchEvent(new env.window.Event('dragstart', { bubbles: true, cancelable: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: -80, clientY: 30, bubbles: true }));
+  assert.equal(env.window.getSelection().toString(), selAtStart, 'dragstart must cancel bridge drag selection');
+
+  // 5. Clicking inside an existing selection and jumping directly outside editor must NOT overwrite selection before dragstart
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 35, clientY: 190, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: 100, clientY: 190, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, clientX: 100, clientY: 190, bubbles: true }));
+  assert.equal(env.window.getSelection().toString(), 'Mittl');
+  // Stub getClientRects on active range so ProseMirror's isInSelection recognizes click inside existing selection
+  const activeRange = env.window.getSelection().getRangeAt(0);
+  activeRange.getClientRects = () => [rect(20, 180, 100, 20)];
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 60, clientY: 190, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: -80, clientY: 30, bubbles: true }));
+  assert.equal(env.window.getSelection().toString(), 'Mittl', 'Dragging existing selection out of editor must preserve selection for dragstart');
+  root.dispatchEvent(new env.window.Event('dragstart', { bubbles: true, cancelable: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, clientX: -80, clientY: 30, bubbles: true }));
+
+  // 6. Synthetic drag (buttons: 0 moves, including after mousedown buttons: 1) preserves gesture and double-click word anchor
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 100, clientY: 190, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, clientX: 100, clientY: 190, bubbles: true }));
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 100, clientY: 190, bubbles: true }));
+  assert.equal(env.window.getSelection().toString(), 'Mittlerer');
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 0, clientX: -80, clientY: 30, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 0, clientX: -80, clientY: 190, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, clientX: -80, clientY: 190, bubbles: true }));
+  assert.equal(env.window.getSelection().toString(), 'Mittlerer', 'Synthetic buttons:0 drag must preserve double-click word anchor');
+});
+
 test('review regressions (2026-12-12): opaque tables preserve safe tags, collapse blank lines, strip data-md-src, and reject Linux data-URL images in opaque tables', async t => {
   const source = 'Vorher\n';
   const html = '<div data-md-block="1"><p>Vorher</p></div>';
@@ -1575,5 +1723,38 @@ test('review regressions (2026-12-12): tight list after table/opaque_block, task
       assert.ok(event.defaultPrevented);
       assert.equal(messages.at(-1).kind, 'protectedFormat');
     }
+  }
+});
+
+test('contextmenu on linked images in opaque blocks opens linkMenu and suppresses native menu when fenced', async t => {
+  // 1. Verlinktes Bild im opaken Block hat keine ProseMirror-Bildposition, löst aber linkMenu aus.
+  {
+    const source = '<a href="https://example.org/doc.md"><img src="a.png" alt="A"></a>\n';
+    const html = '<div data-md-block="1"><div data-md-opaque="atom-1" contenteditable="false"><a href="https://example.org/doc.md"><img src="a.png" alt="A"></a></div></div>';
+    const { started, root, messages, window } = await mountBridge(t, html, source, [{ id: 1, hidden: false, source }], { opaqueSources: { 'atom-1': source } });
+    assert.ok(started);
+    const img = root.querySelector('a img');
+    const event = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 12, clientY: 24 });
+    img.dispatchEvent(event);
+    assert.ok(event.defaultPrevented);
+    assert.deepEqual(messages.at(-1), { kind: 'linkMenu', session: 'fixture', href: 'https://example.org/doc.md', x: 12, y: 24 });
+  }
+  // 2. Verlinktes editierbares Bild unterdrückt auch bei aktivem Fence das native WebKit-Menü.
+  {
+    const source = '[![A](a.png)](https://example.org/img)\n';
+    const html = '<div data-md-block="1"><p><a href="https://example.org/img"><img data-md-src="a.png" src="a.png" alt="A"></a></p></div>';
+    const { started, api, root, messages, window } = await mountBridge(t, html, source, [{ id: 1, hidden: false, source }]);
+    assert.ok(started);
+    const img = root.querySelector('a img[data-md-src]');
+    const normal = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 6 });
+    img.dispatchEvent(normal);
+    assert.ok(normal.defaultPrevented);
+    assert.equal(messages.at(-1)?.kind, 'imageMenu');
+    const before = messages.length;
+    api.setFailed();
+    const fencedEvent = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 7, clientY: 8 });
+    img.dispatchEvent(fencedEvent);
+    assert.ok(fencedEvent.defaultPrevented);
+    assert.equal(messages.length, before);
   }
 });

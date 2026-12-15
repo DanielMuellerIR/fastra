@@ -7,6 +7,20 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.81] — 2026-12-15
+
+### Behoben
+
+- **Visueller Markdown-Editor (macOS und Linux).** Teilauswahlen per Maus auf der ersten und letzten Zeile eines Dokuments springen nicht mehr unerwartet an den Zeilenanfang oder das Zeilenende und lösen kein vorzeitiges Auto-Scrollen mehr aus. Beim Ziehen einer Textauswahl über beliebige Fenster- oder Inhaltsränder hinaus (links, rechts, oben, unten und diagonal) wird die Auswahl kontinuierlich in alle Richtungen erweitert, verkleinert und über den Anker hinweg umgekehrt; vertikales Auto-Scrollen greift gezielt außerhalb des sichtbaren Fensterbereichs. Bestehende Doppel-/Dreifachklick- und Shift-Anker sowie das Ziehen markierter Texte und Bilder per Drag-and-drop bleiben erhalten.
+
+## [v1.243.80] — 2026-12-15
+
+### Behoben
+
+- **Visueller Markdown-Editor & Linkmenü (macOS und Linux).** Linux lehnt leere Ziele, führende Leerzeichen vor Schemata (`javascript:`, `file:`, `//`) sowie pfadlose `mailto:`-URIs bei Markdown-Zielprüfung und externen Links ab; das Link-Popover wird über `RichEditor` verwaltet und beim Ausblenden bzw. Abbauen zusammen mit offenen Portalanfragen aufgeräumt. macOS trimmt Link-Ziele beim Einfügen und im Linkmenü konsistent, verhindert den Rückfall von Schema-URIs in den lokalen `.md`-Dateizweig und prüft die aktuelle Coordinator-Instanz. Rechtsklicks auf verlinkte Bilder in opaken Blöcken öffnen das Linkmenü, und bei verlinkten Bildern im gesperrten Zustand wird das native WebKit-Menü unterdrückt.
+- **Markdown speichern unter (macOS).** `MarkdownImageStore.StoredImage` führt den bereits berechneten relativen Bildpfad mit, den `MarkdownSaveAs` nach Zielordner-Prüfung direkt übernimmt.
+- **4D-Makro-Dialog & -Laufzeit (Linux).** Einstellungs-Saves aktualisieren stets die aktuell offene Dialoginstanz, brechen nach erfolgreichem Speichern bei geschlossenem Dialog laufende Refreshes sauber ab und halten die „Vorschau vorbereiten“-Schaltfläche bei fehlendem Katalog inaktiv. Ein ungenutzter Parameter in `private_project::open_at` entfällt.
+
 ## [v1.243.79] — 2026-12-14
 
 ### Behoben

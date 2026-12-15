@@ -30,6 +30,7 @@ enum MarkdownImageStore {
     /// nach bestätigter Aufräumvorschau aus dem Images-Ordner verschwinden.
     struct StoredImage: Sendable {
         let link: String
+        let relativePath: String?
         let fileURL: URL
         let createdByInsertion: Bool
         let imagesDirectoryCreated: Bool
@@ -281,6 +282,7 @@ enum MarkdownImageStore {
                     guard directoryStillMatches(opened) else { throw StoreError.invalidImagesDirectory }
                     let result = StoredImage(
                         link: markdownImageLink(fileName: name, relativePath: relative),
+                        relativePath: relative,
                         fileURL: target, createdByInsertion: true,
                         imagesDirectoryCreated: opened.created,
                         identity: try publication.identity(), contentSHA256: contentSHA256,
@@ -375,6 +377,7 @@ enum MarkdownImageStore {
                     guard directoryStillMatches(opened) else { throw StoreError.invalidImagesDirectory }
                     let result = StoredImage(
                         link: markdownImageLink(fileName: candidateName, relativePath: relative),
+                        relativePath: relative,
                         fileURL: candidate, createdByInsertion: true,
                         imagesDirectoryCreated: opened.created,
                         identity: try publication.identity(), contentSHA256: contentSHA256,
@@ -493,7 +496,7 @@ enum MarkdownImageStore {
         let identity = try storedFileIdentity(fromFD: fd)
         let hash = try storedFileHash(fromFD: fd)
         guard identity == (try storedFileIdentity(fromFD: fd)) else { throw StoreError.unreadableImage }
-        return StoredImage(link: "", fileURL: url, createdByInsertion: false,
+        return StoredImage(link: "", relativePath: nil, fileURL: url, createdByInsertion: false,
                            imagesDirectoryCreated: false, identity: identity, contentSHA256: hash, reservationKey: reservationKey(for: url))
     }
 

@@ -389,6 +389,7 @@ pub struct RichEditor {
     failed: Cell<bool>,
     operation: Cell<u64>,
     clipboard_request: Cell<u64>,
+    link_popover: RefCell<Option<gtk::Popover>>,
     link_request: RefCell<Option<markdown::external_links::Request>>,
     clipboard_busy: Cell<bool>,
     images:Rc<RefCell<images::Cache>>,
@@ -530,6 +531,7 @@ impl RichEditor {
             failed: Cell::new(false),
             operation: Cell::new(0),
             clipboard_request: Cell::new(0),
+            link_popover: RefCell::new(None),
             link_request: RefCell::new(None),
             clipboard_busy: Cell::new(false),
             images:image_cache.clone(),staged_images:staged_cache,image_cancel:image_cancel.clone(),assets:Rc::new(RefCell::new(asset_ui::State::default())),
@@ -684,6 +686,20 @@ impl RichEditor {
                     if result.as_ref().is_some_and(|v|v["ok"]==true && v["session"]==editor.session){editor.ready.set(true);editor.refresh_outline();#[cfg(debug_assertions)] asset_ui::test_seed_clipboard(&editor);image_watch::start(&editor);if editor.images.borrow().warnings.is_empty(){editor.status.set_text("");}else{editor.status.set_text(editor.text("Rich-Markdown · einige Bilder konnten nicht geladen werden; Quellverweise bleiben erhalten.","Rich Markdown · some images could not be loaded; source references are retained."));}}
                     else {editor.fail("Rich-Editor konnte die Quelle nicht verlustfrei übernehmen.","Rich editor could not adopt the source losslessly.");}
                 }});
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        editor.view.connect_unmap(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.close_link_menu();
+                editor.link_request.borrow_mut().take();
+            }
+        });
+        let weak = Rc::downgrade(&editor);
+        editor.view.connect_unrealize(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.close_link_menu();
+                editor.link_request.borrow_mut().take();
             }
         });
         let weak = Rc::downgrade(&editor);
@@ -1661,7 +1677,51 @@ pub fn run_selftest(ui: Rc<Ui>) {
                 if !editor.ready.get() {
                     return glib::ControlFlow::Continue;
                 }
-                println!("PASS Rich roundtrip: real WebKit formatting/undo/redo/table/NBSP/Unicode, BOM/protected source preservation, Save synchronization, pending mode switch held, stale mode ignored; closing through synchronized clean-window path");
+                let reply = response.clone();
+                editor.evaluate(
+                    "await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));\
+                    const root=document.getElementById('fastra-visual');\
+                    const h1=root.querySelector('h1');\
+                    const p=root.querySelector('p');\
+                    const li=root.querySelector('li p')||root.querySelector('li');\
+                    const h1R=h1.getBoundingClientRect(),pR=p.getBoundingClientRect(),liR=li.getBoundingClientRect();\
+                    const tn=p.querySelector('strong')?.firstChild||p.firstChild;\
+                    const r1=document.createRange();r1.setStart(tn,0);r1.setEnd(tn,1);\
+                    const r2=document.createRange();r2.setStart(tn,5);r2.setEnd(tn,6);\
+                    const sR=r1.getBoundingClientRect(),eR=r2.getBoundingClientRect(),py=(sR.top+sR.bottom)/2;\
+                    root.dispatchEvent(new MouseEvent('mousedown',{button:0,buttons:1,clientX:sR.left,clientY:py,bubbles:true,cancelable:true}));\
+                    document.dispatchEvent(new MouseEvent('mousemove',{buttons:1,clientX:eR.left,clientY:py,bubbles:true,cancelable:true}));\
+                    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));\
+                    document.dispatchEvent(new MouseEvent('mouseup',{button:0,buttons:0,clientX:eR.left,clientY:py,bubbles:true,cancelable:true}));\
+                    const partial=getSelection().toString();\
+                    root.dispatchEvent(new MouseEvent('mousedown',{button:0,buttons:1,clientX:pR.left+60,clientY:(pR.top+pR.bottom)/2,bubbles:true,cancelable:true}));\
+                    document.dispatchEvent(new MouseEvent('mousemove',{buttons:1,clientX:-80,clientY:(h1R.top+h1R.bottom)/2,bubbles:true,cancelable:true}));\
+                    const extUp=getSelection().toString();\
+                    document.dispatchEvent(new MouseEvent('mousemove',{buttons:1,clientX:-80,clientY:(pR.top+pR.bottom)/2,bubbles:true,cancelable:true}));\
+                    const shrunk=getSelection().toString();\
+                    document.dispatchEvent(new MouseEvent('mousemove',{buttons:1,clientX:1200,clientY:(liR.top+liR.bottom)/2,bubbles:true,cancelable:true}));\
+                    const revRight=getSelection().toString();\
+                    document.dispatchEvent(new MouseEvent('mouseup',{button:0,buttons:0,clientX:1200,clientY:(liR.top+liR.bottom)/2,bubbles:true,cancelable:true}));\
+                    return JSON.stringify({partial,extUp,shrunk,revRight});",
+                    move |v| {
+                        *reply.borrow_mut() = v;
+                    },
+                );
+                stage.set(13);
+            }
+            13 => {
+                let Some(result) = response.borrow_mut().take() else {
+                    return glib::ControlFlow::Continue;
+                };
+                let partial = result["partial"].as_str().unwrap_or("");
+                let ext_up = result["extUp"].as_str().unwrap_or("");
+                let shrunk = result["shrunk"].as_str().unwrap_or("");
+                let rev_right = result["revRight"].as_str().unwrap_or("");
+                assert!(partial.contains("Alpha") && !partial.contains("Beta"), "partial={partial:?}");
+                assert!(ext_up.contains("Rich gate"), "ext_up={ext_up:?}");
+                assert!(!shrunk.contains("Rich gate") && shrunk.contains("Alpha"), "shrunk={shrunk:?}");
+                assert!(!rev_right.contains("Rich gate") && rev_right.contains("first"), "rev_right={rev_right:?}");
+                println!("PASS Rich roundtrip: real WebKit formatting/undo/redo/table/NBSP/Unicode, drag-selection inside and outside viewport, BOM/protected source preservation, Save synchronization, pending mode switch held, stale mode ignored; closing through synchronized clean-window path");
                 ui.window.close();
                 stage.set(9);
             }

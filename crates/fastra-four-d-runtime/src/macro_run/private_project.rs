@@ -28,18 +28,14 @@ impl Default for Budget {
         }
     }
 }
-fn open_at(parent: &fs::File, name: &OsStr, directory: bool) -> Result<fs::File, Failure> {
+fn open_at(parent: &fs::File, name: &OsStr) -> Result<fs::File, Failure> {
     use std::os::fd::FromRawFd;
     let name = std::ffi::CString::new(name.as_bytes()).map_err(io)?;
     let fd = unsafe {
         libc::openat(
             parent.as_raw_fd(),
             name.as_ptr(),
-            libc::O_RDONLY
-                | libc::O_NOFOLLOW
-                | libc::O_NONBLOCK
-                | libc::O_CLOEXEC
-                | if directory { libc::O_DIRECTORY } else { 0 },
+            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
         )
     };
     if fd < 0 {
@@ -87,7 +83,7 @@ fn walk(
         if depth == 0 && (name.as_bytes().starts_with(b"userPreferences.") || name == ".git") {
             continue;
         }
-        let item = open_at(source, &name, false)?;
+        let item = open_at(source, &name)?;
         let meta = item.metadata().map_err(io)?;
         let dest = destination.join(&name);
         if meta.is_dir() {

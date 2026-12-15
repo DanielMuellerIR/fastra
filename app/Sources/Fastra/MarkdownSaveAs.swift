@@ -147,7 +147,6 @@ enum MarkdownSaveAs {
                 if stored.createdByInsertion { created.append(stored) }
             }
             let resolvedTargetDir = targetURL.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-            let resolvedTargetURL = resolvedTargetDir.appendingPathComponent(targetURL.lastPathComponent)
             let output = NSMutableString(string: content)
             var lastLocation = output.length
             for reference in references.sorted(by: { $0.range.location > $1.range.location }) {
@@ -156,7 +155,8 @@ enum MarkdownSaveAs {
                     throw MarkdownImageStore.StoreError.unreadableImage
                 }
                 guard let copy = copies[reference.url],
-                      let path = MarkdownImageStore.relativeLinkPath(from: resolvedTargetURL, to: copy.fileURL) else {
+                      let path = copy.relativePath,
+                      copy.fileURL.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL == resolvedTargetDir else {
                     throw MarkdownImageStore.StoreError.invalidImagesDirectory
                 }
                 output.replaceCharacters(in: reference.range, with: reference.replacement(path))

@@ -506,7 +506,6 @@ pub(super) fn save_setting(state: &Rc<State>, change: discovery::Change) {
         "Saving macro selection …",
     ));
     let weak_hub = Rc::downgrade(&hub);
-    let weak = Rc::downgrade(state);
     git_view::background(
         move || {
             pending.recv().map_err(|_| {
@@ -530,15 +529,21 @@ pub(super) fn save_setting(state: &Rc<State>, change: discovery::Change) {
                         h.last_applied_settings_generation.set(settings_generation);
                         h.settings_loaded.set(true);
                         *h.config.borrow_mut() = config;
-                        if h.dialog.borrow().upgrade().is_some() {
+                        let has_dialog = h.dialog.borrow().upgrade().is_some();
+                        if has_dialog {
                             h.refresh(true, false);
                         } else {
-                            // Fenster wurde inzwischen geschlossen: Katalog-Cache für den nächsten Start invalidieren.
+                            // Fenster wurde inzwischen geschlossen: laufenden Refresh abbrechen und Cache invalidieren.
+                            h.cancel.borrow().cancel();
+                            h.generation.set(h.generation.get() + 1);
+                            h.busy.set(false);
                             h.key.borrow_mut().take();
                             h.catalog.borrow_mut().take();
+                            h.problem.borrow_mut().take();
                         }
                     }
-                    if let Some(s) = weak.upgrade() {
+                    let dialog = h.dialog.borrow().upgrade();
+                    if let Some(s) = dialog {
                         render_settings(&s);
                         s.update_prepare_sensitivity();
                         if is_latest && all_settled {
@@ -547,7 +552,8 @@ pub(super) fn save_setting(state: &Rc<State>, change: discovery::Change) {
                     }
                 }
                 Err(e) => {
-                    if let Some(s) = weak.upgrade() {
+                    let dialog = h.dialog.borrow().upgrade();
+                    if let Some(s) = dialog {
                         s.update_prepare_sensitivity();
                         if is_latest {
                             s.render();
