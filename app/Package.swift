@@ -26,10 +26,11 @@ let package = Package(
         // v1.0.0 ist ein altes Tag von 2023 ohne Swift-Binding; die aktuelle
         // Release-Linie ist 0.2x (v0.25.0 = 2025-09, mit Package.swift).
         .package(url: "https://github.com/tree-sitter/tree-sitter-regex", exact: "0.25.0"),
-        // Transitiv schon via CodeEditSourceEditor im Graph (ChimeHQ, 0.25.0
-        // resolved) — hier explizit, damit unser RegexTokenizer die
-        // Parser-/Node-API typsicher nutzen kann.
-        .package(url: "https://github.com/ChimeHQ/SwiftTreeSitter", from: "0.25.0"),
+        // RegexTokenizer benötigt die Parser- und Node-API von SwiftTreeSitter.
+        // Der frühere Tag 0.25.0 fehlt upstream. Dieselbe Revision direkt
+        // verwenden, damit auch ein frischer Checkout ohne Tag-Cache baut.
+        .package(url: "https://github.com/ChimeHQ/SwiftTreeSitter",
+                 revision: "08ef81eb8620617b55b08868126707ad72bf754f"),
         // Markdown-Vorschau: direkter GFM-Parser für Tabellen, Task-Listen,
         // Durchstreichungen und Code-Blöcke. Die direkte Einbindung ist nötig,
         // damit dieselbe Extension-Liste vom Parser bis zum HTML-Renderer reicht.

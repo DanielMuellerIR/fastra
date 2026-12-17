@@ -699,6 +699,12 @@ Gatekeeper-Akzeptanz und Codesignatur des Quell-Bundles. Beim Version-Bump
 `app/Info.plist` mitziehen (siehe AGENTS.md), sonst zeigt die App eine veraltete
 Version.
 
+SwiftTreeSitter ist direkt auf die bisherige Git-Revision von 0.25.0
+festgelegt. Das externe Repository bietet den Tag nicht mehr an. Ein lokaler
+Cache mit dem alten Tag kann die fehlgeschlagene Versionsauflösung verdecken.
+Bei einer Änderung der Abhängigkeit den Build daher auch in einem frischen
+Checkout ohne diesen Tag prüfen.
+
 `build.sh` kapselt den Xcode-Toolchain-Wechsel und die Checkout-Patches
 (SwiftLint-Plugins aus, CodeEditSymbols Resources, CMD+F-Zombie-Kill,
 toter cursorPositions-Reconcile, verworfene Auto-Vervollständigung schließen,
