@@ -21,6 +21,11 @@ zur bestehenden WebKit-Sitzung. Der Wiederaufbau wartet begrenzt auf Layout;
 eigene Eingaben entwerten eine ausstehende Wiederherstellung. Fremde Dokumente,
 Fenster oder alte Revisionen dürfen den gespeicherten Ausschnitt nicht nutzen.
 
+Beim Tabellen-Drag misst die ProseMirror-Bridge die Scrollgrenze anhand von
+`clientHeight` und bestätigt Bewegung über die Änderung von `window.scrollY`.
+Die [AppKit-Ereignisfolge](../../app/LESSONS-LEARNED.md#synthetische-appkit-drags-können-das-tastenbit-verlieren)
+unterscheidet synthetische Drags von Bewegungen mit gedrückter Primärtaste.
+
 ## Nachweis und offene Zuordnung
 
 `tools/linux-probes/wysiwyg-report/run.py` prüft zehn synthetische Fälle mit
@@ -51,3 +56,25 @@ Native RTF-, Bild- und Dateipaketimporte verwenden die gesondert dokumentierten
 [Pfade für Bilder und RTF](rich-assets.md) und die lokale
 [PMT-Anbindung](F13-HOST.md). Die später ergänzten gemeinsamen Bildskripte
 benötigen weiterhin ihre erneute Mac-Fensterabnahme.
+
+## Tabellen, Zwischenablage und Speicherhinweise (2026-12-17)
+
+Der gemeinsame Editor kopiert Textteile eines Listenabsatzes ohne Listenrahmen.
+Ganze Listenabsätze behalten den Rahmen. Ein einzeln ausgewählter harter
+Umbruch behält ebenfalls den Rahmen, weil ein freistehendes `<br>` als
+geschützter HTML-Block eingelesen werden kann.
+
+Auf beiden Plattformen bleiben die Tabellenwerkzeuge in der vorhandenen
+Formatleiste. Die Linux-Leiste bietet Zeilen-, Spalten- und Ausrichtungsmenüs.
+Der Mac hat zusätzlich einen Dialog für tabulatorgetrennte Daten mit eigener
+Bestätigung. Linux hat dafür bisher keinen entsprechenden Dialog. Der
+laufende Vergleich der Ansicht mit dem neu gerenderten Markdown und der
+JSON-Diagnoseexport mit lokalen Warnzählern gehören zum Mac-Editor.
+Linux zeigt seine bestehenden Bearbeitungshinweise über der Textfläche an.
+
+Bei der Linux-Gegenprüfung scheiterten auch mit einem älteren Build zwei
+Tests. In `rich-clipboard` fehlte bei der dokumentweiten Auswahl am Ende ein
+geschützter HTML-Block im kopierten Markdown. Ob die Auswahl oder die
+Übertragung dafür verantwortlich ist, bleibt zu klären. `rich-blank-lines`
+fand die Speichern-Schaltfläche nicht und erreichte daher den Vergleich mit
+dem wieder geöffneten Dokument nicht.

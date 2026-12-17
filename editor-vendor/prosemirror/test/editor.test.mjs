@@ -176,6 +176,20 @@ test('Finding #7: heading & list commands work cleanly on loose and nested lists
   view.destroy();
 });
 
+test('break diagnostics locate late omissions and changes in blank-line count', t => {
+  const { root } = createDOMEnv(t, '<p>A<br>B</p>'.repeat(18) + '<p>C<br><br>D</p>');
+  const live = saveAppearance(root);
+  root.querySelector('p:last-child br').remove();
+  const saved = saveAppearance(root);
+  const mismatch = diffAppearance(live, saved);
+  assert.equal(mismatch.outcome, 'breaks');
+  assert.equal(mismatch.diff.offset, live.text.indexOf('C') + 1);
+  assert.equal(mismatch.diff.liveAtOffset, 2);
+  assert.equal(mismatch.diff.savedAtOffset, 1);
+  root.querySelector('p:last-child br').replaceWith(' ');
+  assert.equal(diffAppearance(live, saveAppearance(root)).diff.savedAtOffset, 0);
+});
+
 test('Finding #2: diagnosticReport redacts snippets/summaries when includeContent=false', t => {
   const { document, root } = createDOMEnv(t, '<p>Geheimer Text im Absatz</p>');
   const sent = [];
@@ -804,6 +818,10 @@ test('a full table cell accepts an owned local image and rolls back to its exact
   assert.equal(api.rollbackImageChange(change.revision, markdown), true);
   api.completeAction('fixture');
   api.completeImageAction('fixture', change.revision);
+  const position = messages.findLast(message => message.kind === 'tableContext');
+  assert.equal(position.revision, change.revision);
+  assert.equal(position.context.reason, '');
+  assert.equal(position.context.canAddRowAfter, true);
   assert.equal(api.markdown(), markdown);
   assert.equal(root.querySelector('td').textContent, 'Old');
   assert.equal(api.canUndo(), false);
@@ -1414,7 +1432,11 @@ test('drag inside bottom/top 44px does not jump to line boundary, and outside-vi
   root.getBoundingClientRect = () => rect(20, 20, 660, 360);
   paragraphs[0].getBoundingClientRect = () => rect(20, 20, 650, 20);
   paragraphs[1].getBoundingClientRect = () => rect(20, 180, 650, 20);
-  paragraphs[2].getBoundingClientRect = () => rect(20, 360, 650, 20);
+  let bottomMeasurements = 0;
+  paragraphs[2].getBoundingClientRect = () => {
+    bottomMeasurements++;
+    return rect(20, 360, 650, 20);
+  };
 
   // Stub caret/element hit-testing so ProseMirror posAtCoords resolves deterministic points inside root.
   const hitFor = (x, y) => {
@@ -1469,8 +1491,10 @@ test('drag inside bottom/top 44px does not jump to line boundary, and outside-vi
   // 2. Fehler 2: Drag from middle paragraph out LEFT (x=-80), move UP (extend), move DOWN (shrink),
   // move further DOWN past anchor (reverse), move RIGHT outside (x=900 -> line end).
   root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 100, clientY: 190, bubbles: true }));
+  bottomMeasurements = 0;
   // Move left outside window & up to first paragraph -> extends upward to start of line 1
   env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: -80, clientY: 30, bubbles: true }));
+  assert.equal(bottomMeasurements, 0, 'Ein direkter Zeilentreffer vermisst keine entfernten Absätze');
   const extendedUp = env.window.getSelection().toString();
   assert.ok(extendedUp.includes('Erste Zeile oben'), `Outside-left drag UP must extend to top line, got: ${JSON.stringify(extendedUp)}`);
 
@@ -1519,6 +1543,8 @@ test('drag inside bottom/top 44px does not jump to line boundary, and outside-vi
   activeRange.getClientRects = () => [rect(20, 180, 100, 20)];
   root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 60, clientY: 190, bubbles: true }));
   env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: -80, clientY: 30, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 0, clientX: -80, clientY: 30, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 0, clientX: -90, clientY: 31, bubbles: true }));
   assert.equal(env.window.getSelection().toString(), 'Mittl', 'Dragging existing selection out of editor must preserve selection for dragstart');
   root.dispatchEvent(new env.window.Event('dragstart', { bubbles: true, cancelable: true }));
   env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, clientX: -80, clientY: 30, bubbles: true }));
@@ -1532,6 +1558,156 @@ test('drag inside bottom/top 44px does not jump to line boundary, and outside-vi
   env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 0, clientX: -80, clientY: 190, bubbles: true }));
   env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, clientX: -80, clientY: 190, bubbles: true }));
   assert.equal(env.window.getSelection().toString(), 'Mittlerer', 'Synthetic buttons:0 drag must preserve double-click word anchor');
+
+  // Nach einer echten Innenbewegung gibt ProseMirror die native Geste frei.
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 35, clientY: 190, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: 100, clientY: 190, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, clientX: 100, clientY: 190, bubbles: true }));
+  env.window.getSelection().getRangeAt(0).getClientRects = () => [rect(20, 180, 100, 20)];
+  Object.defineProperty(env.document.documentElement, 'scrollHeight', { value: 800, configurable: true });
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 60, clientY: 190, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: 72, clientY: 190, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: 72, clientY: 410, bubbles: true }));
+  const firstFrame = rafQueue.splice(0);
+  for (const callback of firstFrame) callback(16);
+  assert.equal(scrollCalls, 1, 'Nach dem Wechsel zur Textauswahl scrollt der Zug außerhalb weiter');
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, clientX: 72, clientY: 410, bubbles: true }));
+
+});
+
+test('a clipped indented list item wins over a wider paragraph below', async t => {
+  const blocks = [
+    { id: 1, source: '- Liste\n\n' },
+    { id: 2, source: 'Absatz danach\n' }
+  ];
+  const html = '<div data-md-block="1"><ul><li><p>Liste</p></li></ul></div>'
+    + '<div data-md-block="2"><p>Absatz danach</p></div>';
+  const { root, ...env } = await mountBridge(t, html, blocks.map(block => block.source).join(''), blocks);
+  Object.defineProperty(env.window, 'innerWidth', { value: 320, configurable: true });
+  Object.defineProperty(env.window, 'innerHeight', { value: 400, configurable: true });
+  Object.defineProperty(env.window, 'scrollY', { value: 100, configurable: true });
+  env.window.getSelection().modify = () => {};
+
+  const [list, paragraph] = root.querySelectorAll('p');
+  const rect = (left, top, right, bottom) => ({
+    left, top, right, bottom, width: right - left, height: bottom - top
+  });
+  root.getBoundingClientRect = () => rect(20, -100, 300, 360);
+  for (const node of root.querySelectorAll('ul, li, p')) {
+    node.getBoundingClientRect = () => node === paragraph ? rect(20, 14, 300, 35) : rect(180, -17, 290, 3);
+  }
+  env.document.elementFromPoint = (x, y) => y <= 3 && x >= 180 ? list : y >= 14 ? paragraph : root;
+  env.document.caretRangeFromPoint = (x, y) => {
+    const target = env.document.elementFromPoint(x, y);
+    if (target === root) return null;
+    const range = env.document.createRange();
+    range.setStart(target.firstChild, target === paragraph ? 6 : 0);
+    range.collapse(true);
+    return range;
+  };
+
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 100, clientY: 25, bubbles: true }));
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: -50, clientY: -10, bubbles: true }));
+  assert.match(env.window.getSelection().toString(), /Liste/);
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, clientX: -50, clientY: -10, bubbles: true }));
+});
+
+test('drag projection through a paragraph gap measures only nearby blocks', async t => {
+  const count = 128;
+  const blocks = Array.from({ length: count }, (_, i) => ({ id: i + 1, source: `Absatz ${i}\n\n` }));
+  const html = blocks.map(({ id }, i) => `<div data-md-block="${id}"><p>Absatz ${i}</p></div>`).join('');
+  const { root, ...env } = await mountBridge(t, html, blocks.map(block => block.source).join(''), blocks);
+  Object.defineProperty(env.window, 'innerWidth', { value: 700, configurable: true });
+  Object.defineProperty(env.window, 'innerHeight', { value: 400, configurable: true });
+  env.window.getSelection().modify = () => {};
+
+  const rect = (left, top, width, height) => ({
+    left, top, width, height, right: left + width, bottom: top + height, x: left, y: top
+  });
+  const paragraphs = root.querySelectorAll('p');
+  let measured = 0;
+  root.getBoundingClientRect = () => rect(20, 0, 660, count * 30);
+  paragraphs.forEach((paragraph, i) => {
+    paragraph.getBoundingClientRect = () => {
+      measured++;
+      return rect(20, i * 30, 650, 14);
+    };
+  });
+
+  env.document.elementFromPoint = (_x, y) => y % 30 < 14 ? paragraphs[Math.floor(y / 30)] : root;
+  env.document.caretRangeFromPoint = (x, y) => {
+    const node = paragraphs[Math.floor(y / 30)]?.firstChild;
+    if (!node) return null;
+    const range = env.document.createRange();
+    range.setStart(node, x > 50 ? 3 : 0);
+    range.collapse(true);
+    return range;
+  };
+
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 100, clientY: 123, bubbles: true }));
+  measured = 0;
+  // y=286 liegt zwischen Absatz 9 und 10, x liegt außerhalb des Fensters.
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: -80, clientY: 286, bubbles: true }));
+  assert.match(env.window.getSelection().toString(), /Absatz 8/);
+  assert.ok(measured < 32, `${measured} Geometrieabfragen für ${count} Absätze`);
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, clientX: -80, clientY: 286, bubbles: true }));
+});
+
+test('drag projection before a nested list visits only its closest edge', async t => {
+  const count = 10;
+  const blocks = Array.from({ length: count }, (_, i) => ({ id: i + 1, source: `Absatz ${i}\n\n` }));
+  const paragraphsHTML = blocks.map(({ id }, i) => `<div data-md-block="${id}"><p>Absatz ${i}</p></div>`).join('');
+  // Die Lücke grenzt an eine tief verschachtelte Liste. Bei zwei Kindern je
+  // Ebene würde die Suche nach beiden Nachbarn sonst den ganzen Baum lesen.
+  function list(depth) {
+    if (!depth) return '';
+    return '<ul>' + ('<li><p>Eintrag</p>' + list(depth - 1) + '</li>').repeat(2) + '</ul>';
+  }
+  blocks.push({ id: 11, source: '- Eintrag\n'.repeat(254) });
+  const html = paragraphsHTML + '<div data-md-block="11">' + list(7) + '</div>';
+  const { root, ...env } = await mountBridge(t, html, blocks.map(block => block.source).join(''), blocks);
+  Object.defineProperty(env.window, 'innerWidth', { value: 700, configurable: true });
+  Object.defineProperty(env.window, 'innerHeight', { value: 400, configurable: true });
+  env.window.getSelection().modify = () => {};
+
+  const rect = (left, top, width, height) => ({
+    left, top, width, height, right: left + width, bottom: top + height, x: left, y: top
+  });
+  const paragraphs = root.querySelectorAll('p');
+  let measured = 0;
+  root.getBoundingClientRect = () => rect(20, 0, 660, paragraphs.length * 30);
+  for (const element of root.querySelectorAll('ul,li')) {
+    const start = Array.prototype.indexOf.call(paragraphs, element.querySelector('p'));
+    const height = element.querySelectorAll('p').length * 30;
+    element.getBoundingClientRect = () => {
+      measured++;
+      return rect(20, start * 30, 650, height);
+    };
+  }
+  paragraphs.forEach((paragraph, i) => {
+    paragraph.getBoundingClientRect = () => {
+      measured++;
+      return rect(20, i * 30, 650, 14);
+    };
+  });
+
+  env.document.elementFromPoint = (_x, y) => y % 30 < 14 ? paragraphs[Math.floor(y / 30)] : root;
+  env.document.caretRangeFromPoint = (x, y) => {
+    const node = paragraphs[Math.floor(y / 30)]?.firstChild;
+    if (!node) return null;
+    const range = env.document.createRange();
+    range.setStart(node, x > 50 ? 3 : 0);
+    range.collapse(true);
+    return range;
+  };
+
+  root.dispatchEvent(new env.window.MouseEvent('mousedown', { button: 0, buttons: 1, clientX: 100, clientY: 123, bubbles: true }));
+  measured = 0;
+  // y=286 liegt zwischen Absatz 9 und der Liste, x liegt außerhalb des Fensters.
+  env.document.dispatchEvent(new env.window.MouseEvent('mousemove', { buttons: 1, clientX: -80, clientY: 286, bubbles: true }));
+  assert.match(env.window.getSelection().toString(), /Absatz 8/);
+  assert.ok(measured < 48, `${measured} Geometrieabfragen für ${paragraphs.length} Absätze`);
+  env.document.dispatchEvent(new env.window.MouseEvent('mouseup', { button: 0, buttons: 0, clientX: -80, clientY: 286, bubbles: true }));
 });
 
 test('review regressions (2026-12-12): opaque tables preserve safe tags, collapse blank lines, strip data-md-src, and reject Linux data-URL images in opaque tables', async t => {
@@ -1756,5 +1932,87 @@ test('contextmenu on linked images in opaque blocks opens linkMenu and suppresse
     img.dispatchEvent(fencedEvent);
     assert.ok(fencedEvent.defaultPrevented);
     assert.equal(messages.length, before);
+  }
+});
+
+test('Teilauswahlen aus einer Liste werden im laufenden Absatz mit Markierung und Umbruch eingefügt', async t => {
+  const listSource = '- Eins\n- Anfang ==???==  \n  Fortsetzung\n';
+  const paragraphSource = 'Ziel<br>\n**Danach**\n';
+  const source = listSource + '\n' + paragraphSource;
+  const { root, api, document, window, copies } = await mountBridge(t,
+    '<div data-md-block="1"><ul><li><p>Eins</p></li><li><p>Anfang <mark>???</mark><br>Fortsetzung</p></li></ul></div>' +
+    '<div data-md-block="2"><p>Ziel<br><strong>Danach</strong></p></div>',
+    source, [{ id: 1, source: listSource + '\n' }, { id: 2, source: paragraphSource }]);
+
+  function setRange(from, fromOffset, to, toOffset) {
+    const range = document.createRange();
+    range.setStart(from, fromOffset);
+    range.setEnd(to, toOffset);
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+  }
+
+  const item = root.querySelector('li:nth-child(2) p');
+  const marker = item.querySelector('mark').firstChild;
+  setRange(marker, marker.length, item.lastChild, 0);
+  root.dispatchEvent(new window.Event('copy', { bubbles: true, cancelable: true }));
+  const onlyBreak = copies.at(-1);
+  assert.equal(onlyBreak.markdown, '- <br>');
+  api.completeClipboard(onlyBreak.bookmark, false, true);
+  setRange(marker, marker.length, item.lastChild, item.lastChild.length);
+  root.dispatchEvent(new window.Event('copy', { bubbles: true, cancelable: true }));
+  const leading = copies.at(-1);
+  assert.equal(leading.markdown, '<br>Fortsetzung');
+  api.completeClipboard(leading.bookmark, false, true);
+  setRange(marker, 0, marker, marker.length);
+  root.dispatchEvent(new window.Event('copy', { bubbles: true, cancelable: true }));
+  const marked = copies.at(-1);
+  assert.equal(marked.markdown, '==???==');
+  api.completeClipboard(marked.bookmark, false, true);
+
+  const end = item.lastChild;
+  setRange(end, end.length, end, end.length);
+  assert.equal(api.insertClipboardHTML(api.bookmarkClipboard(), marked.html).ok, true);
+  assert.equal(root.querySelectorAll('li').length, 2);
+  assert.equal(item.lastElementChild.localName, 'mark');
+  assert.equal(item.lastElementChild.textContent, '???');
+  assert.equal(item.textContent, 'Anfang ???Fortsetzung???');
+  assert.equal(api.undo(), true);
+  assert.equal(api.markdown(), source);
+
+  const restored = root.querySelector('li:nth-child(2) p');
+  setRange(restored.querySelector('mark').firstChild, 0, restored.lastChild, 0);
+  root.dispatchEvent(new window.Event('copy', { bubbles: true, cancelable: true }));
+  const withBreak = copies.at(-1);
+  assert.equal(withBreak.markdown, '==???==<br>');
+  api.completeClipboard(withBreak.bookmark, false, true);
+
+  const target = root.lastElementChild.firstChild;
+  setRange(target, target.length, target, target.length);
+  assert.equal(api.insertClipboardHTML(api.bookmarkClipboard(), withBreak.html).ok, true);
+  assert.equal(root.children.length, 2);
+  assert.equal(root.querySelectorAll('li').length, 2);
+  assert.equal(root.lastElementChild.querySelector('mark').textContent, '???');
+  assert.equal(root.lastElementChild.querySelectorAll('br').length, 2);
+  assert.equal(root.lastElementChild.querySelector('strong').textContent, 'Danach');
+  assert.equal(api.undo(), true);
+  assert.equal(api.markdown(), source);
+});
+
+test('Ein vollständig ausgewählter Listenabsatz behält Nummer oder Aufgabenstatus', async t => {
+  const source = '7. Vorne\n8. Zweitens\n\n- [x] Fertig\n';
+  const { root, api, document, window, copies } = await mountBridge(t,
+    '<div data-md-block="1"><ol start="7"><li><p>Vorne</p></li><li><p>Zweitens</p></li></ol></div>' +
+    '<div data-md-block="2"><ul><li data-task="checked"><p>Fertig</p></li></ul></div>',
+    source, [{ id: 1, source: '7. Vorne\n8. Zweitens\n\n' }, { id: 2, source: '- [x] Fertig\n' }]);
+  for (const [selector, expected] of [['ol li:nth-child(2) p', '8. Zweitens'], ['ul li p', '- [x] Fertig']]) {
+    const range = document.createRange();
+    range.selectNodeContents(root.querySelector(selector));
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    root.dispatchEvent(new window.Event('copy', { bubbles: true, cancelable: true }));
+    const copied = copies.at(-1);
+    assert.equal(copied.markdown, expected);
+    api.completeClipboard(copied.bookmark, false, true);
   }
 });

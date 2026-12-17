@@ -420,6 +420,10 @@ struct EditorView: View {
             // Im ScrollView bleiben alle Befehle erreichbar.
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 2) {
+                    if workspace.activeMarkdownIsVisual {
+                        MarkdownTableBar(workspace: workspace, table: table)
+                            .frame(height: 22)
+                    }
                     ForEach(MarkdownFormatCommand.displayOrder, id: \.rawValue) { command in
                         let unavailableInCell = workspace.activeMarkdownIsVisual
                             && table.context != nil && !command.supportsTableCell
@@ -709,11 +713,18 @@ struct EditorView: View {
                     }
                     if activeTabIsMarkdown, workspace.activeViewMode == .text {
                         markdownToolbar
+                            // Hinweise belegen vorübergehend die Leiste. Auch ganz oben
+                            // bleibt jede Textzeile im WebView sichtbar und anklickbar.
+                            .frame(minHeight: workspace.activeMarkdownIsVisual ? 36 * max(1, uiScale) : nil)
+                            .background(Theme.surfaceRaised)
+                            .overlay {
+                                if workspace.activeMarkdownIsVisual {
+                                    MarkdownVisualNotices(workspace: workspace, diagnostics: workspace.markdownVisualDiagnostics)
+                                }
+                            }
                         Divider().opacity(0.3)
                         if workspace.activeMarkdownIsVisual {
                             MarkdownVisualFindBar(workspace: workspace, find: workspace.markdownVisualFind)
-                            MarkdownTableBar(workspace: workspace, table: workspace.markdownTable)
-                            MarkdownVisualDiagnosticBanner(workspace: workspace, diagnostics: workspace.markdownVisualDiagnostics)
                         }
                         if showMarkdownAssistHint {
                             markdownAssistHintBar

@@ -20,6 +20,11 @@ Ctrl+Shift+V fordert ausdrücklich Klartext an. Ein späteres Ergebnis darf nach
 Quell-, Tab-, Clipboard- oder Cursorwechsel nichts einfügen. [Bild-/Datei-Drops und RTF-Import](rich-assets.md) ergänzen diesen Pfad
 mit vollständiger Dateivorschau und gesonderter Bestätigung.
 
+Beim nativen Link-Popover kann GTKs `popdown()` synchron das Signal `closed`
+auslösen. `RefCell::borrow_mut().take()` deshalb in einer eigenen Anweisung
+abschließen. Der `closed`-Handler kann denselben Zustand erneut ausleihen,
+sobald der veränderliche Borrow für das entnommene Menü freigegeben ist.
+
 Normale Codeblöcke sind ab 1.228.0 mit Syntaxfarben direkt bearbeitbar. Mermaid
 bleibt wie auf dem Mac geschützt und wird als Diagramm angezeigt, auch innerhalb
 von Listen. Nicht unterstützte Bilder, Formeln und unbekanntes HTML behalten

@@ -1944,6 +1944,11 @@
 "Aa" = "Aa";
 
 /* Tabellenwerkzeuge */
+"In Tabellen Werkzeuge für Zeilen und Spalten anzeigen" = "Show row and column tools in tables";
+"Tabellenwerkzeuge" = "Table tools";
+"Ausrichtung" = "Alignment";
+"Spalten einfügen, verschieben oder löschen" = "Insert, move or delete columns";
+"Zeilen einfügen, verschieben oder löschen" = "Insert, move or delete rows";
 "Darüber einfügen" = "Insert Above";
 "Darunter einfügen" = "Insert Below";
 "Nach oben verschieben" = "Move Up";

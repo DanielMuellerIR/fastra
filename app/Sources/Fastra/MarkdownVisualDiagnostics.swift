@@ -69,6 +69,8 @@ struct VisualDiagnosticAlert: Equatable {
 }
 
 final class MarkdownVisualDiagnosticsController: ObservableObject {
+    // Nur Zahlen im Arbeitsspeicher, gemeinsam für alle Fenster bis zum Beenden.
+    @MainActor private(set) static var warningCounts: [String: Int] = [:]
     @Published var activeWarning: VisualDiagnosticAlert?
     @Published var dismissedWarningSignature: String?
     @Published var lastCheckPassed: Bool?
@@ -115,7 +117,8 @@ final class MarkdownVisualDiagnosticsController: ObservableObject {
             }
             return
         }
-        lastCheckPassed = false
+        // Weitere Prüfungen desselben sichtbaren Hinweises sind keine neue Einblendung.
+        let alreadyVisible = showsBanner && activeWarning?.kind == .saveCheck(outcome)
         let alert = VisualDiagnosticAlert(
             signature: "saveCheck:\(outcome.rawValue):\(revision)",
             kind: .saveCheck(outcome),
@@ -126,6 +129,10 @@ final class MarkdownVisualDiagnosticsController: ObservableObject {
             frozenReportRedacted: redactedReport,
             frozenReportFull: fullReport
         )
+        lastCheckPassed = false
+        if !alreadyVisible && alert.signature != dismissedWarningSignature {
+            Self.warningCounts[outcome.rawValue, default: 0] += 1
+        }
         if activeWarning?.signature != alert.signature {
             dismissedWarningSignature = nil
         }
@@ -175,6 +182,18 @@ final class MarkdownVisualDiagnosticsController: ObservableObject {
         }
     }
 
+    // Eingefrorene Fehlerberichte entstehen noch vor dem Einblenden der Warnung.
+    // Nur die Statistik aktualisieren, nie den erfassten Dokumentzustand.
+    @MainActor static func exportReport(_ text: String) -> String {
+        guard var report = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              var context = report["fastra"] as? [String: Any] else { return text }
+        context["saveWarningBannersSinceLaunch"] = warningCounts
+        report["fastra"] = context
+        guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+        else { return text }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     @MainActor func copyReport(includeContent: Bool, from workspace: Workspace, completion: ((Bool) -> Void)? = nil) {
         resolveReport(includeContent: includeContent, from: workspace) { [weak self] text in
             guard let text else {
@@ -213,7 +232,7 @@ final class MarkdownVisualDiagnosticsController: ObservableObject {
             return
         }
         do {
-            try Data(text.utf8).write(to: url, options: .atomic)
+            try Data(Self.exportReport(text).utf8).write(to: url, options: .atomic)
             statusNotice = L10n.format("Diagnoseprotokoll gespeichert: %@", url.lastPathComponent)
             completion?(url)
         } catch {
@@ -231,13 +250,13 @@ final class MarkdownVisualDiagnosticsController: ObservableObject {
                     completion(report)
                 } else {
                     let fallback = includeContent ? self?.activeWarning?.frozenReportFull : self?.activeWarning?.frozenReportRedacted
-                    completion(fallback)
+                    completion(fallback.map(Self.exportReport))
                 }
             }
             return
         }
         let fallback = includeContent ? activeWarning?.frozenReportFull : activeWarning?.frozenReportRedacted
-        completion(fallback)
+        completion(fallback.map(Self.exportReport))
     }
 
     private static func defaultFileName() -> String {
@@ -375,7 +394,7 @@ struct MarkdownVisualDiagnosticToolbarButton: View {
     }
 }
 
-struct MarkdownVisualDiagnosticBanner: View {
+struct MarkdownVisualNotices: View {
     @ObservedObject var workspace: Workspace
     @ObservedObject var diagnostics: MarkdownVisualDiagnosticsController
 
@@ -390,9 +409,14 @@ struct MarkdownVisualDiagnosticBanner: View {
                         .fastraFont(.small)
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(2)
+                        .help(warning.detail)
                     Spacer(minLength: 0)
                     Button("Protokoll sichern…") {
-                        diagnostics.saveFullReport(from: workspace)
+                        if let frozen = warning.frozenReportFull {
+                            diagnostics.saveReport(frozen)
+                        } else {
+                            diagnostics.saveFullReport(from: workspace)
+                        }
                     }
                     .buttonStyle(.plain)
                     .fastraFont(size: 11, weight: .semibold)
@@ -421,11 +445,14 @@ struct MarkdownVisualDiagnosticBanner: View {
                     .accessibilityLabel("Hinweis ausblenden")
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Theme.surfaceSand.opacity(0.75))
+                .padding(.vertical, 2)
+                .frame(maxHeight: .infinity)
+                .background(Theme.surfaceSand)
                 .background(SelfTestMarker(id: "markdownVisualDiagnosticBanner").frame(width: 0, height: 0))
                 Divider().opacity(0.3)
             }
+        } else {
+            MarkdownTableNotice(table: workspace.markdownTable)
         }
     }
 }

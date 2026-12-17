@@ -248,7 +248,7 @@ function formatLinkTitle(rawTitle, tableCell = false) {
   return ` "${escaped}"`;
 }
 
-export function serializeInline(fragment, { opaqueSources = {}, protect = null, tableCell = false, inHeading = false, insideContainer = false } = {}) {
+export function serializeInline(fragment, { opaqueSources = {}, protect = null, tableCell = false, htmlBreaks = false, insideContainer = false } = {}) {
   const children = extractInlineRuns(fragment);
   if (!children.length) return '';
 
@@ -345,7 +345,7 @@ export function serializeInline(fragment, { opaqueSources = {}, protect = null, 
       return escapeMarkdownText(node.text, { atBlockStart: isStart, tableCell });
     }
     if (node.type.name === 'hard_break') {
-      return (tableCell || inHeading || consecutiveBreaks.has(node)) ? '<br>' : '  \n';
+      return (tableCell || htmlBreaks || consecutiveBreaks.has(node)) ? '<br>' : '  \n';
     }
     if (node.type.name === 'image') {
       const mdSrc = node.attrs.mdSrc ?? node.attrs.src ?? '';
@@ -670,7 +670,7 @@ export function serializeBlockNode(
     }
     case 'heading': {
       const hashes = '#'.repeat(Math.min(6, Math.max(1, node.attrs.level || 1)));
-      const text = serializeInline(node.content, { opaqueSources, protect, inHeading: true, insideContainer })
+      const text = serializeInline(node.content, { opaqueSources, protect, htmlBreaks: true, insideContainer })
         .replace(/(^|[ \t])(#+)(?=[ \t]*$)/, '$1\\$2');
       return text ? `${hashes} ${text}` : `${hashes} `;
     }

@@ -31,6 +31,10 @@ hinter anderen Pfaden; eine tatsächliche Datei namens `--` bleibt erhalten.
 Scheitert der Socketstart, meldet ein Dienstaufruf einen Nichtnull-Exit und
 hält keinen unsichtbaren funktionslosen Dienstprozess am Leben.
 
+Scheitert eine Linux-Fensterprobe bereits beim Binden des Unix-Sockets, zuerst
+die Länge des vollständigen Socketpfads in Bytes prüfen. Ein temporärer Pfad
+mit 114 Bytes war zu lang. Mit kürzerem Verzeichnisnamen bestand dieselbe Probe.
+
 Dies ersetzt das frühere unabhängige Mehrprozessverhalten: Das Standardinventar
 sah damals nur den ersten Socketbesitzer. Mehrere native Editorfenster bleiben
 möglich, werden jetzt aber gemeinsam inventarisiert. Ein Dienstaufruf erzeugt

@@ -13,6 +13,7 @@ pub(crate) mod startup;
 pub(super) mod reading_font;
 pub(super) mod markdown_preview;
 pub(super) mod markdown_mode;
+pub(super) mod rich_table_tools;
 pub(super) mod appearance;
 pub(super) mod zoom;
 pub(super) mod settings_form;

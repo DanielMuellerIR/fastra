@@ -34,6 +34,7 @@ mod asset_gui_drop;
 mod viewport;
 mod navigation;
 mod links;
+mod table_tools;
 pub(crate) mod mode;
 mod find;
 pub(crate) mod snippet;
@@ -376,6 +377,8 @@ pub struct RichEditor {
     more: gtk::Box,
     pub view: webkit6::WebView,
     status: gtk::Label,
+    status_dismiss: gtk::Button,
+    table_tools: table_tools::TableTools,
     document: std::rc::Weak<Document>,
     ui: crate::DocumentOwner,
     session: String,
@@ -499,15 +502,57 @@ impl RichEditor {
             .build();
         toolbar.set_halign(gtk::Align::Start);
         toolbar.add_css_class("rich-toolbar");
-        let toolbar_scroll = gtk::ScrolledWindow::builder().child(&toolbar).hscrollbar_policy(gtk::PolicyType::Automatic).vscrollbar_policy(gtk::PolicyType::Never).min_content_height(28).max_content_height(38).propagate_natural_height(true).build();
-        widget.append(&toolbar_scroll);
-        widget.append(&view);
+        let table_tools = table_tools::TableTools::new(ui.lang, &toolbar);
+        let toolbar_scroll = gtk::ScrolledWindow::builder()
+            .child(&toolbar)
+            .hexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .overlay_scrolling(true)
+            .min_content_height(28)
+            .max_content_height(38)
+            .propagate_natural_height(true)
+            .build();
+        let toolbar_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        toolbar_row.add_css_class("rich-toolbar-row");
+        table_tools.toggle.set_valign(gtk::Align::Center);
+        toolbar_row.append(&table_tools.toggle);
+        // Der Hinweis belegt nur die Werkzeugleiste. Die erste Dokumentzeile
+        // und das Menü für weitere Aktionen bleiben auch bei einer Sperre erreichbar.
+        let overlay = gtk::Overlay::new();
+        overlay.set_hexpand(true);
+        overlay.set_child(Some(&toolbar_scroll));
+        toolbar_row.append(&overlay);
+        widget.append(&toolbar_row);
         let status = gtk::Label::new(None);
-        status.set_visible(false);
-        status.set_wrap(true);
+        status.set_ellipsize(gtk::pango::EllipsizeMode::End);
         status.set_xalign(0.);
-        status.connect_label_notify(|label| label.set_visible(!label.text().is_empty()));
-        widget.append(&status);
+        status.set_hexpand(true);
+        let banner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        banner.add_css_class("rich-status-overlay");
+        banner.set_valign(gtk::Align::Fill);
+        banner.set_halign(gtk::Align::Fill);
+        banner.set_visible(false);
+        banner.append(&status);
+        let close = chrome::icon("window-close-symbolic", ui.lang.text("Hinweis ausblenden", "Dismiss notice"));
+        close.set_valign(gtk::Align::Center);
+        banner.append(&close);
+        let weak = status.downgrade();
+        close.connect_clicked(move |_| {
+            if let Some(status) = weak.upgrade() {
+                status.set_text("");
+            }
+        });
+        let weak = banner.downgrade();
+        status.connect_label_notify(move |label| {
+            if let Some(banner) = weak.upgrade() {
+                label.set_tooltip_text(Some(label.text().as_str()));
+                banner.set_visible(!label.text().is_empty());
+            }
+        });
+        overlay.add_overlay(&banner);
+        overlay.set_measure_overlay(&banner, false);
+        widget.append(&view);
         let more_box=gtk::Box::new(gtk::Orientation::Vertical,4);
         let editor = Rc::new(Self {
             outline: RefCell::new(None),
@@ -518,6 +563,8 @@ impl RichEditor {
             more: more_box.clone(),
             view,
             status,
+            status_dismiss: close,
+            table_tools,
             document: Rc::downgrade(doc),
             ui: doc.owner.clone(),
             session,
@@ -537,6 +584,7 @@ impl RichEditor {
             images:image_cache.clone(),staged_images:staged_cache,image_cancel:image_cancel.clone(),assets:Rc::new(RefCell::new(asset_ui::State::default())),
         });
         asset_drop::install(&editor);
+        table_tools::TableTools::install(&editor);
         navigation::install(&editor, &toolbar);
         let snippets = chrome::icon("fastra-snippets-symbolic", ui.lang.text("Textbausteine…", "Text snippets…"));
         let owner = doc.owner.clone();
@@ -582,33 +630,6 @@ impl RichEditor {
             button.connect_clicked(move|_|{popover.popdown();outer.popdown();if let Some(editor)=weak.upgrade(){match action {"choose"=>asset_drop::choose(editor),"delete"=>editor.command("deleteImage"),_=>asset_ui::recovery(&editor)}}});image_box.append(&button);
         }
         image_popover.set_child(Some(&image_box));image_menu.set_popover(Some(&image_popover));more_box.append(&image_menu);
-        let table_menu = gtk::MenuButton::builder()
-            .label(ui.lang.text("Tabelle", "Table"))
-            .build();
-        let table_popover = gtk::Popover::new();
-        let table_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
-        for (de, en, command) in [
-            ("Tabelle einfügen …", "Insert table …", "insert"),
-            ("Zeile darunter", "Row below", "rowAfter"),
-            ("Zeile löschen", "Delete row", "deleteRow"),
-            ("Spalte rechts", "Column right", "columnAfter"),
-            ("Spalte löschen", "Delete column", "deleteColumn"),
-            ("Linksbündig", "Align left", "alignLeft"),
-            ("Zentriert", "Align center", "alignCenter"),
-            ("Rechtsbündig", "Align right", "alignRight"),
-        ] {
-            let button = gtk::Button::with_label(ui.lang.text(de, en));
-            let weak = Rc::downgrade(&editor);
-            let closing=table_popover.clone();let outer=more_popover.clone();
-            button.connect_clicked(move |_|{closing.popdown();outer.popdown();if let Some(editor)=weak.upgrade(){
-                if command=="insert" {editor.insert_table();}
-                else {editor.table_command(command);}
-            }});
-            table_box.append(&button);
-        }
-        table_popover.set_child(Some(&table_box));
-        table_menu.set_popover(Some(&table_popover));
-
         let link_menu = gtk::MenuButton::builder().label("Link").build();
         let link_popover = gtk::Popover::new();
         let link_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -624,11 +645,20 @@ impl RichEditor {
         link_popover.set_child(Some(&link_box));
         link_menu.set_popover(Some(&link_popover));
         toolbar.insert(&link_menu, -1);
-        more_box.append(&table_menu);
+        let insert_table = gtk::Button::with_label(ui.lang.text("Tabelle einfügen …", "Insert table …"));
+        let weak = Rc::downgrade(&editor);
+        let popup = more_popover.downgrade();
+        insert_table.connect_clicked(move |_| {
+            if let Some(popup) = popup.upgrade() { popup.popdown(); }
+            if let Some(editor) = weak.upgrade() { editor.insert_table(); }
+        });
+        more_box.append(&insert_table);
         let table_button=chrome::icon("fastra-table-symbolic",ui.lang.text("Tabelle einfügen …","Insert table …"));
         let weak=Rc::downgrade(&editor);table_button.connect_clicked(move |_|{if let Some(editor)=weak.upgrade(){editor.insert_table();}});
         toolbar.insert(&table_button,-1);
-        toolbar.insert(&more, -1);
+        more.add_css_class("rich-toolbar-more");
+        more.set_valign(gtk::Align::Center);
+        toolbar_row.append(&more);
         // Alle Aktionen bleiben über Tooltip und zugänglichen Namen auffindbar.
         // Breite Labelreihen werden wie auf dem Mac durch kompakte Symbole ersetzt.
         link_menu.set_label("");link_menu.set_icon_name("fastra-link-symbolic");link_menu.set_tooltip_text(Some("Link"));link_menu.update_property(&[gtk::accessible::Property::Label("Link")]);
@@ -683,7 +713,7 @@ impl RichEditor {
                     const ok=await window.fastraVisual.start(config);
                     return JSON.stringify({{ok,session:config.session}});"#);
                 let weak=Rc::downgrade(&editor);editor.evaluate(&boot,move |result|{if let Some(editor)=weak.upgrade(){
-                    if result.as_ref().is_some_and(|v|v["ok"]==true && v["session"]==editor.session){editor.ready.set(true);editor.refresh_outline();#[cfg(debug_assertions)] asset_ui::test_seed_clipboard(&editor);image_watch::start(&editor);if editor.images.borrow().warnings.is_empty(){editor.status.set_text("");}else{editor.status.set_text(editor.text("Rich-Markdown · einige Bilder konnten nicht geladen werden; Quellverweise bleiben erhalten.","Rich Markdown · some images could not be loaded; source references are retained."));}}
+                    if result.as_ref().is_some_and(|v|v["ok"]==true && v["session"]==editor.session){editor.ready.set(true);editor.table_tools.refresh(&editor);editor.refresh_outline();#[cfg(debug_assertions)] asset_ui::test_seed_clipboard(&editor);image_watch::start(&editor);if editor.images.borrow().warnings.is_empty(){editor.status.set_text("");}else{editor.status.set_text(editor.text("Rich-Markdown · einige Bilder konnten nicht geladen werden; Quellverweise bleiben erhalten.","Rich Markdown · some images could not be loaded; source references are retained."));}}
                     else {editor.fail("Rich-Editor konnte die Quelle nicht verlustfrei übernehmen.","Rich editor could not adopt the source losslessly.");}
                 }});
             }
@@ -742,8 +772,13 @@ impl RichEditor {
         .then_some(doc)
     }
     fn fail(&self, de: &'static str, en: &'static str) {
+        self.fail_with_message(self.text(de, en));
+    }
+    fn fail_with_message(&self, message: &str) {
         self.failed.set(true);
-        self.status.set_text(self.text(de, en));
+        self.status_dismiss.set_visible(false);
+        self.table_tools.refresh(self);
+        self.status.set_text(message);
         self.view.evaluate_javascript(
             "const root=document.getElementById('fastra-visual');if(root)root.contentEditable='false';window.fastraVisual?.setFailed?.();",
             None,
@@ -785,6 +820,7 @@ impl RichEditor {
             self.revision.set(doc.revision.get());
         }
         self.input_revision.set(input_revision);
+        self.table_tools.accepted(self);
         self.refresh_outline();
         true
     }
@@ -802,6 +838,7 @@ impl RichEditor {
                 }
             }
             Some("viewport") => if self.focused() && value["revision"].as_u64()==Some(self.input_revision.get()) { if let Some(doc)=self.current() { viewport::remember(&doc,&value["viewport"]); } },
+            Some("tableContext") => self.table_tools.update(self, &value),
             Some("change") => {
                 let Some(revision) = value["revision"].as_u64() else {
                     return;
@@ -837,10 +874,7 @@ impl RichEditor {
                 "Geschützten Inhalt bitte im Quelltext bearbeiten.",
                 "Edit protected content in source mode.",
             )),
-            Some("tableError") => self.status.set_text(self.text(
-                "Tabellenbefehl für diese Auswahl nicht verfügbar.",
-                "Table command unavailable for this selection.",
-            )),
+            Some("tableError") => self.table_error(value["reason"].as_str()),
             _ => {}
         }
     }
@@ -858,6 +892,7 @@ impl RichEditor {
             if let Some(editor) = weak.upgrade() {
                 if result == Some(Value::Bool(true)) && *editor.expected.borrow() == before {
                     editor.input_revision.set(revision);
+                    editor.table_tools.accepted(&editor);
                     asset_ui::finish_image(&editor, revision);
                 } else if !editor.failed.get() { editor.fail("Bildaktion konnte nicht rückgängig gemacht werden. Ansicht bleibt erhalten; nichts gespeichert.","Image action could not be rolled back. View retained; nothing saved."); }
             }
@@ -1015,6 +1050,9 @@ impl RichEditor {
         });
     }
     pub fn evaluate(&self, code: &str, done: impl FnOnce(Option<Value>) + 'static) {
+        self.evaluate_result(code, move |result| done(result.ok()));
+    }
+    fn evaluate_result(&self, code: &str, done: impl FnOnce(Result<Value, String>) + 'static) {
         self.view.call_async_javascript_function(
             code,
             None,
@@ -1022,10 +1060,9 @@ impl RichEditor {
             Some(BASE),
             None::<&gio::Cancellable>,
             move |result| {
-                let value = result
-                    .ok()
-                    .and_then(|v| serde_json::from_str(&v.to_str()).ok());
-                done(value);
+                done(result.map_err(|error| error.to_string()).and_then(|value| {
+                    serde_json::from_str(&value.to_str()).map_err(|error| error.to_string())
+                }));
             },
         );
     }
@@ -1075,26 +1112,59 @@ impl RichEditor {
         });
     }
     fn table_command(self: &Rc<Self>, command: &str) {
-        if !self.ready.get() || self.busy.get() || self.failed.get() || self.current().is_none() {
+        if !self.ready.get() || self.busy.get() || self.failed.get() || !self.focused() {
             return;
         }
+        let Some(token) = self.table_tools.token(self) else {
+            self.table_error(Some("stale"));
+            return;
+        };
         let weak = Rc::downgrade(self);
         self.evaluate(
             &format!(
-                "return JSON.stringify(fastraVisual.tableCommand({},'',null));",
-                json!(command)
+                "return JSON.stringify(fastraVisual.tableCommand({},'',{}));",
+                json!(command),
+                json!(token)
             ),
             move |result| {
                 if let Some(editor) = weak.upgrade() {
-                    if editor.active.get() && !result.is_some_and(|v| v["ok"] == true) {
-                        editor.status.set_text(editor.text(
-                            "Tabellenbefehl für diese Auswahl nicht verfügbar.",
-                            "Table command unavailable for this selection.",
-                        ));
+                    if editor.focused() && !result.as_ref().is_some_and(|v| v["ok"] == true) {
+                        editor.table_error(result.as_ref().and_then(|v| v["reason"].as_str()));
                     }
                 }
             },
         );
+    }
+    fn table_restriction(&self, reason: &str) -> &'static str {
+        match reason {
+            "selection" => self.text(
+                "Bitte den Cursor in eine einzelne Tabellenzelle setzen.",
+                "Place the cursor in a single table cell.",
+            ),
+            "html" => self.text(
+                "Diese HTML-Tabelle hat keine bearbeitbare Markdown-Struktur.",
+                "This HTML table has no editable Markdown structure.",
+            ),
+            "busy" => self.text(
+                "Bitte die laufende Eingabe oder Bildaktion zuerst abschließen.",
+                "Finish the current input or image action first.",
+            ),
+            "size" => self.text(
+                "Tabellengrenze erreicht. Höchstens 1.000 Zeilen, 100 Spalten, 10.000 Zellen und 1 MiB pro Einfügevorgang.",
+                "Table limit reached. Up to 1,000 rows, 100 columns, 10,000 cells and 1 MiB per paste.",
+            ),
+            "stale" => self.text(
+                "Die Tabellenposition hat sich geändert. Bitte die gewünschte Zelle erneut auswählen.",
+                "The table position changed. Select the intended cell again.",
+            ),
+            _ => self.text(
+                "Tabellenbefehl für diese Auswahl nicht verfügbar.",
+                "Table command unavailable for this selection.",
+            ),
+        }
+    }
+    fn table_error(&self, reason: Option<&str>) {
+        self.status.set_text(self.table_restriction(reason.unwrap_or_default()));
     }
     pub fn synchronize(self: &Rc<Self>, hold: bool, done: Completion) {
         if !self.active.get() {
@@ -1149,6 +1219,8 @@ impl RichEditor {
                     }
                     if let Some(doc) = editor.current() { viewport::remember(&doc, &finish_value["viewport"]); }
                     editor.failed.set(false);
+                    editor.status_dismiss.set_visible(true);
+                    editor.table_tools.refresh(&editor);
                 }
                 if !hold || !ok { editor.release(); }
                 if let Some(done) = completed.borrow_mut().take() { done(ok); }
@@ -1503,6 +1575,7 @@ fn mode_toggle(doc: &Document, _lang: Language) -> gtk::CheckButton {
 }
 #[cfg(debug_assertions)]
 pub fn run_selftest(ui: Rc<Ui>) {
+    if std::env::var_os("FASTRA_RICH_TABLE_SELFTEST").is_some() { table_tools::gui_test::run(ui); return; }
     if std::env::var_os("FASTRA_RICH_CODE_SELFTEST").is_some() { code_gui_test::run(ui); return; }
     if std::env::var_os("FASTRA_RICH_FORMATTING_SELFTEST").is_some() {formatting_test::run(ui);return;}
     if std::env::var_os("FASTRA_RICH_FIND_SELFTEST").is_some() { find::selftest::run(ui); return; }
@@ -1678,7 +1751,7 @@ pub fn run_selftest(ui: Rc<Ui>) {
                     return glib::ControlFlow::Continue;
                 }
                 let reply = response.clone();
-                editor.evaluate(
+                editor.evaluate_result(
                     "await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));\
                     const root=document.getElementById('fastra-visual');\
                     const h1=root.querySelector('h1');\
@@ -1687,12 +1760,12 @@ pub fn run_selftest(ui: Rc<Ui>) {
                     const h1R=h1.getBoundingClientRect(),pR=p.getBoundingClientRect(),liR=li.getBoundingClientRect();\
                     const tn=p.querySelector('strong')?.firstChild||p.firstChild;\
                     const r1=document.createRange();r1.setStart(tn,0);r1.setEnd(tn,1);\
-                    const r2=document.createRange();r2.setStart(tn,5);r2.setEnd(tn,6);\
+                    const r2=document.createRange();r2.setStart(tn,4);r2.setEnd(tn,5);\
                     const sR=r1.getBoundingClientRect(),eR=r2.getBoundingClientRect(),py=(sR.top+sR.bottom)/2;\
                     root.dispatchEvent(new MouseEvent('mousedown',{button:0,buttons:1,clientX:sR.left,clientY:py,bubbles:true,cancelable:true}));\
-                    document.dispatchEvent(new MouseEvent('mousemove',{buttons:1,clientX:eR.left,clientY:py,bubbles:true,cancelable:true}));\
+                    document.dispatchEvent(new MouseEvent('mousemove',{buttons:1,clientX:eR.right,clientY:py,bubbles:true,cancelable:true}));\
                     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));\
-                    document.dispatchEvent(new MouseEvent('mouseup',{button:0,buttons:0,clientX:eR.left,clientY:py,bubbles:true,cancelable:true}));\
+                    document.dispatchEvent(new MouseEvent('mouseup',{button:0,buttons:0,clientX:eR.right,clientY:py,bubbles:true,cancelable:true}));\
                     const partial=getSelection().toString();\
                     root.dispatchEvent(new MouseEvent('mousedown',{button:0,buttons:1,clientX:pR.left+60,clientY:(pR.top+pR.bottom)/2,bubbles:true,cancelable:true}));\
                     document.dispatchEvent(new MouseEvent('mousemove',{buttons:1,clientX:-80,clientY:(h1R.top+h1R.bottom)/2,bubbles:true,cancelable:true}));\
@@ -1704,7 +1777,7 @@ pub fn run_selftest(ui: Rc<Ui>) {
                     document.dispatchEvent(new MouseEvent('mouseup',{button:0,buttons:0,clientX:1200,clientY:(liR.top+liR.bottom)/2,bubbles:true,cancelable:true}));\
                     return JSON.stringify({partial,extUp,shrunk,revRight});",
                     move |v| {
-                        *reply.borrow_mut() = v;
+                        *reply.borrow_mut() = Some(v.unwrap_or_else(|error| json!({"javascriptError": error})));
                     },
                 );
                 stage.set(13);
@@ -1713,6 +1786,8 @@ pub fn run_selftest(ui: Rc<Ui>) {
                 let Some(result) = response.borrow_mut().take() else {
                     return glib::ControlFlow::Continue;
                 };
+                assert!(result["javascriptError"].is_null(),
+                    "JavaScript bei Mausauswahl: {}", result["javascriptError"]);
                 let partial = result["partial"].as_str().unwrap_or("");
                 let ext_up = result["extUp"].as_str().unwrap_or("");
                 let shrunk = result["shrunk"].as_str().unwrap_or("");

@@ -21,7 +21,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 20243,
+      "line": 20381,
       "character": 108,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -29,7 +29,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 20349,
+      "line": 20487,
       "character": 108,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -69,7 +69,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 16593,
+      "line": 16724,
       "character": 134,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -77,7 +77,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22716,
+      "line": 22909,
       "character": 142,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -109,7 +109,7 @@
     },
     {
       "file": "app/Sources/Fastra/MarkdownSaveAs.swift",
-      "line": 147,
+      "line": 222,
       "character": 26,
       "rule": "force_try",
       "reason": "Force tries should be avoided",
@@ -133,7 +133,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 16599,
+      "line": 16730,
       "character": 28,
       "rule": "force_try",
       "reason": "Force tries should be avoided",
@@ -157,7 +157,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 16593,
+      "line": 16724,
       "character": 30,
       "rule": "force_try",
       "reason": "Force tries should be avoided",
@@ -389,7 +389,7 @@
     },
     {
       "file": "app/Sources/Fastra/MarkdownSaveAs.swift",
-      "line": 185,
+      "line": 261,
       "character": 38,
       "rule": "force_try",
       "reason": "Force tries should be avoided",
@@ -485,7 +485,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21626,
+      "line": 21819,
       "character": 41,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -501,7 +501,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22736,
+      "line": 22929,
       "character": 42,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -589,7 +589,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21562,
+      "line": 21755,
       "character": 44,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -605,7 +605,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21926,
+      "line": 22119,
       "character": 45,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -613,7 +613,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22163,
+      "line": 22356,
       "character": 45,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -621,7 +621,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22665,
+      "line": 22858,
       "character": 45,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -629,7 +629,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22705,
+      "line": 22898,
       "character": 45,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -677,7 +677,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21216,
+      "line": 21365,
       "character": 46,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -685,7 +685,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21637,
+      "line": 21830,
       "character": 46,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -725,7 +725,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21628,
+      "line": 21821,
       "character": 47,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -773,7 +773,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22375,
+      "line": 22568,
       "character": 48,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -781,7 +781,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22769,
+      "line": 22962,
       "character": 48,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -861,7 +861,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21402,
+      "line": 21551,
       "character": 50,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -869,7 +869,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21741,
+      "line": 21934,
       "character": 50,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -877,7 +877,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22315,
+      "line": 22508,
       "character": 50,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -957,7 +957,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 16616,
+      "line": 16747,
       "character": 52,
       "rule": "force_try",
       "reason": "Force tries should be avoided",
@@ -981,7 +981,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22188,
+      "line": 22381,
       "character": 53,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -997,7 +997,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 18677,
+      "line": 18815,
       "character": 54,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1005,7 +1005,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21165,
+      "line": 21314,
       "character": 54,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1053,7 +1053,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21175,
+      "line": 21324,
       "character": 55,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1061,7 +1061,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21402,
+      "line": 21551,
       "character": 55,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1069,7 +1069,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21741,
+      "line": 21934,
       "character": 55,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1077,7 +1077,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22315,
+      "line": 22508,
       "character": 55,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1109,7 +1109,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21424,
+      "line": 21574,
       "character": 57,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1189,7 +1189,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21424,
+      "line": 21574,
       "character": 62,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1229,7 +1229,7 @@
     },
     {
       "file": "app/Sources/Fastra/MarkdownSaveAs.swift",
-      "line": 121,
+      "line": 196,
       "character": 66,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1261,7 +1261,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 17430,
+      "line": 17561,
       "character": 69,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1357,7 +1357,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21821,
+      "line": 22014,
       "character": 77,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1365,7 +1365,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22325,
+      "line": 22518,
       "character": 77,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1373,7 +1373,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 17339,
+      "line": 17470,
       "character": 78,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1381,7 +1381,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 19367,
+      "line": 19505,
       "character": 78,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1429,7 +1429,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22688,
+      "line": 22881,
       "character": 82,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1493,7 +1493,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21675,
+      "line": 21868,
       "character": 89,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1509,7 +1509,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 22021,
+      "line": 22214,
       "character": 91,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1533,7 +1533,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 16587,
+      "line": 16718,
       "character": 92,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1541,7 +1541,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 21872,
+      "line": 22065,
       "character": 92,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",
@@ -1565,7 +1565,7 @@
     },
     {
       "file": "app/Sources/Fastra/SelfTest.swift",
-      "line": 17462,
+      "line": 17593,
       "character": 96,
       "rule": "force_unwrapping",
       "reason": "Force unwrapping should be avoided",

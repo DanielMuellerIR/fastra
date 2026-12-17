@@ -285,3 +285,67 @@ Fehlt die Datei, greifen nur die eingebauten Muster und das Skript sagt es.
   Dieser Legacy-Pfad kann Funktions- und Umgebungsfehler verwechseln und wird
   vom aktuellen Bundle nicht erreicht. Bereitschaft zur Auswertung anhand
   der Maschinenzeile erkennen, nicht anhand der optionalen Begleitzeile.
+
+## Architektur und Abhängigkeiten
+
+Der Swift-Code liegt unter `app/Sources/`. `app/Package.swift` definiert die
+Abhängigkeiten. CodeEditSourceEditor und seine Grammatikpakete sind bewusst
+gepinnt und werden im Build angepasst. Änderungen an Versionen oder Checkout-
+Patches sind deshalb keine gewöhnlichen Dependency-Bumps: zuerst die zugehörigen
+Erklärungen in `docs/BUILD-AND-TEST.md`, `app/build.sh` und
+`app/LESSONS-LEARNED.md` lesen,
+danach den vollständigen Build- und Selbsttestpfad ausführen.
+
+`app/build.sh` patcht die Abhängigkeiten und legt `Fastra.app` im Projekt-Root
+ab. Vor Selbst- und GUI-Tests am Bundle diesen Build ausführen. Für
+Installationstests, Finder-/LaunchServices-Aufrufe und macOS-Berechtigungen
+gilt der notarisierte `./install.sh`-Pfad. `/Applications` ist notarisierten
+Bundles vorbehalten.
+
+Ressourcen über `AppResources.bundle` laden. Absolute SwiftPM-`.build`-Pfade
+können fehlende Bundle-Ressourcen auf dem Build-Mac verdecken.
+`verify-portable-app.sh` und der `localization`-Selbsttest sind Pflicht.
+Portabilität am betroffenen Funktionspfad des gepackten Bundles bei
+ausgeblendeten lokalen Build-Ressourcen prüfen.
+
+Lokale Referenz-Checkouts unter `repos/` sind gitignored. Sie dienen dem Lesen
+und Vergleichen, nicht als zweite Quelle für Produktcode. Upstream-Code nicht
+direkt ändern und keine generierten Checkout-Diffs committen.
+
+## Implementierungsregeln
+
+- Bestehende deutsche Anfängerkommentare erhalten und bei Refactors anpassen.
+  Neue nicht offensichtliche Logik knapp auf Deutsch erklären; Identifier folgen
+  der vorhandenen englischen Konvention.
+- Main-Thread nicht durch Dateisuche, Git, Netzwerk oder große Dateioperationen
+  blockieren. Ergebnisse und Fehler kontrolliert auf den UI-Thread zurückführen.
+- Dateischreibvorgänge atomar und fehlersicher gestalten. Bei Abbruch muss die
+  Ausgangsdatei erhalten bleiben.
+- Git-Funktionen sind dünne Frontends über das installierte `git`-CLI. Keine
+  eigene Git-Engine einführen. Fehlt Git, bleiben Funktionen still verborgen;
+  Git-Fehler zeigen die echte Ausgabe.
+- Git-Netzwerkaktionen laufen asynchron. Destruktive oder überraschende Git-
+  Operationen benötigen eine eigene Produktentscheidung und sichtbare
+  Bestätigung.
+- Große und binäre Dateien dürfen nicht unkontrolliert vollständig in den
+  Speicher geladen werden. Bestehende Abschnitts- und Hex-Pfade respektieren.
+- Lokalisierbare UI-Texte müssen in Deutsch und Englisch vollständig sein.
+  Quellstrings und dynamische Texte werden vom Lokalisierungs-Audit erfasst.
+- Änderungen an CodeEdit-Patches brauchen einen Regressionstest, der das reale
+  fehlerhafte Verhalten prüft, nicht bloß die Patch-Zeile. Jeder Checkout-Patch
+  prüft zusätzlich unmittelbar nach dem Anwenden selbst, ob er gegriffen hat, und
+  bricht den Build sonst mit einer Fehlermeldung ab. Ohne diese Selbstprüfung
+  verschwindet ein Fix lautlos, sobald Upstream die gepatchte Stelle umschreibt.
+- Hilfe-Pflege: Bei nutzersichtbaren Änderungen die mitgelieferte Hilfe
+  (`app/Sources/Fastra/Resources/Help/hilfe.de.md` + `hilfe.en.md`, beide
+  Sprachen!) prüfen und bei Bedarf aktualisieren, danach den Marker
+  `app/help-reviewed-commit` auf den geprüften Commit fortschreiben.
+  `app/help-audit.sh` listet offene produktrelevante Commits; die Bewertung,
+  was davon in die Hilfe gehört, ist bewusst Aufgabe des Agenten. Im
+  Release-/Bump-Lauf (`./help-audit.sh --release`) ist ein veralteter Marker
+  ein harter Fehler.
+- README-Screenshots müssen die Sprache der jeweiligen README tatsächlich in
+  der gestarteten App verwenden: `README.md` referenziert `.en.png` aus der
+  englischen Lokalisierung, `README.de.md` die deutschen Aufnahmen. Bei
+  UI-Änderungen nur die betroffenen Screenshot-Paare neu erzeugen und beide
+  Sprachfassungen visuell prüfen.

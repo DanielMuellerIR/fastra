@@ -85,6 +85,7 @@ export function installFastraVisualBridge() {
   let mouseDragLast = null;
   let mouseDragMoved = false;
   let mouseDragHadButtons = false;
+  let mouseDragNative = false;
   let mouseDragTookOver = false;
   let dragAutoScrollFrame = null;
   let dragAutoScrollLastTime = 0;
@@ -168,6 +169,7 @@ export function installFastraVisualBridge() {
   });
 
   function updateFence() {
+    const wasFenced = fenced;
     fenced =
       failed ||
       initializing ||
@@ -188,6 +190,8 @@ export function installFastraVisualBridge() {
         root.contentEditable = desired;
       }
     }
+    // Die Freigabe ändert die möglichen Tabellenbefehle auch ohne Zellwechsel.
+    if (wasFenced && !fenced && lastTableContext?.reason === 'busy') reportTableContext();
   }
 
   function notifyHistoryAndOutline() {
@@ -724,6 +728,7 @@ export function installFastraVisualBridge() {
     mouseDragLast = null;
     mouseDragMoved = false;
     mouseDragHadButtons = false;
+    mouseDragNative = false;
     mouseDragTookOver = false;
     stopDragAutoScroll();
     if (view) {
@@ -1052,17 +1057,23 @@ export function installFastraVisualBridge() {
 
     if ($from.sameParent($to)) {
       const parent = $from.parent;
-      let hasContainerAncestor = false;
-      for (let d = $from.depth - 1; d >= 1; d--) {
-        const t = $from.node(d).type;
-        if (t === schema.nodes.blockquote || t === schema.nodes.list_item || t === schema.nodes.bullet_list || t === schema.nodes.ordered_list) {
-          hasContainerAncestor = true;
-          break;
-        }
-      }
       const inlineContent = slice.content.childCount === 1 && slice.content.firstChild.isTextblock
         ? slice.content.firstChild.content
         : slice.content;
+      // Ein einzelnes <br> ohne Text wird von Markdown als HTML-Block gelesen.
+      // Für reine Umbruchauswahlen deshalb den bisherigen Listenkontext behalten.
+      const partialParagraph = parent.type === schema.nodes.paragraph &&
+        inlineContent.content.some(node => node.type !== schema.nodes.hard_break) &&
+        ($from.parentOffset > 0 || $to.parentOffset < parent.content.size);
+      let hasContainerAncestor = false;
+      for (let d = $from.depth - 1; d >= 1; d--) {
+        const t = $from.node(d).type;
+        // Ein Textausschnitt aus einem Listenpunkt soll sich im Zielabsatz einfügen lassen.
+        if (partialParagraph && t === schema.nodes.list_item) return inlineContent;
+        if (t === schema.nodes.blockquote || t === schema.nodes.list_item || t === schema.nodes.bullet_list || t === schema.nodes.ordered_list) {
+          hasContainerAncestor = true;
+        }
+      }
       if (parent.type === schema.nodes.heading || parent.type === schema.nodes.code_block || hasContainerAncestor) {
         return wrapAncestorChain(inlineContent, $from, $from.depth - 1);
       }
@@ -1104,7 +1115,12 @@ export function installFastraVisualBridge() {
   function serializeSliceMarkdown(contextFragment) {
     if (!contextFragment.childCount) return '';
     if (contextFragment.firstChild?.isInline) {
-      return serializeInline(contextFragment, { opaqueSources });
+      // Ein Umbruch am Rand eines Ausschnitts muss das erneute Rendern aus Markdown überstehen.
+      return serializeInline(contextFragment, {
+        opaqueSources,
+        htmlBreaks: contextFragment.childCount > 1 &&
+          (contextFragment.firstChild.type === schema.nodes.hard_break || contextFragment.lastChild.type === schema.nodes.hard_break)
+      });
     }
     const parts = [];
     contextFragment.forEach(child => {
@@ -1307,16 +1323,82 @@ export function installFastraVisualBridge() {
   const DRAG_LEAF_SELECTOR =
     'p, h1, h2, h3, h4, h5, h6, pre > code, pre, td, th, .fastra-visible-blank-line, hr, .math-block, .mermaid-render, section[data-md-opaque]';
 
-  function findVisualBandAtY(targetY, direction, visTop, visBottom, scrollY) {
-    if (!root) return null;
-    const candidates = root.querySelectorAll(DRAG_LEAF_SELECTOR);
-    const items = [];
-    for (const el of candidates) {
-      if (el.tagName === 'PRE' && el.querySelector(':scope > code')) continue;
-      const rect = el.getBoundingClientRect?.();
-      if (!rect || rect.width <= 0 || rect.height <= 0) continue;
-      items.push({ el, rect });
+  function combineVisualBand(group, probeY) {
+    let left = Infinity;
+    let right = -Infinity;
+    let top = Infinity;
+    let bottom = -Infinity;
+    for (const item of group) {
+      if (item.rect.left < left) left = item.rect.left;
+      if (item.rect.right > right) right = item.rect.right;
+      if (item.rect.top < top) top = item.rect.top;
+      if (item.rect.bottom > bottom) bottom = item.rect.bottom;
     }
+    group.sort((a, b) => a.rect.left - b.rect.left);
+    return { left, right, top, bottom, probeY, elements: group.map(item => item.el), relation: 'band' };
+  }
+
+  function measureDragLeaf(el) {
+    if (el.tagName === 'PRE' && el.querySelector(':scope > code')) return null;
+    const rect = el.getBoundingClientRect?.();
+    return rect && rect.width > 0 && rect.height > 0 ? { el, rect } : null;
+  }
+
+  function probeVisualBand(targetY, left, right, rawX) {
+    const probeXs = new Set([Math.max(left, Math.min(right, rawX)), (left + right) / 2]);
+    for (const probeX of probeXs) {
+      const hit = document.elementFromPoint?.(probeX, targetY);
+      if (!hit || !root.contains(hit)) continue;
+      // Der opake Block ist für ProseMirror eine unteilbare Einheit.
+      const leaf = hit.closest('section[data-md-opaque]') ?? hit.closest(DRAG_LEAF_SELECTOR);
+      if (!leaf || !root.contains(leaf)) continue;
+      const row = leaf.closest('tr');
+      const candidates = row ? row.querySelectorAll(DRAG_LEAF_SELECTOR) : [leaf];
+      const band = Array.from(candidates, measureDragLeaf).filter(item =>
+        item && item.rect.top <= targetY && item.rect.bottom >= targetY
+      );
+      if (band.length) return combineVisualBand(band, targetY);
+    }
+    return null;
+  }
+
+  function nearbyDragLeaves(container, targetY) {
+    if (container !== root && container.matches(DRAG_LEAF_SELECTOR)) {
+      const leaf = container.tagName === 'PRE' ? container.querySelector(':scope > code') ?? container : container;
+      const item = measureDragLeaf(leaf);
+      return item ? [item] : [];
+    }
+    const children = container.children;
+    if (container.tagName === 'TR') {
+      return Array.from(children).flatMap(cell => nearbyDragLeaves(cell, targetY));
+    }
+    // Fließende Blöcke und Tabellenzeilen sind vertikal geordnet. Bei einem
+    // Zwischenraum reichen die angrenzenden Blöcke, auch in verschachtelten Listen.
+    let first = 0;
+    let end = children.length;
+    while (first < end) {
+      const middle = Math.floor((first + end) / 2);
+      if (children[middle].getBoundingClientRect().bottom < targetY) first = middle + 1;
+      else end = middle;
+    }
+    // Oberhalb des gesamten Teilbaums genügt sein erstes sichtbares Blatt.
+    // Sonst verdoppelt sich die Suche bei jeder weiteren Listenebene.
+    if (first === 0 && children.length && children[0].getBoundingClientRect().top > targetY) {
+      for (const child of children) {
+        const edge = nearbyDragLeaves(child, targetY);
+        if (edge.length) return edge;
+      }
+      return [];
+    }
+    const items = [];
+    for (let i = Math.max(0, first - 1); i < Math.min(children.length, first + 2); i++) {
+      items.push(...nearbyDragLeaves(children[i], targetY));
+    }
+    return items;
+  }
+
+  function findVisualBandAtY(targetY, direction, visTop, visBottom, scrollY) {
+    const items = nearbyDragLeaves(root, targetY);
     if (!items.length) return null;
 
     let firstTop = Infinity;
@@ -1330,23 +1412,8 @@ export function installFastraVisualBridge() {
       }
     }
 
-    const combineBand = (group, probeY) => {
-      let left = Infinity;
-      let right = -Infinity;
-      let top = Infinity;
-      let bottom = -Infinity;
-      for (const item of group) {
-        if (item.rect.left < left) left = item.rect.left;
-        if (item.rect.right > right) right = item.rect.right;
-        if (item.rect.top < top) top = item.rect.top;
-        if (item.rect.bottom > bottom) bottom = item.rect.bottom;
-      }
-      group.sort((a, b) => a.rect.left - b.rect.left);
-      return { left, right, top, bottom, probeY, elements: group.map(item => item.el), relation: 'band' };
-    };
-
     if (overlapping.length) {
-      return combineBand(overlapping, targetY);
+      return combineVisualBand(overlapping, targetY);
     }
 
     if (direction === 0) {
@@ -1393,7 +1460,7 @@ export function installFastraVisualBridge() {
     } else {
       probeY = Math.max(visTop, Math.min(visBottom, picked.rect.bottom - Math.min(4, picked.rect.height / 2)));
     }
-    return combineBand(group, probeY);
+    return combineVisualBand(group, probeY);
   }
 
   function resolveProjectedDragHit(rawX, rawY, scrollY, maxScroll) {
@@ -1418,8 +1485,6 @@ export function installFastraVisualBridge() {
         const direct = view.posAtCoords({ left: fallbackX, top: fallbackY });
         if (direct && typeof direct.pos === 'number') return direct;
       } catch (_) {}
-      if (direction < 0 && scrollY <= 0.5) return hitForDocPos(doc, Selection.atStart(doc).head);
-      if (direction > 0 && scrollY >= maxScroll - 1) return hitForDocPos(doc, Selection.atEnd(doc).head);
       return null;
     }
 
@@ -1429,7 +1494,8 @@ export function installFastraVisualBridge() {
     const visBottom = Math.min(vh - 1, Math.max(visTop, Math.floor(rootRect.bottom) - 1));
     const targetY = direction < 0 ? visTop : direction > 0 ? visBottom : Math.max(visTop, Math.min(visBottom, rawY));
 
-    const band = findVisualBandAtY(targetY, direction, visTop, visBottom, scrollY);
+    const band = probeVisualBand(targetY, visLeft, visRight, rawX)
+      ?? findVisualBandAtY(targetY, direction, visTop, visBottom, scrollY);
     if (band?.relation === 'before-doc') {
       return hitForDocPos(doc, Selection.atStart(doc).head);
     }
@@ -1468,8 +1534,6 @@ export function installFastraVisualBridge() {
       } catch (_) {}
     }
 
-    if (direction < 0 && scrollY <= 0) return hitForDocPos(doc, Selection.atStart(doc).head);
-    if (direction > 0 && scrollY >= maxScroll) return hitForDocPos(doc, Selection.atEnd(doc).head);
     return null;
   }
 
@@ -1626,8 +1690,8 @@ export function installFastraVisualBridge() {
           mouseDragHadButtons = false;
           mouseDragTookOver = false;
           stopDragAutoScroll();
-          // Nach ProseMirrors eigenem mousedown-Handler steht die korrekte
-          // Anfangsauswahl (einschließlich Shift-Anker) bereits im State.
+          // Nach ProseMirrors mousedown-Handler stehen Drag-Art und Anker fest.
+          mouseDragNative = !!view?.input?.mouseDown?.mightDrag;
           const currentAnchor = view?.state?.selection?.anchor;
           if (e.shiftKey && typeof currentAnchor === 'number') {
             mouseDragAnchor = currentAnchor;
@@ -1654,6 +1718,7 @@ export function installFastraVisualBridge() {
           mouseDragLast = null;
           mouseDragMoved = false;
           mouseDragHadButtons = false;
+          mouseDragNative = false;
           mouseDragTookOver = false;
           if (tables) tables.selectingWithMouse = false;
         },
@@ -1666,7 +1731,7 @@ export function installFastraVisualBridge() {
         ) {
           clipboardSelectionGeneration++;
         }
-        if (event.metaKey || event.ctrlKey || ['Enter', 'Backspace', 'Delete', 'Tab'].includes(event.key)) {
+        if (event.metaKey || event.ctrlKey || ['Enter', 'Backspace', 'Delete', 'Tab', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
           diagnostics.pushDiagnosticEvent('keydown', {
             key: sanitizeDiagnosticKey(event.key, !!(event.metaKey || event.ctrlKey)),
             meta: event.metaKey,
@@ -1710,6 +1775,7 @@ export function installFastraVisualBridge() {
           mouseDragLast = null;
           mouseDragMoved = false;
           mouseDragHadButtons = false;
+          mouseDragNative = false;
           mouseDragTookOver = false;
           if (tookOver || didSyntheticDrag) {
             try { view?.input?.mouseDown?.done?.(); } catch (_) {}
@@ -1743,7 +1809,15 @@ export function installFastraVisualBridge() {
         // Native Drag-and-drop-Geste (Bild oder bestehende Textauswahl ziehen) niemals
         // vorzeitig als Textauswahl überschreiben.
         const pmMouseDown = view.input?.mouseDown;
-        if (pmMouseDown?.mightDrag) {
+        // Nach einer echten Innenbewegung kann ProseMirror vor dragstart
+        // zur Textauswahl wechseln. Bewegungen ohne Tastenbit zählen dabei nicht.
+        if (primaryDown && pmMouseDown?.didMove && !pmMouseDown.mightDrag) {
+          mouseDragNative = false;
+        }
+        if (mouseDragNative || pmMouseDown?.mightDrag) {
+          mouseDragNative = true;
+          // AppKit-Moves ohne Tastenbit dürfen ProseMirrors native Geste nicht beenden.
+          if (!primaryDown) event?.stopImmediatePropagation();
           stopDragAutoScroll();
           return;
         }

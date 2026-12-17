@@ -3518,12 +3518,12 @@ struct MarkdownVisualTests {
         ["**Anfang *Ziél😀* Ende**", "em", "strong em, em strong"],
         ["## Anfang Ziél😀 Ende", "h2", "h2"],
         ["> Anfang Ziél😀 Ende", "p", "blockquote"],
-        ["- Anfang Ziél😀 Ende", "li", "ul li"],
-        ["7. Anfang Ziél😀 Ende", "li", "ol[start='7'] li"],
-        ["7. Vorher\n8. Anfang Ziél😀 Ende\n9. Nachher", "li:nth-child(2)", "ol[start='8'] li"],
-        ["- Außen\n    - Anfang Ziél😀 Ende", "li li", "ul li ul li"],
-        ["- [x] Anfang Ziél😀 Ende", "li", "ul li input:checked"],
-        ["- [ ] Anfang Ziél😀 Ende", "li", "ul li input:not(:checked)"],
+        ["- Anfang **Ziél😀** Ende", "li strong", "strong"],
+        ["7. Anfang **Ziél😀** Ende", "li strong", "strong"],
+        ["7. Vorher\n8. Anfang **Ziél😀** Ende\n9. Nachher", "li:nth-child(2) strong", "strong"],
+        ["- Außen\n    - Anfang **Ziél😀** Ende", "li li strong", "strong"],
+        ["- [x] Anfang **Ziél😀** Ende", "li strong", "strong"],
+        ["- [ ] Anfang **Ziél😀** Ende", "li strong", "strong"],
         ["| Kopf |\n| --- |\n| **Anfang Ziél😀 Ende** |", "td strong", "strong"],
         ["```swift\n// Anfang Ziél😀 Ende\n```", "code", "pre code.language-swift"],
         ["<u>Anfang Ziél😀 Ende</u>", "u", "u"],
@@ -3581,6 +3581,81 @@ struct MarkdownVisualTests {
         #expect(matched == true, Comment(rawValue: "Quelle: " + source + " Kopie: " + copied + " Ziel: " + target.activeTab!.content))
         #expect(!target.activeTab!.content.contains("Anfang"))
         #expect(!target.activeTab!.content.contains("Ende"))
+    }
+
+    @Test("Teilauswahlen aus einer Liste bleiben nach nativem Einfügen und erneutem Öffnen im Zielabsatz",
+          arguments: ["none", "leading", "trailing"])
+    @MainActor
+    func pastePartialListInline(_ edge: String) async throws {
+        let options: [String: Any] = ["includesBreak": edge != "none", "leading": edge == "leading"]
+        let source = "- 1\n- Anfang ==???==  \n  Fortsetzung\n\nVorher  \n**Danach**\n"
+        let (workspace, coordinator, web, window) = try await editor(source)
+        defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close() }
+        _ = try await web.callAsyncJavaScript("""
+            const root = document.getElementById('fastra-visual');
+            const item = root.querySelector('li:nth-child(2) p');
+            const marker = item.querySelector('mark').firstChild;
+            const range = document.createRange();
+            range.setStart(marker, leading ? marker.length : 0);
+            range.setEnd(includesBreak ? item.lastChild : marker, leading ? item.lastChild.length : includesBreak ? 0 : marker.length);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            root.dispatchEvent(new Event('copy', {bubbles: true, cancelable: true}));
+            """, arguments: options, in: nil, contentWorld: .page)
+        try #require(await waitUntil { coordinator.pasteboard.data(forType: MarkdownVisualCoordinator.clipboardType) != nil })
+        let clipboardData = try #require(coordinator.pasteboard.data(forType: MarkdownVisualCoordinator.clipboardType))
+        let clipboard = try #require(try JSONSerialization.jsonObject(with: clipboardData) as? [String: String])
+        let expected = edge == "leading" ? "<br>Fortsetzung" : edge == "trailing" ? "==???==<br>" : "==???=="
+        #expect(clipboard["markdown"] == expected)
+        _ = try await web.callAsyncJavaScript("""
+            const root = document.getElementById('fastra-visual');
+            for (let i = 0; i < 200 && !root.isContentEditable; i++) {
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            if (!root.isContentEditable) throw new Error('Kopiervorgang nicht abgeschlossen');
+            const target = includesBreak
+                ? Array.from(root.querySelectorAll('p')).find(p => p.querySelector('strong')).firstChild
+                : root.querySelector('li:nth-child(2) p').lastChild;
+            const range = document.createRange();
+            range.setStart(target, target.length);
+            range.collapse(true);
+            getSelection().removeAllRanges();
+            getSelection().addRange(range);
+            """, arguments: options, in: nil, contentWorld: .page)
+        try #require(coordinator.pasteImages())
+        try #require(await waitUntil { workspace.activeTab?.content != source })
+        let pasted = try #require(workspace.activeTab?.content)
+        let hasExpectedLayout = """
+            const root = document.getElementById('fastra-visual');
+            const item = root.querySelector('li:nth-child(2) p');
+            const afterList = Array.from(root.querySelectorAll('p')).find(p => p.querySelector('strong'));
+            if (root.querySelectorAll('li').length !== 2 || !item || !afterList || afterList.closest('li')) return false;
+            const end = afterList.querySelector('strong');
+            if (end.textContent !== 'Danach') return false;
+            if (leading) return afterList.textContent === 'VorherFortsetzungDanach' &&
+                afterList.querySelectorAll('br').length === 2 && afterList.firstChild.textContent === 'Vorher' &&
+                afterList.firstElementChild.nextSibling.textContent === 'Fortsetzung';
+            if (!includesBreak) return item.lastElementChild?.matches('mark') &&
+                item.lastElementChild.textContent === '???' && !afterList.querySelector('mark');
+            return afterList.querySelector('mark')?.textContent === '???' &&
+                // WebKit braucht zwischen zwei BR einen unsichtbaren Cursor-Hilfsknoten.
+                Array.from(afterList.children).filter(node => !node.matches('wbr.ProseMirror-separator'))
+                    .map(node => node.localName).join(',') === 'mark,br,br,strong';
+            """
+        let webHTML = try await web.evaluateJavaScript("document.getElementById('fastra-visual').innerHTML") as? String ?? ""
+        #expect(try await web.callAsyncJavaScript(hasExpectedLayout, arguments: options,
+                                                in: nil, contentWorld: .page) as? Bool == true, Comment(rawValue: pasted + "\n" + webHTML))
+        _ = try await web.evaluateJavaScript("fastraVisual.undo();fastraVisual.flush();")
+        try #require(await waitUntil { workspace.activeTab?.content == source })
+        let (reopened, receiver, reopenedWeb, reopenedWindow) = try await editor(pasted)
+        defer {
+            reopenedWeb.configuration.userContentController.removeAllScriptMessageHandlers()
+            reopenedWindow.close()
+            withExtendedLifetime((reopened, receiver)) {}
+        }
+        let reopenedWebHTML = try await reopenedWeb.evaluateJavaScript("document.getElementById('fastra-visual').innerHTML") as? String ?? ""
+        #expect(try await reopenedWeb.callAsyncJavaScript(hasExpectedLayout, arguments: options,
+                                                        in: nil, contentWorld: .page) as? Bool == true, Comment(rawValue: pasted + "\n" + reopenedWebHTML))
     }
 
     @Test("Blockübergreifende Teilauswahl behält Listennummer und Aufgabenstatus", arguments: [false, true])
@@ -6542,6 +6617,70 @@ extension MarkdownVisualTests {
         _ = workspace
     }
 
+    @Test("Return vor einer sichtbaren Leerzeile erhält Umbrüche und Folgeabsatz",
+          arguments: ["**Eintrag**", "- 1\n- 2 = ==???==", "1. Eins\n2. Zwei"])
+    @MainActor
+    func enterBeforeBlankLine(_ prefix: String) async throws {
+        let source = prefix + "\n\n  \n\n**Abbildung**\n"
+        let (_, coordinator, web, window) = try await editor(source)
+        defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close() }
+        let report = try #require(try await web.evaluateJavaScript("""
+            (() => {
+              const root = document.getElementById('fastra-visual');
+              const p = root.querySelector('li:last-child p') || root.querySelector('p');
+              root.focus();
+              const r = document.createRange();
+              r.selectNodeContents(p); r.collapse(false);
+              getSelection().removeAllRanges(); getSelection().addRange(r);
+              fastraVisual.command('insertParagraph');
+              fastraVisual.flush();
+              return fastraVisual.diagnosticReport(true);
+            })()
+            """) as? [String: Any])
+        let md = try #require(report["serializedMarkdown"] as? String)
+        #expect(md != source)
+        #expect(md.contains("**Abbildung**"))
+        let html = MarkdownVisualDocument.render(md, documentURL: nil).fragment.html
+        let comparison = try await web.callAsyncJavaScript(
+            "return fastraVisual.inspectAppearance(session, revision, html);",
+            arguments: ["session": try #require(report["session"] as? String),
+                        "revision": try #require(report["revision"] as? Int), "html": html],
+            in: nil, contentWorld: .page) as? [String: Any]
+        #expect(comparison?["outcome"] as? String == "ok",
+                Comment(rawValue: "\(md.debugDescription)\n\(String(describing: comparison))\n\(html)"))
+        #expect(coordinator.ready)
+    }
+
+    @Test("Diagnose zählt neue Warnungen, keine weiteren Prüfungen desselben sichtbaren Hinweises")
+    @MainActor
+    func warningBannerStatistics() throws {
+        let diagnostics = MarkdownVisualDiagnosticsController()
+        let before = MarkdownVisualDiagnosticsController.warningCounts["breaks", default: 0]
+        func check(_ outcome: MarkdownVisualCoordinator.SaveCheck, _ revision: Int) {
+            diagnostics.recordLiveCheck(outcome: outcome, revision: revision, eventCount: 0,
+                                        redactedReport: nil, fullReport: nil)
+        }
+        let frozen = #"{"fastra":{"saveWarningBannersSinceLaunch":{}},"revision":17}"#
+        diagnostics.recordLiveCheck(outcome: .breaks, revision: 1, eventCount: 0, redactedReport: frozen, fullReport: nil)
+        var copied: String?
+        diagnostics.resolveReport(includeContent: false, from: Workspace()) { copied = $0 }
+        let data = Data((try #require(copied)).utf8)
+        let report = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let context = try #require(report["fastra"] as? [String: Any])
+        let counts = try #require(context["saveWarningBannersSinceLaunch"] as? [String: Int])
+        #expect(counts["breaks"] == before + 1)
+        #expect(report["revision"] as? Int == 17)
+        check(.breaks, 2)
+        diagnostics.dismissBanner()
+        check(.breaks, 2)
+        #expect(!diagnostics.showsBanner)
+        #expect(MarkdownVisualDiagnosticsController.warningCounts["breaks"] == before + 1)
+        check(.breaks, 3)
+        check(.ok, 4)
+        check(.breaks, 5)
+        #expect(MarkdownVisualDiagnosticsController.warningCounts["breaks"] == before + 3)
+    }
+
     @Test("Live-Prüfung erkennt Abweichungen ohne Eingabesperre und liefert anonymisiertes sowie vollständiges Protokoll")
     @MainActor
     func liveAppearanceCheckAndDiagnosticExport() async throws {
@@ -6582,6 +6721,13 @@ extension MarkdownVisualTests {
         try #require(await waitUntil { redacted != nil && full != nil })
         #expect(redacted?.contains(secret) == false)
         #expect(redacted?.contains("domSkeleton") == true)
+        for report in [redacted, full] {
+            let data = Data((try #require(report)).utf8)
+            let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let context = try #require(json["fastra"] as? [String: Any])
+            let counts = try #require(context["saveWarningBannersSinceLaunch"] as? [String: Int])
+            #expect(counts["format", default: 0] > 0)
+        }
         #expect(full?.contains(secret) == true)
 
         // Nach Korrektur (Original-Prüfung wiederhergestellt) räumt die nächste Live-Prüfung die Warnung auf.

@@ -479,10 +479,17 @@ export function diffAppearance(live, saved, { includeContent = true } = {}) {
       }
     };
   }
-  if (JSON.stringify(live.breaks) !== JSON.stringify(saved.breaks)) {
+  // Auch bei längeren Protokollen die erste Abweichung festhalten, ohne Text zu sammeln.
+  for (let i = 0; i < Math.max(live.breaks.length, saved.breaks.length); i++) {
+    const a = live.breaks[i], b = saved.breaks[i];
+    if (a && b && a[0] === b[0] && a[1] === b[1]) continue;
+    const offset = Math.min(a?.[0] ?? Infinity, b?.[0] ?? Infinity);
     return {
       outcome: 'breaks',
       diff: {
+        offset,
+        liveAtOffset: a?.[0] === offset ? a[1] : 0,
+        savedAtOffset: b?.[0] === offset ? b[1] : 0,
         liveCount: live.breaks.length,
         savedCount: saved.breaks.length,
         liveBreaks: live.breaks.slice(0, 12),

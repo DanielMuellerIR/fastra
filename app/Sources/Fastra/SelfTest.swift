@@ -21551,6 +21551,7 @@ enum SelfTest {
                 let web = ws.visualMarkdownEditor!.web!
                 window.makeFirstResponder(web)
                 await capture("table-ready-before-click")
+                let initialFrame = web.convert(web.bounds, to: nil)
                 stage = "Zelle anklicken"
                 let coordinates = try await web.evaluateJavaScript("(() => {const r=document.querySelector('table').rows[1].cells[0].getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2];})()") as? [Double] ?? []
                 try require(coordinates.count == 2, "Zelle fehlt")
@@ -21573,9 +21574,52 @@ enum SelfTest {
                             web: ws.visualMarkdownEditor!.web!, source: copiedSource)
                         try require(try Data(contentsOf: reproduction) == data, "Private Testkopie wurde auf Platte verändert")
                     }
+                    stage = "Klick im unteren Drittel und Pfeil hoch in eine Leerzeile"
+                    let report = base.appendingPathComponent("Absätze.md")
+                    let filler = String(repeating: "Ein Testabsatz mit **Fettdruck** und ==Markierung==.\n\n", count: 25)
+                    let sample = filler + "**Eintrag**\n\n  \n\nZiel für den Mausklick.\n\n" + filler
+                    try sample.write(to: report, atomically: true, encoding: .utf8)
+                    loaded = false
+                    ws.loadFile(at: report) { loaded = $0 }
+                    try await wait { loaded && ws.activeTab?.content == sample && ws.visualMarkdownEditor?.ready == true }
+                    guard let page = ws.visualMarkdownEditor?.web else { throw NSError(domain: "TableSelfTest", code: 7) }
+                    let hit = try await page.callAsyncJavaScript("""
+                        const p = Array.from(document.querySelectorAll('#fastra-visual p')).find(p => p.textContent.startsWith('Ziel'));
+                        window.scrollBy(0, p.getBoundingClientRect().top - innerHeight * 0.7);
+                        await new Promise(resolve => setTimeout(resolve, 120));
+                        const r = p.getBoundingClientRect();
+                        return [r.left + 8, r.top + r.height / 2, scrollY, innerHeight];
+                        """, arguments: [:], in: nil, contentWorld: .page) as? [Double] ?? []
+                    try require(hit.count == 4 && hit[2] > 0 && hit[1] > hit[3] * 0.66 && hit[1] < hit[3] * 0.85, "Testzeile liegt nicht im unteren Drittel")
+                    let target = page.convert(NSPoint(x: hit[0], y: page.isFlipped ? hit[1] : page.bounds.height - hit[1]), to: nil)
+                    try require(sendMouseClick(at: target, in: window, modifiers: [], viaApp: true), "Absatzklick fehlt")
+                    try await Task.sleep(for: .milliseconds(250))
+                    let after = try await page.evaluateJavaScript("window.scrollY") as? Double ?? -1
+                    try require(abs(after - hit[2]) < 1, "Absatzklick scrollt von \(hit[2]) auf \(after)")
+                    try require(try await page.evaluateJavaScript("getSelection().anchorNode.textContent.startsWith('Ziel')") as? Bool == true, "Klick verfehlt Zielabsatz")
+                    postKey("\u{f700}", keyCode: 126, windowNumber: window.windowNumber, modifiers: .function)
+                    try await Task.sleep(for: .milliseconds(120))
+                    postKey("x", keyCode: 7, windowNumber: window.windowNumber)
+                    try await wait { ws.activeTab?.content != sample }
+                    try require(ws.activeTab?.content == sample.replacingOccurrences(of: "\n\n  \n\n", with: "\n\nx\n\n"), "Pfeil hoch hat die sichtbare Leerzeile nicht erreicht")
+                    ws.saveActiveTab()
+                    try await wait { ws.activeTab?.isDirty == false && (try? String(contentsOf: report, encoding: .utf8)) == ws.activeTab?.content }
                     removeDiagnostics()
                     finish(true, "Echte Tabellen-Mausauswahl bleibt bei Mindestbreite und breit stabil; natives einzeiliges Einfügen mit Formatierung und Undo/Redo geprüft")
                 }
+                stage = "Tabellenwerkzeuge ohne Verschiebung"
+                guard let contentView = window.contentView else { throw NSError(domain: "TableSelfTest", code: 8) }
+                try require(markerView(id: "markdownTableBar", in: contentView) == nil, "Werkzeuge sind bereits vor der Freigabe offen")
+                try require(click("markdownTableToggle"), "Schalter für Tabellenwerkzeuge fehlt")
+                try await wait { markerView(id: "markdownTableBar", in: contentView) != nil }
+                try require(web.convert(web.bounds, to: nil) == initialFrame, "Tabellenwerkzeuge verschieben den Text")
+                ws.markdownVisualDiagnostics.recordLiveCheck(outcome: .breaks, revision: 1, eventCount: 0, redactedReport: nil, fullReport: nil)
+                try await wait { markerView(id: "markdownVisualDiagnosticBanner", in: contentView) != nil }
+                try require(web.convert(web.bounds, to: nil) == initialFrame, "Warnung verschiebt den Text")
+                await capture("table-warning")
+                ws.markdownVisualDiagnostics.recordLiveCheck(outcome: .ok, revision: 2, eventCount: 0, redactedReport: nil, fullReport: nil)
+                try await wait { markerView(id: "markdownVisualDiagnosticBanner", in: contentView) == nil }
+                try require(web.convert(web.bounds, to: nil) == initialFrame, "Ausblenden verschiebt den Text")
                 await capture("table-light-wide")
                 if inputOnly {
                     guard let directory = ProcessInfo.processInfo.environment["FASTRA_MD_TABLE_DIR"] else {

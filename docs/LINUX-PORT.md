@@ -30,6 +30,12 @@ Ziel sind CachyOS mit KDE/Wayland und Linux Mint 22.2 mit Cinnamon/X11 auf x86_6
 Markdown-WYSIWYG darf einer ersten alltagstauglichen Linux-Version folgen;
 vollständige funktionale Gleichwertigkeit bleibt ein eigenes Abschlussziel.
 
+Bedienung und Darstellung sollen auf macOS und Linux möglichst übereinstimmen.
+Vermeidbare Abweichungen bei der Abnahme benennen. Technische Gründe und
+Betriebssystemstandards wie die Anordnung der Fenstersymbole können Unterschiede
+rechtfertigen. Die [Produktinvarianten](../AGENTS.md#produktinvarianten) gelten
+für beide Oberflächen.
+
 ## Verbindliche Grenzen
 
 - Vorschau, freigegebene Treffer, Dokumentrevisionen und Apply bilden einen

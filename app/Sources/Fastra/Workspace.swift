@@ -4012,7 +4012,9 @@ final class Workspace: ObservableObject {
         case .alertThirdButtonReturn:
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(
-                record?.redactedDiagnostic ?? "Fastra \(AppInfo.version) · WYSIWYG save · \(check.rawValue)",
+                MainActor.assumeIsolated {
+                    record?.redactedDiagnostic.map(MarkdownVisualDiagnosticsController.exportReport)
+                } ?? "Fastra \(AppInfo.version) · WYSIWYG save · \(check.rawValue)",
                 forType: .string
             )
         default:

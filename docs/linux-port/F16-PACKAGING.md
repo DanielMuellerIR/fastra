@@ -79,6 +79,11 @@ Copyright-Blöcke und die vollständige DOMPurify-Apache-/MPL-Lizenz bleiben
 als Text zugänglich. `js-assets.json` bindet dieses Inventar an die wirklich
 eingebetteten JS-/CSS-Dateien; Änderungen verlangen eine neue Prüfung.
 
+Nach Änderungen an `visual-editor.js` den SHA-256-Eintrag in
+`tools/linux-package/js-assets.json` aktualisieren und beide Dateien gemeinsam
+in den Release-Stand übernehmen. Der Paketbau prüft die Dateibytes auch bei
+unveränderten JavaScript-Abhängigkeiten.
+
 ## Bauen, signieren und installieren
 
 Die Rootskripte wählen unter macOS weiterhin `app/`, unter Linux `linux/`.

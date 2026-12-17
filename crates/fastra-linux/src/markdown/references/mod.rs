@@ -15,11 +15,8 @@ pub(crate) fn markdown_target(raw: &str, document: Option<&std::path::Path>) -> 
     if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
         return None;
     }
-    // Ein Doppelpunkt vor `/`, `?` oder `#` bezeichnet ein URI-Schema und keinen relativen Dateipfad.
-    if let Some((before_colon, _)) = trimmed.split_once(':') {
-        if !before_colon.contains(['/', '?', '#']) {
-            return None;
-        }
+    if parser::uri_scheme(trimmed).is_some() {
+        return None;
     }
     match parser::destination(trimmed, document) {
         parser::Destination::Local(Some(path), _) if check::markdown(&path) => Some(path),

@@ -125,9 +125,14 @@
 
 .rich-toolbar { padding: 0 6px; background: @fastra_surface; }
 .rich-toolbar > flowboxchild { padding: 0; }
-.rich-toolbar button, .rich-toolbar menubutton > button { background: transparent; border: 0; box-shadow: none; padding: 0 3px; min-width: 24px; min-height: 24px; color: @fastra_muted; }
+.rich-toolbar button, .rich-toolbar menubutton > button, .rich-toolbar-more > button { background: transparent; border: 0; box-shadow: none; padding: 0 3px; min-width: 24px; min-height: 24px; color: @fastra_muted; }
 .rich-toolbar image { -gtk-icon-size: 13px; }
-.rich-editor > label { color: @fastra_muted; font-size: 10px; padding: 2px 8px; }
+.rich-toolbar-row { background: @fastra_surface; }
+.rich-table-toggle { margin-left: 6px; padding: 0 6px; min-height: 24px; }
+.rich-toolbar-more { margin-right: 6px; }
+.rich-toolbar-more image { -gtk-icon-size: 13px; }
+.rich-status-overlay { background: @fastra_surface; color: @fastra_text; padding: 0 6px; }
+.rich-status-overlay button { min-height: 20px; padding: 0 3px; }
 
 .fastra-tool { background: @fastra_surface; color: @fastra_text; font-family: "Geist", "Noto Sans", sans-serif; font-size: 12px; border: 0; box-shadow: none; }
 .fastra-tool .titlebar { padding: 0; margin: 0; min-height: 28px; background: @fastra_surface; border-bottom: 1px solid @fastra_line; }

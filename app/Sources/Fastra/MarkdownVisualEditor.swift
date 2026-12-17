@@ -480,7 +480,7 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
                     self.lastLiveCheckedState = (request, expectedRevision)
                     var eventDetails: [String: Any] = ["outcome": outcome.rawValue]
                     if let diff = body["diff"] as? [String: Any] {
-                        for key in ["kind", "offset", "liveLength", "savedLength", "liveBlockCount", "savedBlockCount", "liveCount", "savedCount"] {
+                        for key in ["kind", "offset", "liveAtOffset", "savedAtOffset", "liveLength", "savedLength", "liveBlockCount", "savedBlockCount", "liveCount", "savedCount"] {
                             if let v = diff[key] { eventDetails[key] = v }
                         }
                     }
@@ -548,6 +548,7 @@ final class MarkdownVisualCoordinator: NSObject, WKNavigationDelegate, WKScriptM
             "osVersion": ProcessInfo.processInfo.operatingSystemVersionString,
             "includeContent": includeContent,
             "generation": generation,
+            "saveWarningBannersSinceLaunch": MainActor.assumeIsolated { MarkdownVisualDiagnosticsController.warningCounts },
             "acceptedInputRevision": acceptedInputRevision,
             "markdownLength": markdown.count,
             "hasDocumentURL": documentURL != nil

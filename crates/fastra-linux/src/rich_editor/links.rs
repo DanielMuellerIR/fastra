@@ -158,9 +158,12 @@ mod tests {
         assert!(!renderable(" javascript:alert(1)//.md"));
         assert!(!renderable(" file:///etc/secret.md"));
         assert!(!renderable(" //host/share/a.md"));
-        assert_eq!(
-            markdown_target("./2026:Notiz.md", Some(document)).as_deref(),
-            Some(Path::new("/notes/sub/./2026:Notiz.md"))
-        );
+        for target in ["2026:Notiz.md", "./2026:Notiz.md"] {
+            assert!(renderable(target));
+            assert_eq!(
+                markdown_target(target, Some(document)).as_deref(),
+                Some(Path::new("/notes/sub/2026:Notiz.md"))
+            );
+        }
     }
 }

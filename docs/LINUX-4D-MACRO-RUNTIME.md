@@ -18,6 +18,11 @@ Read–Merge–Rename-Ablauf zusätzlich zwischen unabhängigen Appprozessen.
 Verspätete UI-Antworten bleiben an Fenster, Owner und Generation gebunden; ein
 abgewiesener Write übernimmt keine neue Wahl in die Oberfläche.
 
+GTK kann Rückmeldungen zu seriellen Einstellungsspeicherungen in anderer
+Reihenfolge erhalten. `settings_pending` zählt alle offenen Rückmeldungen.
+`prepare()` sperrt die Vorschau bis zur letzten Rückmeldung, auch beim Aufruf
+über Strg+Enter.
+
 ## Vertrag mit MacroRun
 
 Die Argumente entsprechen der bestehenden macOS-Engine; Optionen und Werte sind
@@ -48,6 +53,12 @@ wird wie beim Foundation-Dateileser entfernt. Der Ergebnistext wird auf LF
 normalisiert. Ein Timeout, Abbruch, Signalabbruch oder überschrittenes
 Prozessausgabelimit liefert auch bei einer vorher geschriebenen OK-Datei keine
 übernehmbare Vorschau.
+
+Text aus `FEHLER <detail>` bleibt vom Parser bis zur Anzeige eine Fremddiagnose
+(`Failure::External`). Schlüsselwörter im Text ändern die Klassifikation nicht.
+`MissingStatus` führt bei fehlender Statusdatei Exitcode, Signal und `stderr`
+getrennt. Ein Nullbyte in der Fremddiagnose wird erst vor `set_text` durch die
+sichtbare Zeichenfolge `\0` ersetzt. Der Runtime-Status behält den Originaltext.
 
 Vor dem Lauf entfernt der vorhandene Tokenkern die 4D-Suffixe aus dem sichtbaren
 Editorpuffer. Danach stellt derselbe Scanner gelernte Befehls-/Konstantensuffixe
@@ -123,7 +134,10 @@ OK-Protokoll umgeht diese Texteditorgrenze nicht.
   Rücktokenisierung abgewiesen, oberhalb der Tokenquellgrenze ebenfalls erklärt.
 - Status: 16 KiB; stdout/stderr von Tool4D: jeweils 32 KiB. Worker-JSON:
   höchstens 8 MiB für die Anfrage an den Worker, höchstens 32 MiB für die
-  Antwort.
+  Antwort. Die Anfragegrenze gilt für das serialisierte JSON einschließlich
+  Escaping. Ein Editorpuffer innerhalb seiner 4-MiB-Quellgrenze kann darüber
+  liegen. Die kodierte Länge wird vor dem Worker-Aufruf geprüft, damit eine zu
+  große Anfrage als Größenfehler gemeldet wird.
 - Enginekopie: 32 MiB je Datei, 256 MiB insgesamt, 16.384 Einträge und Tiefe 32.
 - Tool4D: 60 Sekunden, äußere Workerreserve 5 Sekunden; 60 CPU-Sekunden,
   3 GiB virtueller Speicher, 8 MiB maximale geschriebene Datei, 128 Deskriptoren.

@@ -7,6 +7,36 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.243.85] — 2026-12-17
+
+### Behoben
+
+- **Visueller Markdown-Editor.** Beim Einfügen eines Listenausschnitts bleibt ein führender Zeilenumbruch im Zielabsatz. Beim Ziehen der Maus vor einer verschachtelten Liste prüft Fastra nur noch den nächstgelegenen Listenrand.
+- **Hinweise und Tabellen.** Warnungen erscheinen in der Werkzeugleiste und lassen die erste Textzeile frei. Nach Bildaktionen sind die Tabellenbefehle ohne erneuten Zellwechsel verfügbar.
+- **macOS.** Auch kopierte Diagnoseberichte zählen die gerade erschienene Speicherwarnung mit.
+- **Linux.** Fastra erklärt erreichte Tabellengrenzen. Bei einer fehlgeschlagenen Bildwiederherstellung bleibt der Sperrgrund sichtbar.
+
+## [v1.243.84] — 2026-12-17
+
+### Behoben
+
+- **Visueller Markdown-Editor (macOS und Linux).** Beim Kopieren eines Textausschnitts aus einem Listenpunkt bleibt die Hervorhebung erhalten, ohne beim Einfügen eine neue Liste zu erzeugen. Ganze Listenabsätze behalten ihre Aufzählung.
+- **Tabellen und Hinweise.** Die zuschaltbaren Tabellenwerkzeuge und vorübergehende Hinweise verschieben den Text nicht mehr. Fastra merkt sich, ob die Werkzeuge in Tabellen erscheinen sollen.
+- **WYSIWYG-Diagnose auf dem Mac.** Die Berichte zählen neue Speicherwarnungen seit dem Start nach Ursache. Das Protokoll im Warnhinweis hält den betroffenen Stand fest. Bei abweichenden Umbrüchen zeigt die Diagnose die erste betroffene Stelle.
+
+## [v1.243.83] — 2026-12-17
+
+### Behoben
+
+- **Visueller Markdown-Editor (macOS und Linux).** Nachdem ProseMirror von Drag-and-drop zur Textauswahl gewechselt hat, setzt sich die Auswahl beim Ziehen über den Fensterrand fort. Tief eingerückte, teilweise sichtbare Listenzeilen werden am Fensterrand korrekt erfasst.
+
+## [v1.243.82] — 2026-12-16
+
+### Behoben
+
+- **Visueller Markdown-Editor (macOS und Linux).** Markierter Text bleibt beim Ziehen für Drag-and-drop erhalten. Beim Ziehen außerhalb des Editors bestimmt ein direkter Zeilentreffer die Auswahlgrenze ohne Geometrieabfragen im ganzen Dokument.
+- **Markdown-Dateilinks (Linux).** Relative Ziele mit einer Ziffer am Anfang und einem Doppelpunkt im Namen bleiben im visuellen Editor bearbeitbar.
+
 ## [v1.243.81] — 2026-12-15
 
 ### Behoben

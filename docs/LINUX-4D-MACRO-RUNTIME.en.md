@@ -17,6 +17,10 @@ the held parent directory additionally protects read–merge–rename across
 independent app processes. Late UI responses remain bound to window, owner, and
 generation; a rejected write never updates the UI state.
 
+GTK can receive callbacks from serialized settings writes out of order.
+`settings_pending` counts all outstanding callbacks. `prepare()` keeps the
+preview blocked until the last callback, including calls made with Ctrl+Return.
+
 ## Contract with MacroRun
 
 Arguments match the existing macOS engine, with options and values passed as
@@ -46,6 +50,13 @@ is stripped to match Foundation's file reader, and result text is normalized to
 LF. Timeouts, cancellations, signal terminations, or exceeded process output
 limits never produce an adoptable preview even if an `OK` status file was
 written earlier.
+
+Text from `FEHLER <detail>` remains an external diagnostic
+(`Failure::External`) from parsing through display. Keywords inside the text
+do not change its classification. If the status file is missing, `MissingStatus`
+carries the exit code, signal, and `stderr` separately. A null byte in an
+external diagnostic is replaced with the visible sequence `\0` just before
+`set_text`. The runtime status retains the original diagnostic.
 
 Before the run, the existing token core strips 4D suffixes from the visible
 editor buffer. Afterwards, the same scanner restores learned command and
@@ -118,7 +129,10 @@ valid `OK` status cannot bypass this editor limit.
   Result file: at most 8 MiB; larger results are rejected before retokenization,
   and results above the token source limit are likewise explained.
 - Status: 16 KiB; `tool4d` stdout/stderr: 32 KiB each; worker JSON: up to 8 MiB
-  for the request sent to the worker, up to 32 MiB for the response.
+  for the request sent to the worker, up to 32 MiB for the response. The request
+  limit applies to serialized JSON including escaping. An editor buffer within
+  its 4 MiB limit can exceed it. Check the encoded length before calling the
+  worker so an oversized request is reported as a size error.
 - Engine copy: 32 MiB per file, 256 MiB total, 16,384 entries, depth 32.
 - `tool4d`: 60 seconds plus 5 seconds outer worker reserve; 60 CPU seconds,
   3 GiB virtual memory, 8 MiB maximum written file size, 128 file descriptors.

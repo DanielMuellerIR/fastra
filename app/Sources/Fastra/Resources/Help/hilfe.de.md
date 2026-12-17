@@ -1023,8 +1023,9 @@ und geschütztes HTML zählen nicht als Überschriften. Der gemeinsame Sprungver
 ist im Abschnitt **Dokumentgliederung und Sprungverlauf** beschrieben.
 
 **Tabellen bearbeiten:** Im WYSIWYG-Modus legt **Tabelle einfügen…** leere Zellen
-an und setzt den Cursor in die erste Zelle. In einer Tabellenzelle zeigt eine
-zusätzliche Leiste die aktuelle Zeile und Spalte. Über **Zeile** und
+an und setzt den Cursor in die erste Zelle. Klicke in eine Zelle und schalte
+**Tabellenwerkzeuge** ein. Fastra merkt sich die Wahl und zeigt die Werkzeuge
+in der vorhandenen Leiste, solange der Cursor in einer Tabelle steht. Über **Zeile** und
 **Spalte** kannst du einfügen, löschen und verschieben; das Ausrichtungsmenü gilt
 für die ganze Spalte. Die Kopfzeile und die letzte Spalte bleiben erhalten.
 **Tab / Shift-Tab** wechseln zur nächsten bzw. vorigen Zelle; Tab in der letzten
@@ -1068,7 +1069,11 @@ Abweichung, ein wirkungsloser Befehl oder eine Störung auftritt, bleiben deine 
 erhalten. Über das Stethoskop-Symbol in der Werkzeugleiste, das Warnbanner oder
 **Markdown → WYSIWYG-Diagnoseprotokoll…** lässt sich jederzeit eine anonymisierte
 Diagnose ohne Dokumentinhalt kopieren oder ein vollständiges Protokoll für eine
-Fehlermeldung sichern.
+Fehlermeldung sichern. Beide Berichte zählen die seit dem Start eingeblendeten
+Speicherhinweise nach Ursache. Bleibt derselbe Hinweis sichtbar, zählt er nur
+einmal. Die Zähler bleiben lokal und beginnen beim nächsten Start bei null.
+Mit **Protokoll sichern…** im Hinweis sicherst du den Stand beim Auftreten der
+Warnung. Der Hinweis lässt den Text frei. Mit dem Kreuz blendest du ihn aus und siehst wieder die Werkzeuge.
 Aus einer Speicherwarnung exportierst du die Diagnose des Dokuments, das du
 gerade sichern wolltest. Mit **Trotzdem speichern** schreibst du den geprüften
 Markdown-Stand. Beim Wiederöffnen kann die formatierte Ansicht von deiner
@@ -1089,6 +1094,10 @@ für Fett und Kursiv ein; sein Tooltip nennt auch das Tastenkürzel.
 Ein Minus mit anschließendem Leerzeichen beginnt eine Aufzählung. Return setzt
 die Liste fort; Return in einem leeren Listenpunkt beendet sie. Fett und Kursiv
 sind auch innerhalb von Überschriften dauerhafte Textauszeichnungen.
+
+Kopierst du einen Textausschnitt aus einem Listenpunkt, bleibt die Formatierung
+beim Einfügen in der Zeile erhalten. Wählst du den ganzen Listenabsatz aus,
+kopierst du auch die Aufzählung oder Nummerierung.
 
 Im WYSIWYG-Modus rückt **Tab** einen Listenpunkt um eine Ebene ein;
 **⇧Tab** rückt ihn wieder aus. Das funktioniert auch mit nummerierten Listen

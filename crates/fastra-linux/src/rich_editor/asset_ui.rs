@@ -770,8 +770,7 @@ fn complete_reconcile(
     drop(state);
     editor.busy.set(old_busy);
     if let Some(error) = failure {
-        editor.failed.set(true);
-        editor.status.set_text(&format!(
+        editor.fail_with_message(&format!(
             "{} {error}",
             editor.text(
                 "Bildaktion angehalten; Rücknahmedaten prüfen:",

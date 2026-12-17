@@ -24,6 +24,11 @@ RTFD-Dateipakete bleiben über den vorhandenen Importkatalog erreichbar. Pfade i
 fremden Clipboard-Metadaten erlauben keine impliziten Dateilesezugriffe: Ein
 Markdown-Bildpaket muss die referenzierten Bildbytes vollständig enthalten.
 
+Beide Mac-Editoren übernehmen lokale Markdown-Bildreferenzen beim Einfügen nur
+aus validierten, eingebetteten Clipboard-Bytes. Der Kurzschluss aus
+`MarkdownSaveAs.swift` für Quell- und Zieldokumente im selben Ordner bleibt im
+Clipboard-Modus deaktiviert.
+
 Der native Mac-Droppfad verarbeitet lokale Datei-URLs. Linux übernimmt diese
 Dateilisten am vorhandenen Desktop-Dispatcher; nur Koordinaten innerhalb der
 aktiven Rich-WebView gehen an die Bildvorschau. Gemischte Drops übernehmen die

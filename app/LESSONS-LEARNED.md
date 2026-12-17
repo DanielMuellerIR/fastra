@@ -1195,6 +1195,13 @@ Quellreihenfolge hinter dem gesamten Listenblock eingefügt werden, damit sie
 weder verschluckt werden noch einen leeren Aufzählungspunkt erzeugen;
 WKWebView-Tests müssen die Zeilenhöhe gezielt hinter einer Liste messen.
 
+## Synthetische AppKit-Drags können das Tastenbit verlieren
+
+Ein synthetischer AppKit-Tabellendrag kann in WebKit beim `mousedown` das
+Primärtastenbit liefern und bei fortlaufendem `mousemove` `buttons: 0` melden.
+`mouseDragHadButtons` wird erst bei einer Bewegung mit gesetztem Primärtastenbit
+gesetzt. Diese gemischte Ereignisfolge bei Änderungen am Rand-Scrollen prüfen.
+
 ## WYSIWYG-SaveCheck: Revisionsrennen, Leerabsätze, Links und Entitäten (2026-11-27)
 
 - **Revisionsrennen bei 80-ms-Entprellung:** Während `pendingEmitTimer` aktiv

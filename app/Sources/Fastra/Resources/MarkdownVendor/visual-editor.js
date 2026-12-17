@@ -14126,7 +14126,7 @@
     if (tableCell) escaped = escapeTablePipes(escaped).replace(/\r/g, "&#13;").replace(/\n/g, "&#10;");
     return ` "${escaped}"`;
   }
-  function serializeInline(fragment, { opaqueSources = {}, protect = null, tableCell = false, inHeading = false, insideContainer = false } = {}) {
+  function serializeInline(fragment, { opaqueSources = {}, protect = null, tableCell = false, htmlBreaks = false, insideContainer = false } = {}) {
     const children = extractInlineRuns(fragment);
     if (!children.length) return "";
     const consecutiveBreaks = /* @__PURE__ */ new Set();
@@ -14212,7 +14212,7 @@
         return escapeMarkdownText(node.text, { atBlockStart: isStart, tableCell });
       }
       if (node.type.name === "hard_break") {
-        return tableCell || inHeading || consecutiveBreaks.has(node) ? "<br>" : "  \n";
+        return tableCell || htmlBreaks || consecutiveBreaks.has(node) ? "<br>" : "  \n";
       }
       if (node.type.name === "image") {
         const mdSrc = node.attrs.mdSrc ?? node.attrs.src ?? "";
@@ -14489,7 +14489,7 @@ ${blanks}` : blanks;
       }
       case "heading": {
         const hashes = "#".repeat(Math.min(6, Math.max(1, node.attrs.level || 1)));
-        const text = serializeInline(node.content, { opaqueSources, protect, inHeading: true, insideContainer }).replace(/(^|[ \t])(#+)(?=[ \t]*$)/, "$1\\$2");
+        const text = serializeInline(node.content, { opaqueSources, protect, htmlBreaks: true, insideContainer }).replace(/(^|[ \t])(#+)(?=[ \t]*$)/, "$1\\$2");
         return text ? `${hashes} ${text}` : `${hashes} `;
       }
       case "horizontal_rule":
@@ -17589,10 +17589,16 @@ $$`;
         }
       };
     }
-    if (JSON.stringify(live.breaks) !== JSON.stringify(saved.breaks)) {
+    for (let i = 0; i < Math.max(live.breaks.length, saved.breaks.length); i++) {
+      const a = live.breaks[i], b = saved.breaks[i];
+      if (a && b && a[0] === b[0] && a[1] === b[1]) continue;
+      const offset = Math.min(a?.[0] ?? Infinity, b?.[0] ?? Infinity);
       return {
         outcome: "breaks",
         diff: {
+          offset,
+          liveAtOffset: a?.[0] === offset ? a[1] : 0,
+          savedAtOffset: b?.[0] === offset ? b[1] : 0,
           liveCount: live.breaks.length,
           savedCount: saved.breaks.length,
           liveBreaks: live.breaks.slice(0, 12),
@@ -18428,6 +18434,7 @@ $$`;
     let mouseDragLast = null;
     let mouseDragMoved = false;
     let mouseDragHadButtons = false;
+    let mouseDragNative = false;
     let mouseDragTookOver = false;
     let dragAutoScrollFrame = null;
     let dragAutoScrollLastTime = 0;
@@ -18503,6 +18510,7 @@ $$`;
       serializeMarkdown: serialize
     });
     function updateFence() {
+      const wasFenced = fenced;
       fenced = failed || initializing || actionFenced || nativeActionIDs.size > 0 || clipboardBookmark !== null || imageFenceRevision !== null;
       const nextEditable = !fenced && !failed;
       if (view && lastEditableProp !== nextEditable) {
@@ -18516,6 +18524,7 @@ $$`;
           root.contentEditable = desired;
         }
       }
+      if (wasFenced && !fenced && lastTableContext?.reason === "busy") reportTableContext();
     }
     function notifyHistoryAndOutline() {
       if (!view || !session) return;
@@ -18954,6 +18963,7 @@ $$`;
       mouseDragLast = null;
       mouseDragMoved = false;
       mouseDragHadButtons = false;
+      mouseDragNative = false;
       mouseDragTookOver = false;
       stopDragAutoScroll();
       if (view) {
@@ -19261,15 +19271,16 @@ $$`;
       }
       if ($from.sameParent($to)) {
         const parent = $from.parent;
+        const inlineContent = slice2.content.childCount === 1 && slice2.content.firstChild.isTextblock ? slice2.content.firstChild.content : slice2.content;
+        const partialParagraph = parent.type === schema.nodes.paragraph && inlineContent.content.some((node) => node.type !== schema.nodes.hard_break) && ($from.parentOffset > 0 || $to.parentOffset < parent.content.size);
         let hasContainerAncestor = false;
         for (let d = $from.depth - 1; d >= 1; d--) {
           const t = $from.node(d).type;
+          if (partialParagraph && t === schema.nodes.list_item) return inlineContent;
           if (t === schema.nodes.blockquote || t === schema.nodes.list_item || t === schema.nodes.bullet_list || t === schema.nodes.ordered_list) {
             hasContainerAncestor = true;
-            break;
           }
         }
-        const inlineContent = slice2.content.childCount === 1 && slice2.content.firstChild.isTextblock ? slice2.content.firstChild.content : slice2.content;
         if (parent.type === schema.nodes.heading || parent.type === schema.nodes.code_block || hasContainerAncestor) {
           return wrapAncestorChain(inlineContent, $from, $from.depth - 1);
         }
@@ -19304,7 +19315,10 @@ $$`;
     function serializeSliceMarkdown(contextFragment) {
       if (!contextFragment.childCount) return "";
       if (contextFragment.firstChild?.isInline) {
-        return serializeInline(contextFragment, { opaqueSources });
+        return serializeInline(contextFragment, {
+          opaqueSources,
+          htmlBreaks: contextFragment.childCount > 1 && (contextFragment.firstChild.type === schema.nodes.hard_break || contextFragment.lastChild.type === schema.nodes.hard_break)
+        });
       }
       const parts = [];
       contextFragment.forEach((child) => {
@@ -19478,16 +19492,73 @@ $$`;
       return { pos: clamped, inside };
     }
     const DRAG_LEAF_SELECTOR = "p, h1, h2, h3, h4, h5, h6, pre > code, pre, td, th, .fastra-visible-blank-line, hr, .math-block, .mermaid-render, section[data-md-opaque]";
-    function findVisualBandAtY(targetY, direction, visTop, visBottom, scrollY) {
-      if (!root) return null;
-      const candidates = root.querySelectorAll(DRAG_LEAF_SELECTOR);
-      const items = [];
-      for (const el of candidates) {
-        if (el.tagName === "PRE" && el.querySelector(":scope > code")) continue;
-        const rect = el.getBoundingClientRect?.();
-        if (!rect || rect.width <= 0 || rect.height <= 0) continue;
-        items.push({ el, rect });
+    function combineVisualBand(group, probeY) {
+      let left = Infinity;
+      let right = -Infinity;
+      let top = Infinity;
+      let bottom = -Infinity;
+      for (const item of group) {
+        if (item.rect.left < left) left = item.rect.left;
+        if (item.rect.right > right) right = item.rect.right;
+        if (item.rect.top < top) top = item.rect.top;
+        if (item.rect.bottom > bottom) bottom = item.rect.bottom;
       }
+      group.sort((a, b) => a.rect.left - b.rect.left);
+      return { left, right, top, bottom, probeY, elements: group.map((item) => item.el), relation: "band" };
+    }
+    function measureDragLeaf(el) {
+      if (el.tagName === "PRE" && el.querySelector(":scope > code")) return null;
+      const rect = el.getBoundingClientRect?.();
+      return rect && rect.width > 0 && rect.height > 0 ? { el, rect } : null;
+    }
+    function probeVisualBand(targetY, left, right, rawX) {
+      const probeXs = /* @__PURE__ */ new Set([Math.max(left, Math.min(right, rawX)), (left + right) / 2]);
+      for (const probeX of probeXs) {
+        const hit = document.elementFromPoint?.(probeX, targetY);
+        if (!hit || !root.contains(hit)) continue;
+        const leaf = hit.closest("section[data-md-opaque]") ?? hit.closest(DRAG_LEAF_SELECTOR);
+        if (!leaf || !root.contains(leaf)) continue;
+        const row = leaf.closest("tr");
+        const candidates = row ? row.querySelectorAll(DRAG_LEAF_SELECTOR) : [leaf];
+        const band = Array.from(candidates, measureDragLeaf).filter(
+          (item) => item && item.rect.top <= targetY && item.rect.bottom >= targetY
+        );
+        if (band.length) return combineVisualBand(band, targetY);
+      }
+      return null;
+    }
+    function nearbyDragLeaves(container, targetY) {
+      if (container !== root && container.matches(DRAG_LEAF_SELECTOR)) {
+        const leaf = container.tagName === "PRE" ? container.querySelector(":scope > code") ?? container : container;
+        const item = measureDragLeaf(leaf);
+        return item ? [item] : [];
+      }
+      const children = container.children;
+      if (container.tagName === "TR") {
+        return Array.from(children).flatMap((cell) => nearbyDragLeaves(cell, targetY));
+      }
+      let first = 0;
+      let end = children.length;
+      while (first < end) {
+        const middle = Math.floor((first + end) / 2);
+        if (children[middle].getBoundingClientRect().bottom < targetY) first = middle + 1;
+        else end = middle;
+      }
+      if (first === 0 && children.length && children[0].getBoundingClientRect().top > targetY) {
+        for (const child of children) {
+          const edge = nearbyDragLeaves(child, targetY);
+          if (edge.length) return edge;
+        }
+        return [];
+      }
+      const items = [];
+      for (let i = Math.max(0, first - 1); i < Math.min(children.length, first + 2); i++) {
+        items.push(...nearbyDragLeaves(children[i], targetY));
+      }
+      return items;
+    }
+    function findVisualBandAtY(targetY, direction, visTop, visBottom, scrollY) {
+      const items = nearbyDragLeaves(root, targetY);
       if (!items.length) return null;
       let firstTop = Infinity;
       let lastBottom = -Infinity;
@@ -19499,22 +19570,8 @@ $$`;
           overlapping.push(item);
         }
       }
-      const combineBand = (group2, probeY2) => {
-        let left = Infinity;
-        let right = -Infinity;
-        let top = Infinity;
-        let bottom = -Infinity;
-        for (const item of group2) {
-          if (item.rect.left < left) left = item.rect.left;
-          if (item.rect.right > right) right = item.rect.right;
-          if (item.rect.top < top) top = item.rect.top;
-          if (item.rect.bottom > bottom) bottom = item.rect.bottom;
-        }
-        group2.sort((a, b) => a.rect.left - b.rect.left);
-        return { left, right, top, bottom, probeY: probeY2, elements: group2.map((item) => item.el), relation: "band" };
-      };
       if (overlapping.length) {
-        return combineBand(overlapping, targetY);
+        return combineVisualBand(overlapping, targetY);
       }
       if (direction === 0) {
         if (targetY < firstTop && scrollY <= 0) return { relation: "before-doc" };
@@ -19557,7 +19614,7 @@ $$`;
       } else {
         probeY = Math.max(visTop, Math.min(visBottom, picked.rect.bottom - Math.min(4, picked.rect.height / 2)));
       }
-      return combineBand(group, probeY);
+      return combineVisualBand(group, probeY);
     }
     function resolveProjectedDragHit(rawX, rawY, scrollY, maxScroll) {
       if (!view || !root) return null;
@@ -19580,8 +19637,6 @@ $$`;
           if (direct && typeof direct.pos === "number") return direct;
         } catch (_) {
         }
-        if (direction < 0 && scrollY <= 0.5) return hitForDocPos(doc3, Selection.atStart(doc3).head);
-        if (direction > 0 && scrollY >= maxScroll - 1) return hitForDocPos(doc3, Selection.atEnd(doc3).head);
         return null;
       }
       const visLeft = Math.max(1, Math.min(vw - 1, Math.ceil(rootRect.left) + 1));
@@ -19589,7 +19644,7 @@ $$`;
       const visTop = Math.max(1, Math.min(vh - 1, Math.ceil(rootRect.top) + 1));
       const visBottom = Math.min(vh - 1, Math.max(visTop, Math.floor(rootRect.bottom) - 1));
       const targetY = direction < 0 ? visTop : direction > 0 ? visBottom : Math.max(visTop, Math.min(visBottom, rawY));
-      const band = findVisualBandAtY(targetY, direction, visTop, visBottom, scrollY);
+      const band = probeVisualBand(targetY, visLeft, visRight, rawX) ?? findVisualBandAtY(targetY, direction, visTop, visBottom, scrollY);
       if (band?.relation === "before-doc") {
         return hitForDocPos(doc3, Selection.atStart(doc3).head);
       }
@@ -19625,8 +19680,6 @@ $$`;
         } catch (_) {
         }
       }
-      if (direction < 0 && scrollY <= 0) return hitForDocPos(doc3, Selection.atStart(doc3).head);
-      if (direction > 0 && scrollY >= maxScroll) return hitForDocPos(doc3, Selection.atEnd(doc3).head);
       return null;
     }
     function applyProjectedDragHit(hit) {
@@ -19770,6 +19823,7 @@ $$`;
             mouseDragHadButtons = false;
             mouseDragTookOver = false;
             stopDragAutoScroll();
+            mouseDragNative = !!view?.input?.mouseDown?.mightDrag;
             const currentAnchor = view?.state?.selection?.anchor;
             if (e.shiftKey && typeof currentAnchor === "number") {
               mouseDragAnchor = currentAnchor;
@@ -19794,6 +19848,7 @@ $$`;
             mouseDragLast = null;
             mouseDragMoved = false;
             mouseDragHadButtons = false;
+            mouseDragNative = false;
             mouseDragTookOver = false;
             if (tables) tables.selectingWithMouse = false;
           },
@@ -19803,7 +19858,7 @@ $$`;
           if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key) || (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
             clipboardSelectionGeneration++;
           }
-          if (event.metaKey || event.ctrlKey || ["Enter", "Backspace", "Delete", "Tab"].includes(event.key)) {
+          if (event.metaKey || event.ctrlKey || ["Enter", "Backspace", "Delete", "Tab", "ArrowUp", "ArrowDown"].includes(event.key)) {
             diagnostics.pushDiagnosticEvent("keydown", {
               key: sanitizeDiagnosticKey(event.key, !!(event.metaKey || event.ctrlKey)),
               meta: event.metaKey,
@@ -19846,6 +19901,7 @@ $$`;
             mouseDragLast = null;
             mouseDragMoved = false;
             mouseDragHadButtons = false;
+            mouseDragNative = false;
             mouseDragTookOver = false;
             if (tookOver || didSyntheticDrag) {
               try {
@@ -19879,7 +19935,12 @@ $$`;
             return;
           }
           const pmMouseDown = view.input?.mouseDown;
-          if (pmMouseDown?.mightDrag) {
+          if (primaryDown && pmMouseDown?.didMove && !pmMouseDown.mightDrag) {
+            mouseDragNative = false;
+          }
+          if (mouseDragNative || pmMouseDown?.mightDrag) {
+            mouseDragNative = true;
+            if (!primaryDown) event?.stopImmediatePropagation();
             stopDragAutoScroll();
             return;
           }

@@ -960,9 +960,13 @@ The **document outline** lists Markdown headings and jumps in the current editin
 mode. A checkmark marks the current section. Code blocks and protected HTML do not
 count as headings. The shared history is described under **Document outline and jump history**.
 
+When you copy part of a list item, the formatted text stays inline when pasted.
+Select the entire list paragraph to include the bullet or number.
+
 **Editing tables:** In WYSIWYG mode, **Insert table…** creates empty cells and
-places the cursor in the first cell. In a table cell, a context bar shows the
-current row and column. **Row** and **Column** offer insertion,
+places the cursor in the first cell. Click a cell and turn on **Table tools**.
+Fastra remembers your choice and shows the tools in the existing toolbar while
+the cursor is in a table. **Row** and **Column** offer insertion,
 deletion and moving; alignment applies to the whole column. The header row and
 last column are protected. **Tab / Shift-Tab** select the next or previous cell.
 Tab in the last cell appends a data row. At the row or cell limit, a message
@@ -1002,6 +1006,10 @@ before saving from WYSIWYG. If a difference, no-op command, or editor issue occu
 stay in the open editor. Use the stethoscope button in the toolbar, the warning
 banner, or **Markdown → WYSIWYG Diagnostic Log…** at any time to copy an
 anonymized diagnostic without document content or save a full log for reporting.
+Both reports count save warnings by cause since launch. A warning that stays
+visible counts once. The counters stay on your device and reset at launch.
+Use **Save Log…** on the banner to capture the state when the warning appeared.
+The banner leaves your text visible. Close it to see the toolbar buttons again.
 A save warning exports the diagnostic for the document you were saving.
 **Save Anyway** writes the checked Markdown. The formatted view may look
 different when you reopen it. You can then close the unchanged tab without another

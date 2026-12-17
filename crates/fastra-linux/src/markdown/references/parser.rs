@@ -63,6 +63,14 @@ fn percent(raw: &str) -> Option<String> {
     let text = String::from_utf8(bytes).ok()?;
     (!text.contains('\0')).then_some(text)
 }
+pub(super) fn uri_scheme(path: &str) -> Option<(&str, &str)> {
+    path.split_once(':').filter(|(scheme, _)| {
+        scheme.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            && scheme.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    })
+}
+
 pub(super) fn destination(raw: &str, document: Option<&Path>) -> Destination {
     if raw.starts_with("//") {
         return Destination::Remote;
@@ -83,13 +91,7 @@ pub(super) fn destination(raw: &str, document: Option<&Path>) -> Destination {
     if path.is_empty() {
         return Destination::Local(document.map(Path::to_path_buf), anchor);
     }
-    let scheme = path.split_once(':').filter(|(s, _)| {
-        !s.is_empty()
-            && s.as_bytes()[0].is_ascii_alphabetic()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-    });
-    if let Some((scheme, rest)) = scheme {
+    if let Some((scheme, rest)) = uri_scheme(path) {
         if !scheme.eq_ignore_ascii_case("file") {
             return Destination::Remote;
         }

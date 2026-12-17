@@ -222,7 +222,9 @@ die GFM-Strukturänderungen, Tab-Navigation, begrenztes TSV, geschützte
 Kopfzeilen/HTML-Tabellen, native Undo-Schritte und Formel-/Kommentar-Roundtrips.
 
 `FASTRA_MD_TABLE_DIR=/pfad/zur/aufnahme ./selftest.sh mdtable` prüft
-Zellklicks und echte Tab-/Shift-Tab-Tasten, das native Zeilenmenü,
+Zellklicks, die anfangs ausgeschalteten Tabellenwerkzeuge, die unveränderte
+Editorfläche beim Ein- und Ausblenden von Warnungen, echte Tab-/Shift-Tab-Tasten,
+das native Zeilenmenü,
 Undo/Redo ohne künstlichen Wechsel des nativen WebKit-Responders, den TSV-Dialog
 mit breiter Tabelle, Moduswechsel sowie echtes Schließen und erneutes Öffnen.
 Deutsch und Englisch getrennt laufen lassen; Hell/Dunkel jeweils bei Mindestbreite
@@ -232,7 +234,9 @@ installierte Bundle über `FASTRA_SELFTEST_APP_BUNDLE` und
 
 `./selftest.sh mdtableinteraction` prüft echte gezogene Textauswahlen bei
 Mindestbreite und breitem Fenster sowie einzeiliges natives Clipboard-Einfügen
-über den gesamten Zelltext mit Formatierung und Undo/Redo. Den fokussierten
+über den gesamten Zelltext mit Formatierung und Undo/Redo. In einem längeren
+Protokoll prüft der Lauf anschließend die Scrollposition beim Klick ins untere
+Drittel und die Texteingabe nach Pfeil hoch in eine Leerzeile. Den fokussierten
 Lauf ebenfalls in Deutsch und Englisch ausführen; er verändert die
 Ausgangsauswahl des getrennten Strukturtests nicht.
 
@@ -2241,6 +2245,15 @@ und breit sowie hell/dunkel prüfen und die tatsächlichen Aufnahmen ansehen.
 
 Die Linux-Oberflächen- und Quelltextschriften Geist Sans und Geist Mono (Geist 1.10.0) liegen unverändert unter `crates/fastra-linux/resources/fonts/geist-1.10.0` (statische OTF-Schnitte für GTK/Pango, WOFF2 für WebKit). `SOURCE.json` enthält Archiv- und Dateiprüfsummen. Die Paketierung prüft den vollständigen Datei- und Hash-Bestand und kopiert Lizenz (`OFL.txt`) und Herkunftsnachweis (`SOURCE.json`). Die Registrierung gilt nur im laufenden Prozess; GTKs Fontmap wird nach der Ergänzung neu eingelesen. WebKit erhält eigene normale/kursive WOFF2-Dateien für Geist Sans und Geist Mono über exakt erlaubte lokale Dokumentadressen und `font-src` derselben privaten Route. Es gibt keinen Webfont-Dienst. `linux/test.sh fonts` liest die tatsächlich verwendeten Pango-Textläufe sichtbarer Tabs, der Quelltextansicht (`Geist Mono`) und halbfetter Suchtitel sowie die geladenen WebKit-Fonts in Vorschau und Rich. Die alte unsichtbare Notebook-Beschriftung ist keine Fontreferenz. Die nativen Prüfungen verwenden minimale/breite Ansichten in beiden Sprachen und Farbschemata; Quelltextschrift und Textbytes müssen erhalten bleiben.
 
+Die Fixture für `linux/test.sh fonts` enthält Inline-Code und einen Codeblock.
+Dadurch verwenden WebKit-Vorschau und Rich-Editor den gebündelten Mono-WOFF2-Schnitt
+tatsächlich und der Selbsttest kann seine Verwendung messen.
+
+`linux/test.sh` behandelt Clippy-Warnungen mit `-D warnings` als Fehler.
+Bei einer umfassenden Clippy-Bereinigung zusätzlich den gesamten Rust-Workspace
+samt Testzielen prüfen. Am 2026-12-13 fand dieser Lauf noch Warnungen in
+Git-Verlaufstests nach einem grünen Lauf des Testskripts.
+
 Die Rootskripte wählen unter macOS weiterhin `app/`, unter Linux `linux/`.
 Die Linuxversion und die native Buildnummer werden aus Cargo und `Info.plist`
 ermittelt und auf Konsistenz geprüft; kein Skript erhöht selbst die Version.
@@ -2629,6 +2642,11 @@ unverändert gültiger Basis ausgegeben werden.
 Ordner-Dateiübernahme und Rücknahme bis zur abschließenden Journalbestätigung.
 
 ### Linux: sichtbare Markdown-Leerzeilen und Zwischenablage
+
+`./linux/test.sh rich-table` prüft den Schalter für Tabellenwerkzeuge, den
+Wechsel zwischen Tabelle und Text, den Schutz bei einer Auswahl über mehrere
+Zellen und das Löschen einer Zeile. Beim Umschalten und bei Hinweisen muss der
+sichtbare WebKit-Bereich unverändert bleiben.
 
 `./linux/test.sh rich-blank-lines` prüft die generierten sichtbaren Zeilen mit
 echter Eingabe, Undo, Formatierung, Save, Tab-Close und Wiederöffnung.

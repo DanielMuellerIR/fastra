@@ -28,6 +28,18 @@ ob das Projektfenster noch offen ist. Es gibt keine Dateisystemprüfung im GTK-G
 Abschnitts-/Hex-Entscheidung, Kodierung, BOM und Snapshot stammen weiter aus dem
 Dokumentbackend. Dateien werden durch den Projektbaum nicht verändert.
 
+## Git-Status des Dateibaums
+
+Projektbaum und Git-Status vergleichen Pfade relativ zur Repository-Wurzel.
+`git status --porcelain=v2` liefert diese Pfade auch aus einem Unterordner.
+Der Aufruf setzt `--untracked-files=normal` ausdrücklich, damit
+`status.showUntrackedFiles=no` die Markierung unversionierter Einträge nicht abschaltet.
+
+Ein Pfad hinter einem Symlink kann `git check-ignore` mit Exit 128 abbrechen
+lassen, auch nach zuvor ausgegebenen gültigen Treffern. Der Linux-Dateibaum
+grenzt den Fallback je Elternordner ein. So bleiben die übrigen Treffer erhalten,
+wenn ein Pfad zwischen Scan und Ignore-Abfrage durch einen Symlink ersetzt wird.
+
 ## Externe Änderungen
 
 Gespeicherte editierbare Textdokumente erhalten beim Laden oder ersten
