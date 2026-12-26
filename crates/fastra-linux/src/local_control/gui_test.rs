@@ -222,7 +222,10 @@ fn worker(root: PathBuf, tx: mpsc::Sender<Action>) {
             archive_members: vec!["member.txt".into()],
             archive_member_bytes: vec!["bWVtYmVyLnR4dA==".into()],
         },
+        #[cfg(unix)]
         source_generation: io::generation(&fs::metadata(&outer).unwrap()),
+        #[cfg(windows)]
+        source_generation: io::generation(&fs::File::open(&outer).unwrap()).unwrap(),
         archive_binding: "sha256".into(),
         outer_sha256: Some(io::hash(b"opaque archive bytes")),
         position_binding: "exactUTF16".into(),

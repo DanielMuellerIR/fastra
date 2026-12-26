@@ -1,12 +1,9 @@
 use super::*;
 
-fn enter(view: &webkit6::WebView) {
+#[cfg(unix)]
+fn enter(view: &crate::web::View) {
     let surface = view.native().unwrap().surface().unwrap();
-    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_surface_get_xid".as_ptr()) };
-    assert!(!symbol.is_null());
-    let getter: unsafe extern "C" fn(*mut std::ffi::c_void) -> libc::c_ulong =
-        unsafe { std::mem::transmute(symbol) };
-    let id = unsafe { getter(surface.as_ptr().cast()) }.to_string();
+    let id = crate::web::surface_handle(&surface).unwrap().to_string();
     std::thread::spawn(move || {
         assert!(std::process::Command::new("xdotool")
             .args([
@@ -23,6 +20,7 @@ fn enter(view: &webkit6::WebView) {
     });
 }
 
+#[cfg(unix)]
 pub(crate) fn start(ui: Rc<Ui>) {
     assert_eq!(std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(), Ok("1"));
     let root = PathBuf::from(std::env::var_os("FASTRA_UI_TEST_ROOT").unwrap());
@@ -67,8 +65,7 @@ pub(crate) fn start(ui: Rc<Ui>) {
                     .unwrap()
                     .set_active(true);
                 let preview = doc.markdown.borrow().clone().unwrap();
-                let manager = preview.view.user_content_manager().unwrap();
-                manager.add_script(&webkit6::UserScript::new("addEventListener('load',()=>setTimeout(()=>{document.querySelector('a[href^=https]')?.click();globalThis.externalAutoDone=true},100))",webkit6::UserContentInjectedFrames::TopFrame,webkit6::UserScriptInjectionTime::Start,&[],&[]));
+                preview.view.add_start_script("addEventListener('load',()=>setTimeout(()=>{document.querySelector('a[href^=https]')?.click();globalThis.externalAutoDone=true},100))");
                 revision.set(doc.revision.get());
                 *document.borrow_mut() = Some(doc);
                 *preview_slot.borrow_mut() = Some(preview);
@@ -90,7 +87,7 @@ pub(crate) fn start(ui: Rc<Ui>) {
                 assert_eq!(value["file"], 0);
                 assert!(received().is_empty());
                 let preview = preview_slot.borrow().clone().unwrap();
-                assert_eq!(preview.view.uri().as_deref(), Some(BASE));
+                assert!(preview.view.is_current_document());
                 preview.view.grab_focus();
                 let a = answer.clone();
                 preview.inspect(
@@ -143,16 +140,12 @@ pub(crate) fn start(ui: Rc<Ui>) {
                 assert_eq!(doc.revision.get(), revision.get());
                 assert!(!doc.buffer.is_modified());
                 assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
-                assert_eq!(
-                    preview_slot
-                        .borrow()
-                        .as_ref()
-                        .unwrap()
-                        .view
-                        .uri()
-                        .as_deref(),
-                    Some(BASE)
-                );
+                assert!(preview_slot
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .view
+                    .is_current_document());
                 if let Some(dir) = std::env::var_os("FASTRA_TOOL_SCREENSHOTS") {
                     let dir = PathBuf::from(dir);
                     std::fs::create_dir_all(&dir).unwrap();
@@ -169,4 +162,10 @@ pub(crate) fn start(ui: Rc<Ui>) {
         }
         glib::ControlFlow::Continue
     });
+}
+
+#[cfg(windows)]
+pub(crate) fn start(_ui: Rc<Ui>) {
+    eprintln!("SKIP: The external links GUI self-test requires X11 input.");
+    std::process::exit(2);
 }

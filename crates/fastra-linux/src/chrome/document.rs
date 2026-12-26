@@ -309,11 +309,20 @@ pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, controls: Controls<'_>) {
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     footer.add_css_class("document-status");
     footer.set_hexpand(true);
+    // Nur die Dateiangaben scrollen, damit die Ansichtswechsel sichtbar bleiben.
+    let details = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&details)
+        .hexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .build();
+    footer.append(&scroll);
     let encoding = gtk::MenuButton::builder().label("UTF-8").build();
     let encoding_popover = gtk::Popover::new();
     encoding_popover.set_child(Some(format));
     encoding.set_popover(Some(&encoding_popover));
-    footer.append(&encoding);
+    details.append(&encoding);
     let encoding_weak = encoding.downgrade();
     let label = doc.format_label.downgrade();
     let update_encoding = Rc::new(move || {
@@ -328,7 +337,7 @@ pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, controls: Controls<'_>) {
     let language = gtk::Label::new(Some("Text"));
     language.set_ellipsize(gtk::pango::EllipsizeMode::End);
     language.set_max_width_chars(10);
-    footer.append(&language);
+    details.append(&language);
     let weak_language = language.downgrade();
     let buffer = doc.buffer.downgrade();
     let update_language = Rc::new(move || {
@@ -350,10 +359,10 @@ pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, controls: Controls<'_>) {
         "fastra-format-symbolic",
         ui.lang.text("Formatieren", "Format"),
     )));
-    footer.append(&format_button);
+    details.append(&format_button);
     wrap.set_label(Some(ui.lang.text("Soft Wrap: Ein", "Soft Wrap: On")));
     wrap.add_css_class("soft-wrap");
-    footer.append(wrap);
+    details.append(wrap);
     let weak = wrap.downgrade();
     let lang = ui.lang;
     wrap.connect_toggled(move |_| {
@@ -366,7 +375,7 @@ pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, controls: Controls<'_>) {
         }
     });
     let position = gtk::Label::new(None);
-    footer.append(&position);
+    details.append(&position);
     if let Some(choice) = format.last_child().and_downcast::<gtk::DropDown>() {
         format.remove(&choice);
         if let Some(label) = format.last_child().and_downcast::<gtk::Label>() {
@@ -374,7 +383,7 @@ pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, controls: Controls<'_>) {
                 format.remove(&label);
             }
         }
-        footer.append(&choice);
+        details.append(&choice);
     }
     let stats = gtk::Label::new(None);
     stats.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -389,7 +398,7 @@ pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, controls: Controls<'_>) {
     selected.add_css_class("selection-statistics");
     selected.set_visible(false);
     statistics.append(&selected);
-    footer.append(&statistics);
+    details.append(&statistics);
     let weak = Rc::downgrade(doc);
     let weak_position = position.downgrade();
     let update = Rc::new(move || {
@@ -442,9 +451,6 @@ pub(crate) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, controls: Controls<'_>) {
         update();
         statistics();
     });
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    footer.append(&spacer);
     let modes = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     modes.add_css_class("view-segments");
     let text = gtk::Button::with_label("Text");

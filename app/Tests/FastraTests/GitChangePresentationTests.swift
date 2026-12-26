@@ -348,10 +348,13 @@ func gitChangePreview_failedReplacementRestoresScratch() async throws {
     let missing = testTemporaryDirectory()
         .appendingPathComponent("fastra-preview-fehlt-\(UUID().uuidString).txt")
     var secondResult: Bool?
+    var warnings: [Workspace.Warning] = []
+    ws.warningHandler = { warnings.append($0) }
     ws.loadFile(at: missing, preview: true) { secondResult = $0 }
     await waitUntil { secondResult != nil }
 
     #expect(secondResult == false)
+    #expect(warnings == [.loadFailed(missing.canonicalFileURL)])
     #expect(ws.tabs.count == 1)
     #expect(ws.activeTab?.isPristineScratch == true)
 }

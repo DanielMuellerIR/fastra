@@ -184,14 +184,39 @@ extension Workspace {
     /// Alle Änderungen über `git add -A` und `git commit -m` committen.
     /// Die Commit-Nachricht wird in einem Dialog abgefragt.
     func gitCommitAll() {
-        guard projectURL != nil, !gitOperationsAreBusy else { return }
-        guard let message = Self.promptForText(
-            title: L10n.string("Commit"),
-            info: L10n.string("Alle Änderungen werden committet. Kurze Botschaft:"),
-            placeholder: L10n.string("z.B. Tippfehler in README behoben")
-        ), !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        gitCommitAll { prompt, draft in
+            Self.promptForText(title: L10n.string("Commit"), info: prompt,
+                               placeholder: L10n.string("z.B. Tippfehler in README behoben"), initialValue: draft)
+        }
+    }
 
-        guard let context = currentGitActionContext else { return }
+    func gitCommitAll(ask: (String, String?) -> String?) {
+        guard projectURL != nil, !gitOperationsAreBusy, let context = currentGitActionContext else { return }
+        let info = L10n.string("Alle Änderungen werden committet. Kurze Botschaft:")
+        var prompt = info
+        var draft: String?
+        let message: String
+        while true {
+            guard let input = ask(prompt, draft) else { return }
+            // Auch nach einer leeren Eingabe darf der modale Dialog keinen
+            // Entwurf in ein inzwischen anderes Projekt übernehmen.
+            guard context.isCurrent(in: self) else {
+                gitInteraction.presentGitErrorText(label: "Commit", text: L10n.string("Das Projekt wurde gewechselt. Der Commit wurde abgebrochen."))
+                return
+            }
+            if gitOperationsAreBusy {
+                draft = input
+                prompt = info + "\n" + L10n.string("Ein Git-Vorgang läuft noch. Bestätige die Nachricht danach erneut.")
+                continue
+            }
+            draft = nil
+            if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                message = input
+                break
+            }
+            prompt = info + "\n" + L10n.string("Bitte eine Commit-Nachricht eingeben.")
+        }
+
         ensureGitIdentity(context: context) { [weak self] context in
             self?.runGitAction(["add", "-A"], label: "Stagen", context: context,
                                then: {
@@ -371,11 +396,11 @@ extension Workspace {
 
 
     /// Bereitgestellte Änderungen committen. Nichts bereitgestellt → erst alles
-    /// bereitstellen, dann committen (VS-Code-Verhalten). Leere Botschaft = Beep.
-    func gitCommit(message: String) {
+    /// bereitstellen, dann committen (VS-Code-Verhalten). Bei leerer Nachricht zur Eingabe zurückkehren.
+    func gitCommit(message: String, onMissingMessage: () -> Void = {}) {
         guard !gitOperationsAreBusy else { return }
         let msg = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !msg.isEmpty else { NSSound.beep(); return }
+        guard !msg.isEmpty else { onMissingMessage(); return }
         guard projectURL != nil else { return }
         guard let context = currentGitActionContext else { return }
         ensureGitIdentity(context: context) { [weak self] context in

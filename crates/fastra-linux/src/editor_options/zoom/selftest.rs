@@ -41,22 +41,15 @@ fn size(widget: &impl IsA<gtk::Widget>) -> i32 {
     widget.create_pango_layout(Some("MMMMMMMMMM")).size().0
 }
 const MEASURE: &str = "const p=[...document.querySelectorAll('p')].find(p=>p.textContent.includes('Zoom'));const img=document.querySelector('img');if(!p||!img||!img.complete)return JSON.stringify(null);const r=document.createRange();r.selectNodeContents(p);return JSON.stringify({text:r.getBoundingClientRect().height,image:img.getBoundingClientRect().width});";
-fn inspect(view: &webkit6::WebView, result: Rc<RefCell<Option<serde_json::Value>>>) {
-    view.call_async_javascript_function(
-        MEASURE,
-        None,
-        None,
-        None,
-        None::<&gio::Cancellable>,
-        move |value| {
-            *result.borrow_mut() = Some(
-                value
-                    .ok()
-                    .and_then(|value| serde_json::from_str(&value.to_str()).ok())
-                    .unwrap_or(serde_json::Value::Null),
-            );
-        },
-    );
+fn inspect(view: &crate::web::View, result: Rc<RefCell<Option<serde_json::Value>>>) {
+    view.evaluate_async(MEASURE, move |value| {
+        *result.borrow_mut() = Some(
+            value
+                .ok()
+                .and_then(|value| serde_json::from_str(&value.to_str()).ok())
+                .unwrap_or(serde_json::Value::Null),
+        );
+    });
 }
 pub(super) fn run(ui: Rc<Ui>) {
     if RUNNING.with(|running| running.replace(true)) {
@@ -234,8 +227,24 @@ pub(super) fn run(ui: Rc<Ui>) {
                 let window = state.window.borrow().upgrade().unwrap();
                 assert!(window.is_visible());
                 assert!(support::try_capture(&window, "zoom-settings"));
-                let stepper = widgets(&window).into_iter().find_map(|widget| widget.downcast::<gtk::SpinButton>().ok().filter(|spin| spin.widget_name()=="fastra-document-zoom-stepper")).unwrap();
-                let button = widgets(&stepper).into_iter().find_map(|widget| widget.downcast::<gtk::Button>().ok().filter(|button| button.has_css_class("up"))).unwrap();
+                let stepper = widgets(&window)
+                    .into_iter()
+                    .find_map(|widget| {
+                        widget
+                            .downcast::<gtk::SpinButton>()
+                            .ok()
+                            .filter(|spin| spin.widget_name() == "fastra-document-zoom-stepper")
+                    })
+                    .unwrap();
+                let button = widgets(&stepper)
+                    .into_iter()
+                    .find_map(|widget| {
+                        widget
+                            .downcast::<gtk::Button>()
+                            .ok()
+                            .filter(|button| button.has_css_class("up"))
+                    })
+                    .unwrap();
                 *inputs.borrow_mut() = Some(support::test_input_completed(&button, &[], true));
                 paused.set(Instant::now());
                 phase.set(6);

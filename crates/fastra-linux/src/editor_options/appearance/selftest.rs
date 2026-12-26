@@ -1,10 +1,10 @@
 use super::*;
+use crate::web::ViewExt as _;
 use crate::{buffer_text, git_view as support};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
-use webkit6::prelude::*;
 thread_local! {static RUNNING:Cell<bool>=const{Cell::new(false)};}
 const TEXT: &str =
     "# Appearance\n\nAlpha café 😀.\n\n![Image](theme.png)\n\n```mermaid\ngraph LR; A-->B\n```\n";
@@ -48,22 +48,15 @@ fn mode_button(app: &gtk::Application, mode: Mode) -> gtk::ToggleButton {
         .unwrap()
 }
 const INSPECT:&str="return JSON.stringify({applied:window.fastraAppearanceApplied,bg:getComputedStyle(document.body).backgroundColor,fg:getComputedStyle(document.body).color,selection:getSelection().toString(),undo:(typeof window.fastraVisual?.canUndo==='function'?window.fastraVisual.canUndo():document.queryCommandEnabled('undo')),source:window.fastraVisual?.markdown(),diagram:document.querySelector('.mermaid-render svg .node rect')?getComputedStyle(document.querySelector('.mermaid-render svg .node rect')).fill:null});";
-fn inspect(view: &webkit6::WebView, result: Rc<RefCell<Option<serde_json::Value>>>) {
-    view.call_async_javascript_function(
-        INSPECT,
-        None,
-        None,
-        None,
-        None::<&gio::Cancellable>,
-        move |value| {
-            *result.borrow_mut() = Some(
-                value
-                    .ok()
-                    .and_then(|value| serde_json::from_str(&value.to_str()).ok())
-                    .unwrap_or(serde_json::Value::Null),
-            );
-        },
-    );
+fn inspect(view: &crate::web::View, result: Rc<RefCell<Option<serde_json::Value>>>) {
+    view.evaluate_async(INSPECT, move |value| {
+        *result.borrow_mut() = Some(
+            value
+                .ok()
+                .and_then(|value| serde_json::from_str(&value.to_str()).ok())
+                .unwrap_or(serde_json::Value::Null),
+        );
+    });
 }
 fn selected(buffer: &gtk::TextBuffer) -> (i32, i32) {
     (
@@ -345,7 +338,11 @@ pub(super) fn run(ui: Rc<Ui>) {
                         baseline.borrow()[0]["diagram"],
                         "existing diagram must really change its palette"
                     );
-                    assert_ne!(values[1]["diagram"], baseline.borrow()[1]["diagram"], "Rich diagram must change its palette in place");
+                    assert_ne!(
+                        values[1]["diagram"],
+                        baseline.borrow()[1]["diagram"],
+                        "Rich diagram must change its palette in place"
+                    );
                     assert_eq!(values[1]["source"], baseline.borrow()[1]["source"]);
                     assert_eq!(values[1]["undo"], baseline.borrow()[1]["undo"]);
                     assert!(support::try_capture(&settings(&app), "appearance-dark"));
@@ -402,7 +399,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                 assert_eq!(state.mode.get(), Mode::System);
                 let settings = gtk::Settings::default().unwrap();
                 settings.set_gtk_theme_name(Some("Adwaita"));
-                settings.set_gtk_application_prefer_dark_theme(false);
+                set_preferred_dark(&settings, false);
                 phase.set(7);
                 pause.set(Instant::now());
             }
@@ -413,9 +410,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                     assert!(!super::dark(&gtk::Settings::default().unwrap()));
                     assert_source(&doc, revision.get(), selection.get(), false);
                 }
-                gtk::Settings::default()
-                    .unwrap()
-                    .set_gtk_application_prefer_dark_theme(true);
+                set_preferred_dark(&gtk::Settings::default().unwrap(), true);
                 phase.set(8);
                 pause.set(Instant::now());
             }
@@ -489,7 +484,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                 let rich = second.active().unwrap().rich.borrow().clone().unwrap();
                 assert!(rich.view.grab_focus());
                 let reply = replies[1].clone();
-                rich.view.call_async_javascript_function("const root=document.getElementById('fastra-visual');root.focus();const p=[...root.querySelectorAll('p')].find(p=>p.textContent.includes('Alpha'));const range=document.createRange();range.selectNodeContents(p);range.collapse(false);getSelection().removeAllRanges();getSelection().addRange(range);root.focus();return JSON.stringify(true);",None,None,None,None::<&gio::Cancellable>,move|value|{*reply.borrow_mut()=Some(serde_json::json!(value.is_ok()));});
+                rich.view.evaluate_async("const root=document.getElementById('fastra-visual');root.focus();const p=[...root.querySelectorAll('p')].find(p=>p.textContent.includes('Alpha'));const range=document.createRange();range.selectNodeContents(p);range.collapse(false);getSelection().removeAllRanges();getSelection().addRange(range);root.focus();return JSON.stringify(true);", move|value|{*reply.borrow_mut()=Some(serde_json::json!(value.is_ok()));});
                 phase.set(13);
                 pause.set(Instant::now());
             }
@@ -529,7 +524,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                 rich_revision.set(rich_doc.revision.get());
                 assert!(rich_doc.buffer.is_modified());
                 let reply = replies[1].clone();
-                rich.view.call_async_javascript_function("const root=document.getElementById('fastra-visual'),p=[...root.querySelectorAll('p')].find(p=>p.textContent.includes('Alpha')),range=document.createRange();range.setStart(p.firstChild,0);range.setEnd(p.firstChild,5);getSelection().removeAllRanges();getSelection().addRange(range);return JSON.stringify(true);",None,None,None,None::<&gio::Cancellable>,move|value|{*reply.borrow_mut()=Some(serde_json::json!(value.is_ok()));});
+                rich.view.evaluate_async("const root=document.getElementById('fastra-visual'),p=[...root.querySelectorAll('p')].find(p=>p.textContent.includes('Alpha')),range=document.createRange();range.setStart(p.firstChild,0);range.setEnd(p.firstChild,5);getSelection().removeAllRanges();getSelection().addRange(range);return JSON.stringify(true);", move|value|{*reply.borrow_mut()=Some(serde_json::json!(value.is_ok()));});
                 phase.set(15);
                 pause.set(Instant::now());
             }
@@ -609,7 +604,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                     settings(&app).close();
                     let rich = rich_doc.rich.borrow().clone().unwrap();
                     let reply = replies[1].clone();
-                    rich.view.call_async_javascript_function("document.getElementById('fastra-visual')?.focus();window.fastraVisual.command('undo');return JSON.stringify(true);",None,None,None,None::<&gio::Cancellable>,move|value|{*reply.borrow_mut()=Some(serde_json::json!(value.is_ok()));});
+                    rich.view.evaluate_async("document.getElementById('fastra-visual')?.focus();window.fastraVisual.command('undo');return JSON.stringify(true);", move|value|{*reply.borrow_mut()=Some(serde_json::json!(value.is_ok()));});
                     phase.set(20);
                     pause.set(Instant::now());
                 }

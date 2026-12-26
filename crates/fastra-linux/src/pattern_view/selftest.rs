@@ -244,6 +244,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                     .collection
                     .0
                     .is_empty());
+                assert!(v.info.is_mapped() && !v.info.text().is_empty());
                 assert!(!v.form.is_sensitive());
                 assert!(!v.save.is_sensitive());
                 click(&v.window, &v.apply);
@@ -309,7 +310,9 @@ pub(super) fn run(ui: Rc<Ui>) {
                 if v.busy.get() || v.snapshot.borrow().as_ref().unwrap().collection.0.len() != 2 {
                     return glib::ControlFlow::Continue;
                 }
-                v.picker.set_selected(38);
+                v.selection.set_selected(38);
+                assert_eq!(v.picker.selected(), 38);
+                assert!(!v.info.is_visible());
                 let armed = Rc::new(Cell::new(true));
                 let copy = armed.clone();
                 let owner = Rc::downgrade(&ui);
@@ -367,6 +370,16 @@ pub(super) fn run(ui: Rc<Ui>) {
                 if v.name.text() != "My saved pattern" {
                     return glib::ControlFlow::Continue;
                 }
+                assert!(!v.list.is_sensitive() && !v.picker.is_sensitive());
+                let selected = v.selected.get();
+                assert_ne!(selected, 0);
+                v.selection.set_selected(0);
+                assert_eq!(v.selection.selected(), selected);
+                v.picker.set_selected(0);
+                assert_eq!(v.picker.selected(), selected);
+                assert_eq!(v.selection.selected(), selected);
+                assert!(v.dirty.get());
+                assert_eq!(v.name.text(), "My saved pattern");
                 click(&v.window, &v.save);
                 stage.set(12);
             }
@@ -470,6 +483,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                 }
                 assert_eq!(v.snapshot.borrow().as_ref().unwrap().collection.0.len(), 3);
                 assert!(!v.apply.is_sensitive());
+                assert!(v.info.is_mapped() && !v.info.text().is_empty());
                 assert!(matches!(
                     v.read_draft().unwrap().usable(&Cancellation::default()),
                     Err(Error::Unsupported(_))
@@ -616,7 +630,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                 std::fs::remove_file(&fixture).unwrap();
                 std::fs::remove_file(&future_fixture).unwrap();
                 eprintln!(
-                    "FASTRA_PATTERN_SELFTEST_OK real-search-form-button/builtins-immutable/swift-json-import-review-export/optional-replacement-preserved/regex-mode/generation-invalidated/no-automatic-approval-or-document-write/stale-form-completion/duplicate-and-real-name-typing/private-save/new-draft-discard/reload/no-phantom-definitions/unknown-fields-and-precise-numbers-preserved/unknown-apply-disabled/dirty-main-close-guard/min-wide-layout/bundled-help"
+                    "FASTRA_PATTERN_SELFTEST_OK real-search-form-button/builtins-immutable/swift-json-import-review-export/optional-replacement-preserved/regex-mode/generation-invalidated/no-automatic-approval-or-document-write/stale-form-completion/duplicate-and-real-name-typing/private-save/new-draft-discard/reload/no-phantom-definitions/unknown-fields-and-precise-numbers-preserved/unknown-apply-disabled/visible-template-notices/dirty-selection-guard/dirty-main-close-guard/min-wide-layout/bundled-help"
                 );
                 std::process::exit(0);
             }

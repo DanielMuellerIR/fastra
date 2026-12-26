@@ -153,21 +153,14 @@ pub(super) fn install_keys(ui: &Rc<Ui>, window: &impl IsA<gtk::Window>) {
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let owner = Rc::downgrade(ui);
     keys.connect_key_pressed(move |_, key, _, modifiers| {
-        let chord = gtk::gdk::ModifierType::CONTROL_MASK
-            | gtk::gdk::ModifierType::ALT_MASK
-            | gtk::gdk::ModifierType::SHIFT_MASK;
         if matches!(key, gtk::gdk::Key::d | gtk::gdk::Key::D)
-            && modifiers.contains(chord)
-            && !modifiers.contains(gtk::gdk::ModifierType::SUPER_MASK)
+            && super::editor_shortcuts::shifted(modifiers, true)
         {
-            if let Some(ui) = owner
-                .upgrade()
-                .filter(|ui| {
-                    !super::close_protocol::any_prompt_active()
-                        && !super::close_protocol::active(ui)
-                        && !ui.window_close_dialog.get()
-                })
-            {
+            if let Some(ui) = owner.upgrade().filter(|ui| {
+                !super::close_protocol::any_prompt_active()
+                    && !super::close_protocol::active(ui)
+                    && !ui.window_close_dialog.get()
+            }) {
                 let _ = diff_view::open(&ui);
             }
             return glib::Propagation::Stop;

@@ -10,13 +10,28 @@ name = "fastra-diff"
 path = "src/main.rs"
 
 [dependencies]
-gio = "=0.22.10"
 serde.workspace = true
 serde_json.workspace = true
-libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 fastra-io = { path = "../fastra-io" }
+
+[target.'cfg(unix)'.dependencies]
+gio = "=0.22.10"
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+fastra-core = { path = "../fastra-core" }
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }

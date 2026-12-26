@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use fastra_core::{preview, Cancellation, Limits, SearchMode, SearchRequest};
 use fastra_io::{Change, Snapshot, Transaction};
 fn dir() -> tempfile::TempDir {

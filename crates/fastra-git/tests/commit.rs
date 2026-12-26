@@ -1,4 +1,6 @@
+#[cfg(unix)]
 use fastra_git::*;
+#[cfg(unix)]
 use std::{
     ffi::OsStr,
     fs,
@@ -8,11 +10,13 @@ use std::{
     time::Duration,
 };
 // Der Pakettest kann den separat ausgelieferten GTK-freien Hook statt des Testprogramms verwenden.
+#[cfg(unix)]
 fn helper_binary() -> PathBuf {
     std::env::var_os("FASTRA_GIT_COMMIT_TEST_HELPER")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_exe().unwrap())
 }
+#[cfg(unix)]
 fn git(p: &Path, a: &[&OsStr]) -> Vec<u8> {
     let out = Command::new("/usr/bin/git")
         .current_dir(p)
@@ -32,13 +36,16 @@ fn git(p: &Path, a: &[&OsStr]) -> Vec<u8> {
     );
     out.stdout
 }
+#[cfg(unix)]
 fn cli(p: &Path, a: &[&str]) -> Vec<u8> {
     git(p, &a.iter().map(OsStr::new).collect::<Vec<_>>())
 }
+#[cfg(unix)]
 fn exe(p: &Path, s: &str) {
     fs::write(p, s).unwrap();
     fs::set_permissions(p, fs::Permissions::from_mode(0o700)).unwrap();
 }
+#[cfg(unix)]
 struct F {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -48,6 +55,7 @@ struct F {
     repo: Repository,
     head: Vec<u8>,
 }
+#[cfg(unix)]
 impl F {
     fn new(format: &str, kind: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
@@ -181,9 +189,11 @@ impl F {
             .to_vec()
     }
 }
+#[cfg(unix)]
 fn run(p: CommitPreview) -> CommitReport {
     p.execute(Policy::default(), &Cancellation::default(), &mut |_| {})
 }
+#[cfg(unix)]
 fn objects(p: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     fn walk(base: &Path, p: &Path, v: &mut Vec<(PathBuf, Vec<u8>)>) {
         for e in fs::read_dir(p).unwrap() {
@@ -203,6 +213,7 @@ fn objects(p: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     v.sort_by(|a, b| a.0.cmp(&b.0));
     v
 }
+#[cfg(unix)]
 fn exact(format: &str, kind: &str) {
     let f = F::new(format, kind);
     let before_objects = objects(&f.main.join(".git/objects"));
@@ -255,6 +266,7 @@ fn exact(format: &str, kind: &str) {
         assert_eq!(fs::read(f.main.join(".git/HEAD")).unwrap(), main_head);
     }
 }
+#[cfg(unix)]
 fn changed_hook(kind: &str) {
     let f = F::new("sha1", "ordinary");
     let name = if kind == "message" {
@@ -292,6 +304,7 @@ fn changed_hook(kind: &str) {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+#[cfg(unix)]
 fn drift(kind: &str) {
     let f = F::new("sha1", "ordinary");
     let p = f.prepare();
@@ -322,6 +335,7 @@ fn drift(kind: &str) {
     assert_eq!(f.head(), before);
     assert_eq!(f.index(), index);
 }
+#[cfg(unix)]
 fn parent_hook() {
     let f = F::new("sha1", "ordinary");
     cli(&f.root, &["switch", "-q", "alias"]);
@@ -343,6 +357,7 @@ fn parent_hook() {
     assert_eq!(f.head(), other);
     assert_eq!(f.index(), index);
 }
+#[cfg(unix)]
 fn cancel() {
     let f = F::new("sha1", "ordinary");
     exe(
@@ -369,6 +384,7 @@ fn cancel() {
     assert_eq!(f.head(), f.head);
     assert_eq!(f.index(), index);
 }
+#[cfg(unix)]
 fn lease() {
     let f = F::new("sha1", "ordinary");
     let p = f.prepare();
@@ -377,6 +393,7 @@ fn lease() {
     assert!(matches!(r.result, Err(Error::InvalidInput(_))));
     assert_eq!(f.head(), f.head);
 }
+#[cfg(unix)]
 fn ref_aba() {
     let f = F::new("sha1", "ordinary");
     cli(&f.root, &["switch", "-q", "alias"]);
@@ -408,6 +425,7 @@ fn ref_aba() {
     assert_eq!(f.head(), f.head);
     assert_eq!(f.index(), index);
 }
+#[cfg(unix)]
 fn scratch_symlink() {
     let mut f = F::new("sha1", "ordinary");
     let wrapper = f._temp.path().join("fake-git");
@@ -429,6 +447,7 @@ fn scratch_symlink() {
     assert_eq!(objects(&f.main.join(".git/objects")), before);
     assert_eq!(f.head(), f.head);
 }
+#[cfg(unix)]
 fn owner_driver(root: &Path, program: PathBuf) {
     let repo = Git::new(program)
         .unwrap()
@@ -445,6 +464,7 @@ fn owner_driver(root: &Path, program: PathBuf) {
     let r = run(p);
     assert!(r.result.is_err(), "{r:?}");
 }
+#[cfg(unix)]
 fn inactive(pid: i64) -> bool {
     let p = format!("/proc/{pid}/stat");
     match fs::read_to_string(p) {
@@ -454,6 +474,7 @@ fn inactive(pid: i64) -> bool {
             .is_some_and(|(_, tail)| matches!(tail.as_bytes().first(), Some(b'Z' | b'X'))),
     }
 }
+#[cfg(unix)]
 fn parent_loss(mode: &str) {
     let f = F::new("sha1", "ordinary");
     exe(&f.hooks.join("pre-commit"),"#!/usr/bin/python3\nimport os,time,json,pathlib\npathlib.Path('.git/loss-ready.tmp').write_text(json.dumps({'hook':os.getpid(),'helper':os.getppid(),'group':os.getpgrp(),'index':os.environ['GIT_INDEX_FILE']}));os.replace('.git/loss-ready.tmp','.git/loss-ready')\ntime.sleep(2)\npathlib.Path('.git/loss-late').write_text('late action')\n");
@@ -513,6 +534,7 @@ fn parent_loss(mode: &str) {
         }
     }
 }
+#[cfg(unix)]
 fn parent_modes(mode: &str) {
     let f = F::new("sha1", "ordinary");
     if mode == "initial" {
@@ -548,6 +570,7 @@ fn parent_modes(mode: &str) {
     assert!(r.published.is_some());
     assert_eq!(f.index(), index);
 }
+#[cfg(unix)]
 fn no_shebang() {
     let f = F::new("sha1", "ordinary");
     exe(
@@ -558,6 +581,7 @@ fn no_shebang() {
     let r = run(p);
     assert!(r.result.is_ok(), "{r:?}");
 }
+#[cfg(unix)]
 fn signing() {
     let f = F::new("sha1", "ordinary");
     let key = f._temp.path().join("key");
@@ -597,11 +621,13 @@ fn signing() {
         ],
     );
 }
+#[cfg(unix)]
 fn main() {
     if let Some(code) = fastra_git::commit_hook_entry() {
         std::process::exit(code);
     }
     let argv: Vec<_> = std::env::args_os().collect();
+    #[cfg(target_os = "linux")]
     if argv.get(1).is_some_and(|a| a == "--runtime-commit-driver") {
         std::env::set_var("PATH", "/private-runtime/invalid-bin");
         std::env::set_var("LD_LIBRARY_PATH", "/private-runtime/invalid-lib");
@@ -721,3 +747,6 @@ fn main() {
     println!("PASS original executable hook without shebang");
     println!("COMMIT_BACKEND_OK {count}");
 }
+
+#[cfg(windows)]
+fn main() {}

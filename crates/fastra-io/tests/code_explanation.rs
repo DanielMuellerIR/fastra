@@ -1,3 +1,5 @@
+#![cfg(any(target_os = "linux", windows))]
+
 use fastra_core::Cancellation;
 use fastra_io::code_explanation::Package;
 use serde_json::{json, Value};
@@ -15,7 +17,10 @@ fn write(root: &Path, value: &Value) {
     .unwrap();
 }
 fn fixture(bytes: &[u8]) -> tempfile::TempDir {
+    #[cfg(target_os = "linux")]
     let root = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     fs::create_dir(root.path().join("src")).unwrap();
     fs::write(root.path().join("src/source.swift"), bytes).unwrap();
     write(root.path(), &manifest(bytes));
@@ -87,6 +92,7 @@ fn malformed_schema_paths_hashes_utf8_and_character_ranges_are_refused() {
         assert!(load(root.path()).is_err());
     }
 }
+#[cfg(target_os = "linux")]
 #[test]
 fn symlink_root_parents_members_manifest_and_fifo_never_escape() {
     use std::os::unix::fs::symlink;

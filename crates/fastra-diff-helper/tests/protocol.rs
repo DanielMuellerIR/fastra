@@ -1,9 +1,17 @@
 use fastra_diff_helper::*;
-use std::{os::unix::fs::symlink, path::Path};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+use std::path::Path;
+
+#[cfg(unix)]
+const CALLER: &str = "/tmp/caller";
+#[cfg(windows)]
+const CALLER: &str = r"C:\caller";
+
 fn parse(values: &[&str]) -> Result<Option<Request>, i32> {
     Request::parse(
         &values.iter().map(|v| v.to_string()).collect::<Vec<_>>(),
-        Path::new("/tmp/caller"),
+        Path::new(CALLER),
     )
 }
 #[test]
@@ -21,8 +29,14 @@ fn literal_arguments_labels_and_relative_paths() {
     .unwrap();
     assert_eq!(r.left_label, "--literal");
     assert_eq!(r.right_label, "-right.txt");
-    assert_eq!(r.left_path, "/tmp/caller/left Ä.txt");
-    assert_eq!(r.right_path, "/tmp/caller/-right.txt");
+    assert_eq!(
+        Path::new(&r.left_path),
+        Path::new(CALLER).join("left Ä.txt")
+    );
+    assert_eq!(
+        Path::new(&r.right_path),
+        Path::new(CALLER).join("-right.txt")
+    );
     assert!(r.read_only && r.focus_diff);
     r.validate(now()).unwrap();
 }
@@ -89,6 +103,7 @@ fn deadlines_versions_nul_and_json_overhead_are_bound() {
         2
     );
 }
+#[cfg(unix)]
 #[test]
 fn open_follows_regular_symlinks_but_never_blocks_on_fifo() {
     let temp = tempfile::tempdir().unwrap();
@@ -111,6 +126,7 @@ fn open_follows_regular_symlinks_but_never_blocks_on_fifo() {
     assert_eq!(r.validate_files(), Err(3));
 }
 
+#[cfg(unix)]
 #[test]
 fn only_local_unix_session_bus_transports_are_accepted() {
     assert!(local_bus_address("unix:path=/run/user/1000/bus"));

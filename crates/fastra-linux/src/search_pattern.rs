@@ -152,7 +152,7 @@ impl Model {
         };
         let current = self.snapshot();
         let settings = ui.window.settings();
-        let dark = settings.is_gtk_application_prefer_dark_theme()
+        let dark = crate::editor_options::appearance::prefers_dark(&settings)
             || std::env::var("GTK_THEME").is_ok_and(|s| s.ends_with(":dark"))
             || settings
                 .gtk_theme_name()
@@ -254,7 +254,10 @@ pub(super) fn install(ui: &Rc<Ui>) {
             model.changed();
         }
     });
-    for property in ["gtk-theme-name", "gtk-application-prefer-dark-theme"] {
+    for property in [
+        "gtk-theme-name",
+        crate::editor_options::appearance::COLOR_PROPERTY,
+    ] {
         let weak = Rc::downgrade(&model);
         ui.window
             .settings()

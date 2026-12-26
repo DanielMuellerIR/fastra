@@ -1586,3 +1586,16 @@ DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
+
+---
+
+## Windows-11-Laufzeitkomponenten (x64 & ARM64)
+
+Die Windows-Pakete (`Fastra-*-windows-{arm64,x64}-{portable,setup}.zip`) bündeln neben dem Fastra-Code und den oben genannten Bibliotheken folgende Windows-spezifische Laufzeitkomponenten. Die vollständigen Einzel-Lizenztexte aller tatsächlich gebündelten MSYS2-Pakete sowie von WebView2 werden beim Paketbau automatisch unter `licenses/` im jeweiligen Windows-Paket mitgeliefert.
+
+- **Microsoft Edge WebView2 Loader (`WebView2Loader.dll`) & Runtime** — Microsoft Software License Terms (`licenses/WebView2-SDK.txt`, <https://developer.microsoft.com/microsoft-edge/webview2/>).
+- **AccessKit C API (`libaccesskit-c-0.18.dll`)** — Apache-2.0 / MIT (`licenses/mingw-w64-clang-*-accesskit-c/`), eingebunden in die selbstgebaute `libgtk-4-1.dll` für Windows UI Automation und Narrator.
+- **GTK 4 (`libgtk-4-1.dll`), GtkSourceView 5, Pango (`libpango-1.0-0.dll`, inkl. Fastra-Soft-Wrap-Patch), GLib/GIO/GdkPixbuf/Cairo/HarfBuzz/Graphene** — LGPL-2.1-or-later / MIT / BSD (Quell- und Paketlizenztexte unter `licenses/` im Paket).
+- **ICU 78.3 (`libicudt78.dll`, `libicuuc78.dll`, `libicuin78.dll`)** — Unicode-3.0-Lizenz (`licenses/mingw-w64-clang-*-icu/`).
+- **Poppler (`libpoppler-glib-8.dll`)** — GPL-2.0-or-later / GPL-3.0-or-later (`licenses/mingw-w64-clang-*-poppler/`), optional dynamisch für lokale PDF-Vorschauen genutzt. Für eine öffentliche Weitergabe gebündelter GPL-/LGPL-Komponenten (inklusive Poppler und der MSYS2-Abhängigkeiten) ist der passende korrespondierende Quelltext samt Buildskripten/Patches bereitzustellen.
+- **`windows-sys` (`0.61.2`) & `semver`** (Rust-Crates) — MIT / Apache-2.0.

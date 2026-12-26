@@ -59,7 +59,10 @@ struct HexEditLifecycleTests {
         workspace.selectTab(id: edited.id)
         #expect(workspace.activeTab?.hexEditSession.preview.first?.newValue == 0xFE)
 
+        var warnings: [Workspace.Warning] = []
+        workspace.warningHandler = { warnings.append($0) }
         workspace.setViewMode(.text)
+        #expect(warnings == [.unavailableViewMode])
         #expect(workspace.activeViewMode == .hex,
                 "Offene Byteänderungen müssen in ihrer prüfbaren Ansicht bleiben")
         #expect(workspace.availableViewModes == [.hex])
@@ -289,9 +292,12 @@ struct HexEditLifecycleTests {
             throw CancellationError()
         }
 
+        var warnings: [Workspace.Warning] = []
+        workspace.warningHandler = { warnings.append($0) }
         workspace.closeTab(id: edited.id)
         workspace.reloadTabFromDisk(id: edited.id)
         workspace.reopenActiveTab(withEncoding: .utf8)
+        #expect(warnings == [.reloadBlocked, .reopenBlocked])
 
         #expect(!closePrompted)
         #expect(workspace.tabs.contains { $0.id == edited.id })
@@ -468,7 +474,10 @@ struct HexEditLifecycleTests {
         workspace.fileTreeTrashConflictHandler = {
             unexpectedTrashConflict = $0
         }
+        var warnings: [Workspace.Warning] = []
+        workspace.warningHandler = { warnings.append($0) }
         #expect(workspace.beginFileTreeTrash(directory) == nil)
+        #expect(warnings == [.trashBlocked])
         #expect(unexpectedTrashConflict.isEmpty,
                 "Die Pfadsperre, nicht eine verbliebene Hex-Änderung, muss blockieren")
 
@@ -1075,7 +1084,10 @@ struct HexEditLifecycleTests {
         #expect(!workspace.prepareToCloseWindow())
         #expect(!workspace.confirmCloseAllDirtyForQuit())
         otherWorkspace.activeTabContent.wrappedValue = "lokaler Rennstand\n"
+        var warnings: [Workspace.Warning] = []
+        otherWorkspace.warningHandler = { warnings.append($0) }
         otherWorkspace.saveActiveTab()
+        #expect(warnings == [.saveBlocked])
         #expect(otherWorkspace.tabs[0].content == "foo sichtbar\n")
         var attempted = otherWorkspace.hexEditSessionBinding(
             for: otherTab.id

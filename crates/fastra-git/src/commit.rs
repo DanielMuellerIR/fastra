@@ -1,18 +1,26 @@
 //! Vollständiger freigegebener Indexcommit; Veröffentlichung und Locks bleiben bei Git.
+#[cfg(windows)]
+use crate::windows::Stamp;
 use crate::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::ffi::OsStr;
+#[cfg(unix)]
 use std::{
     ffi::CString,
-    fs::{File, OpenOptions},
-    io::{Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     },
+};
+use std::{
+    fs::{File, OpenOptions},
+    io::{Read, Write},
     sync::Arc,
     time::Instant,
 };
+
 pub(crate) const LIMIT: usize = 32 * 1024 * 1024;
 pub(crate) const META_LIMIT: usize = 512 * 1024;
 pub(crate) fn io(e: std::io::Error) -> Error {
@@ -24,11 +32,33 @@ pub(crate) fn hash(bytes: &[u8]) -> Vec<u8> {
 pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-pub(crate) fn path(bytes: &[u8]) -> PathBuf {
-    PathBuf::from(OsString::from_vec(bytes.to_vec()))
+pub(crate) fn path(bytes: &[u8]) -> Result<PathBuf, Error> {
+    git_arg(bytes.to_vec()).map(PathBuf::from)
 }
-pub(crate) fn raw(path: &Path) -> Vec<u8> {
-    path.as_os_str().as_bytes().to_vec()
+fn os_bytes(value: &std::ffi::OsStr) -> Result<Vec<u8>, Error> {
+    #[cfg(unix)]
+    return Ok(value.as_bytes().to_vec());
+    #[cfg(windows)]
+    value
+        .to_str()
+        .map(|text| text.as_bytes().to_vec())
+        .ok_or(Error::InvalidInput(
+            "Windows path cannot be represented in Git's UTF-8",
+        ))
+}
+fn raw(path: &Path) -> Result<Vec<u8>, Error> {
+    #[cfg(unix)]
+    return os_bytes(path.as_os_str());
+    #[cfg(windows)]
+    Ok(os_bytes(windows::git_path(path)?.as_os_str())?
+        .into_iter()
+        .map(|b| if b == b'\\' { b'/' } else { b })
+        .collect())
+}
+fn path_option(prefix: &str, value: &Path) -> Result<OsString, Error> {
+    let mut option = OsString::from(prefix);
+    option.push(path(&raw(value)?)?);
+    Ok(option)
 }
 pub(crate) fn args(a: &[&str]) -> Vec<OsString> {
     a.iter().map(Into::into).collect()
@@ -40,6 +70,7 @@ pub(crate) fn stop(c: &Cancellation) -> Result<(), Error> {
         Ok(())
     }
 }
+#[cfg(unix)]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Stamp {
     dev: u64,
@@ -51,6 +82,7 @@ pub(crate) struct Stamp {
     ct: i64,
     ctn: i64,
 }
+#[cfg(unix)]
 impl Stamp {
     fn new(m: &fs::Metadata) -> Self {
         Self {
@@ -78,6 +110,7 @@ pub(crate) struct Bound {
     pub held: Vec<Arc<File>>,
     pub bytes: Option<Vec<u8>>,
 }
+#[cfg(unix)]
 fn directory(p: &Path) -> Result<File, Error> {
     OpenOptions::new()
         .read(true)
@@ -85,7 +118,20 @@ fn directory(p: &Path) -> Result<File, Error> {
         .open(p)
         .map_err(io)
 }
-fn open_at(parent: &File, name: &[u8], flags: i32) -> Result<Option<File>, Error> {
+#[cfg(windows)]
+fn directory(p: &Path) -> Result<File, Error> {
+    windows::directory(p).map_err(io)
+}
+
+#[cfg(windows)]
+fn open_at(parent: &File, name: &[u8], directory: bool) -> Result<Option<File>, Error> {
+    let name = std::str::from_utf8(name).map_err(|_| Error::InvalidInput("non-UTF-8 Git path"))?;
+    windows::read_at(parent, OsStr::new(name), directory).map_err(io)
+}
+
+#[cfg(unix)]
+fn open_at(parent: &File, name: &[u8], directory: bool) -> Result<Option<File>, Error> {
+    let flags = libc::O_RDONLY | if directory { libc::O_DIRECTORY } else { 0 };
     let n = CString::new(name).map_err(|_| Error::InvalidInput("NUL in file name"))?;
     let fd = unsafe {
         libc::openat(
@@ -116,7 +162,10 @@ pub(crate) fn file_bytes(
             "commit input must be a bounded regular file",
         ));
     }
+    #[cfg(unix)]
     let stamp = Stamp::new(&before);
+    #[cfg(windows)]
+    let stamp = Stamp::from_file(f).map_err(io)?;
     let mut bytes = Vec::new();
     let mut block = [0u8; 65536];
     loop {
@@ -130,7 +179,11 @@ pub(crate) fn file_bytes(
         }
         bytes.extend_from_slice(&block[..n]);
     }
-    if Stamp::new(&f.metadata().map_err(io)?) != stamp {
+    #[cfg(unix)]
+    let after = Stamp::new(&f.metadata().map_err(io)?);
+    #[cfg(windows)]
+    let after = Stamp::from_file(f).map_err(io)?;
+    if after != stamp {
         return Err(Error::StalePreview);
     }
     Ok((stamp, bytes))
@@ -144,7 +197,7 @@ pub(crate) fn bind(
 ) -> Result<Bound, Error> {
     stop(c)?;
     RepoPath::new(name.to_vec())?;
-    let mut current = Arc::new(directory(&path(&roots[root]))?);
+    let mut current = Arc::new(directory(&path(&roots[root])?)?);
     let mut held = vec![current.clone()];
     let mut ancestors = Vec::new();
     let parts: Vec<_> = name.split(|b| *b == b'/').collect();
@@ -152,14 +205,15 @@ pub(crate) fn bind(
         return Err(Error::InvalidInput("commit metadata path depth limit: 64"));
     }
     for (i, part) in parts.iter().enumerate() {
-        let m = current.metadata().map_err(io)?;
-        ancestors.push((m.dev(), m.ino()));
+        #[cfg(unix)]
+        {
+            let metadata = current.metadata().map_err(io)?;
+            ancestors.push((metadata.dev(), metadata.ino()));
+        }
+        #[cfg(windows)]
+        ancestors.push(windows::file_identity(&current).map_err(io)?);
         let last = i + 1 == parts.len();
-        let opened = open_at(
-            &current,
-            part,
-            libc::O_RDONLY | if last { 0 } else { libc::O_DIRECTORY },
-        )?;
+        let opened = open_at(&current, part, !last)?;
         let Some(file) = opened else {
             return Ok(Bound {
                 binding: Binding {
@@ -201,8 +255,7 @@ pub(crate) struct Ident {
     pub date: Vec<u8>,
 }
 fn ident(output: &[u8]) -> Result<Ident, Error> {
-    let full = output
-        .strip_suffix(b"\n")
+    let full = strip_line_ending(output)
         .ok_or(Error::MalformedOutput("identity terminator"))?
         .to_vec();
     if full.len() > 4096 || full.contains(&0) || full.contains(&b'\n') {
@@ -415,7 +468,7 @@ impl Repository {
                 for e in list {
                     stop(c)?;
                     let e = e.map_err(io)?;
-                    let n = e.file_name().as_bytes().to_vec();
+                    let n = os_bytes(&e.file_name())?;
                     if n.len() > 1024 || n.contains(&b'/') || n.contains(&0) {
                         return Err(Error::InvalidInput("hook name limit"));
                     }
@@ -434,13 +487,18 @@ impl Repository {
         let mut total = 0;
         for n in names {
             stop(c)?;
-            let file = dir.join(OsString::from_vec(n.clone()));
+            let file = dir.join(git_arg(n.clone())?);
             let m = match fs::metadata(&file) {
                 Ok(m) => m,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(io(e)),
             };
+            #[cfg(unix)]
             if m.mode() & 0o111 == 0 {
+                continue;
+            }
+            #[cfg(windows)]
+            if !m.is_file() || n.to_ascii_lowercase().ends_with(b".sample") {
                 continue;
             }
             if !m.is_file() || m.len() > 1024 * 1024 {
@@ -448,11 +506,7 @@ impl Repository {
                     "executable hooks must be regular files up to 1 MiB",
                 ));
             }
-            let f = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-                .open(&file)
-                .map_err(io)?;
+            let f = read_file(&file, true)?;
             let (stamp, bytes) = file_bytes(&f, 1024 * 1024, c)?;
             total += bytes.len();
             if total > 4 * 1024 * 1024 {
@@ -462,7 +516,14 @@ impl Repository {
             digest.update(&n);
             digest.update(serde_json::to_vec(&stamp).map_err(|e| Error::Io(e.to_string()))?);
             digest.update(hash(&bytes));
+            #[cfg(windows)]
+            let n = normalize_hook_name(&n);
             exec.push(n);
+        }
+        #[cfg(windows)]
+        {
+            exec.sort_by(|a, b| hook_name_order(a, b).then_with(|| a.cmp(b)));
+            exec.dedup_by(|a, b| hook_name_order(a, b).is_eq());
         }
         Ok((digest.finalize().to_vec(), exec))
     }
@@ -485,12 +546,12 @@ impl Repository {
             return Err(Error::StaleRepository);
         }
         for (p, id) in ctx.roots.iter().zip(&ctx.identities) {
-            if identity(&path(p))? != *id {
+            if identity(&path(p)?)? != *id {
                 return Err(Error::StaleRepository);
             }
         }
         if self.commit_config(b, c)? != ctx.config
-            || self.commit_hooks(&path(&ctx.original), c)?.0 != ctx.hooks
+            || self.commit_hooks(&path(&ctx.original)?, c)?.0 != ctx.hooks
         {
             return Err(Error::StalePreview);
         }
@@ -506,27 +567,29 @@ impl Repository {
 const HOOK_SCRIPT: &[u8] =
     b"#!/bin/sh\nexec \"$FASTRA_COMMIT_HELPER\" --fastra-git-commit-hook \"$0\" \"$@\"\n";
 fn validate_hook_mirror(ctx: &Context) -> Result<(), Error> {
-    let dir = path(&ctx.hook_dir);
+    let dir = path(&ctx.hook_dir)?;
     let mut reference = false;
     let mut present = Vec::new();
     for item in fs::read_dir(&dir).map_err(io)? {
         let item = item.map_err(io)?;
         let p = item.path();
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(&p)
-            .map_err(io)?;
+        let file = read_file(&p, false)?;
         let (_, bytes) = file_bytes(&file, 512, &Cancellation::default())?;
-        let name = CString::new(p.as_os_str().as_bytes())
-            .map_err(|_| Error::InvalidInput("invalid private hook path"))?;
-        if bytes != HOOK_SCRIPT || unsafe { libc::access(name.as_ptr(), libc::X_OK) } != 0 {
+        #[cfg(unix)]
+        let executable = {
+            let name = CString::new(p.as_os_str().as_bytes())
+                .map_err(|_| Error::InvalidInput("invalid private hook path"))?;
+            unsafe { libc::access(name.as_ptr(), libc::X_OK) == 0 }
+        };
+        #[cfg(windows)]
+        let executable = true;
+        if bytes != HOOK_SCRIPT || !executable {
             return Err(Error::InvalidInput(
                 "private hook validator is missing, changed or not executable",
             ));
         }
         reference |= item.file_name() == "reference-transaction";
-        present.push(item.file_name().as_bytes().to_vec());
+        present.push(os_bytes(&item.file_name())?);
     }
     present.sort();
     if present != ctx.required_hooks {
@@ -541,38 +604,55 @@ fn validate_hook_mirror(ctx: &Context) -> Result<(), Error> {
     }
     Ok(())
 }
-fn write_new(p: &Path, bytes: &[u8], mode: u32) -> Result<(), Error> {
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
+pub(crate) fn read_file(p: &Path, follow_links: bool) -> Result<File, Error> {
+    #[cfg(unix)]
+    {
+        let flags = libc::O_NONBLOCK | libc::O_CLOEXEC;
+        let flags = if follow_links {
+            flags
+        } else {
+            flags | libc::O_NOFOLLOW
+        };
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(flags)
+            .open(p)
+            .map_err(io)
+    }
+    #[cfg(windows)]
+    windows::read_file(p, follow_links).map_err(io)
+}
+pub(crate) fn write_new(p: &Path, bytes: &[u8], mode: u32) -> Result<(), Error> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options
         .mode(mode)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(p)
-        .map_err(io)?;
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    #[cfg(windows)]
+    let _ = mode;
+    let mut f = options.open(p).map_err(io)?;
     f.write_all(bytes).map_err(io)
 }
 fn line_oid(out: &GitOutput) -> Result<Vec<u8>, Error> {
-    let x = out
-        .stdout
-        .strip_suffix(b"\n")
-        .ok_or(Error::MalformedOutput("object ID terminator"))?;
+    let x = strip_line_ending(&out.stdout).ok_or(Error::MalformedOutput("object ID terminator"))?;
     check_oid(x)?;
     Ok(x.to_vec())
 }
-pub(crate) fn object_alternate(p: &Path) -> OsString {
+pub(crate) fn object_alternate(p: &Path) -> Result<OsString, Error> {
     let mut q = vec![b'"'];
-    for b in p.as_os_str().as_bytes() {
-        match *b {
+    for b in raw(p)? {
+        match b {
             b'"' | b'\\' => {
                 q.push(b'\\');
-                q.push(*b);
+                q.push(b);
             }
-            32..=126 => q.push(*b),
+            32..=126 => q.push(b),
             _ => q.extend_from_slice(format!("\\{b:03o}").as_bytes()),
         }
     }
     q.push(b'"');
-    OsString::from_vec(q)
+    git_arg(q)
 }
 impl Repository {
     fn commit_source(
@@ -582,9 +662,7 @@ impl Repository {
         c: &Cancellation,
     ) -> Result<(Vec<u8>, Vec<u8>), Error> {
         let branch = match self.commit_read(args(&["symbolic-ref", "--quiet", "HEAD"]), b, c) {
-            Ok(out) => out
-                .stdout
-                .strip_suffix(b"\n")
+            Ok(out) => strip_line_ending(&out.stdout)
                 .ok_or(Error::MalformedOutput("branch terminator"))?
                 .to_vec(),
             Err(Error::GitFailed(out)) if out.exit_code == Some(1) => b"HEAD".to_vec(),
@@ -603,12 +681,12 @@ impl Repository {
             return Err(Error::InvalidInput("local branch name limit"));
         }
         let mut a = args(&["check-ref-format", "--branch"]);
-        a.push(OsString::from_vec(short.to_vec()));
-        if self.commit_read(a, b, c)?.stdout.strip_suffix(b"\n") != Some(short) {
+        a.push(git_arg(short.to_vec())?);
+        if strip_line_ending(&self.commit_read(a, b, c)?.stdout) != Some(short) {
             return Err(Error::InvalidInput("literal branch required"));
         }
         let mut quiet = args(&["show-ref", "--verify", "--quiet", "--"]);
-        quiet.push(OsString::from_vec(branch.clone()));
+        quiet.push(git_arg(branch.clone())?);
         let exists = match self.commit_read(quiet, b, c) {
             Ok(_) => true,
             Err(Error::GitFailed(out)) if out.exit_code == Some(1) => false,
@@ -616,7 +694,7 @@ impl Repository {
         };
         let old = if exists {
             let mut a = args(&["show-ref", "--verify", "--hash", "--"]);
-            a.push(OsString::from_vec(branch.clone()));
+            a.push(git_arg(branch.clone())?);
             line_oid(&self.commit_read(a, b, c)?)?
         } else {
             vec![b'0'; if format == b"sha256" { 64 } else { 40 }]
@@ -665,6 +743,16 @@ impl Repository {
                 "absolute commit helper executable required",
             ));
         }
+        #[cfg(windows)]
+        let helper = {
+            if !helper
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+            {
+                return Err(Error::InvalidInput("Windows commit helper must be an .exe"));
+            }
+            path(&raw(&helper)?)?
+        };
         let version = self.commit_read(args(&["--version"]), &mut budget, c)?;
         let text = std::str::from_utf8(&version.stdout).map_err(|_| Error::Unavailable)?;
         let v = text
@@ -687,9 +775,7 @@ impl Repository {
         let format = self
             .commit_read(args(&["rev-parse", "--show-object-format"]), &mut budget, c)?
             .stdout;
-        let format = format
-            .strip_suffix(b"\n")
-            .ok_or(Error::MalformedOutput("object format"))?;
+        let format = strip_line_ending(&format).ok_or(Error::MalformedOutput("object format"))?;
         if !matches!(format, b"sha1" | b"sha256") {
             return Err(Error::InvalidInput("unsupported Git object format"));
         }
@@ -698,7 +784,7 @@ impl Repository {
             &mut budget,
             c,
         ) {
-            Ok(out) if out.stdout != b"files\n" => {
+            Ok(out) if strip_line_ending(&out.stdout) != Some(b"files") => {
                 return Err(Error::InvalidInput(
                     "commit validation currently requires the Git files ref backend",
                 ))
@@ -716,15 +802,15 @@ impl Repository {
                 )?
                 .stdout,
         )?;
-        let roots = vec![raw(&self.root), raw(&self.git_dir), raw(&common)];
+        let roots = vec![raw(&self.root)?, raw(&self.git_dir)?, raw(&common)?];
         let identities = roots
             .iter()
-            .map(|p| identity(&path(p)))
+            .map(|p| identity(&path(p)?))
             .collect::<Result<Vec<_>, _>>()?;
         let operation = self.operation_identity()?;
         let mut held = Vec::new();
         for p in &roots {
-            held.push(Arc::new(directory(&path(p))?));
+            held.push(Arc::new(directory(&path(p)?)?));
         }
         let (branch, old) = self.commit_source(format, &mut budget, c)?;
         let mut bindings = Vec::new();
@@ -733,8 +819,7 @@ impl Repository {
         if branch != b"HEAD" {
             let mut expected = b"ref: ".to_vec();
             expected.extend_from_slice(&branch);
-            expected.push(b'\n');
-            if *head_bytes != expected {
+            if strip_line_ending(head_bytes) != Some(expected.as_slice()) {
                 return Err(Error::InvalidInput(
                     "indirect symbolic branch aliases require the Git CLI",
                 ));
@@ -768,7 +853,7 @@ impl Repository {
             let bound = bind(&roots, 1, name.as_bytes(), 8192, c)?;
             if name == "MERGE_HEAD" {
                 if let Some(bytes) = &bound.bytes {
-                    for oid in bytes.split(|b| *b == b'\n').filter(|x| !x.is_empty()) {
+                    for oid in metadata_lines(bytes).filter(|line| !line.is_empty()) {
                         check_oid(oid)?;
                         if parents.len() >= 64 {
                             return Err(Error::InvalidInput("merge parent limit: 64"));
@@ -827,10 +912,12 @@ impl Repository {
                 Err(e) => return Err(e),
             }
         }
-        let temp = tempfile::Builder::new()
-            .prefix("fastra-commit-")
-            .tempdir_in("/tmp")
-            .map_err(io)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("fastra-commit-");
+        #[cfg(unix)]
+        let temp = builder.tempdir_in("/tmp").map_err(io)?;
+        #[cfg(windows)]
+        let temp = builder.tempdir().map_err(io)?;
         let bare = temp.path().join("repository");
         let empty = temp.path().join("preview-hooks");
         let wrapper = temp.path().join("commit-hooks");
@@ -851,17 +938,9 @@ impl Repository {
                 .stdout,
         )?;
         let mut init = args(&["-c"]);
-        init.push(OsString::from_vec(
-            [
-                b"init.templateDir=".as_slice(),
-                empty.as_os_str().as_bytes(),
-            ]
-            .concat(),
-        ));
+        init.push(path_option("init.templateDir=", &empty)?);
         init.extend(args(&["-c"]));
-        init.push(OsString::from_vec(
-            [b"core.hooksPath=".as_slice(), empty.as_os_str().as_bytes()].concat(),
-        ));
+        init.push(path_option("core.hooksPath=", &empty)?);
         init.extend(args(&["init", "--bare", "--quiet"]));
         init.push(format!("--object-format={}", std::str::from_utf8(format).unwrap()).into());
         init.push(bare.as_os_str().to_owned());
@@ -889,7 +968,7 @@ impl Repository {
             for item in fs::read_dir(dir).map_err(io)? {
                 stop(c)?;
                 let item = item.map_err(io)?;
-                let name = item.file_name().as_bytes().to_vec();
+                let name = os_bytes(&item.file_name())?;
                 let Some(suffix) = name.strip_prefix(b"sharedindex.") else {
                     continue;
                 };
@@ -899,11 +978,7 @@ impl Repository {
                 if copied.len() >= 64 {
                     return Err(Error::InvalidInput("shared index file limit: 64"));
                 }
-                let f = OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-                    .open(item.path())
-                    .map_err(io)?;
+                let f = read_file(&item.path(), false)?;
                 let (_, bytes) = file_bytes(&f, LIMIT, c)?;
                 if let Some(existing) = copied.get(&name) {
                     if existing != &hash(&bytes) {
@@ -915,7 +990,7 @@ impl Repository {
                 if total > 64 * 1024 * 1024 {
                     return Err(Error::InvalidInput("shared index bytes limit: 64 MiB"));
                 }
-                write_new(&bare.join(OsString::from_vec(name.clone())), &bytes, 0o600)?;
+                write_new(&bare.join(git_arg(name.clone())?), &bytes, 0o600)?;
                 copied.insert(name, hash(&bytes));
             }
         }
@@ -924,16 +999,14 @@ impl Repository {
             ("GIT_INDEX_FILE".into(), bare.join("index").into_os_string()),
             (
                 "GIT_ALTERNATE_OBJECT_DIRECTORIES".into(),
-                object_alternate(&original_objects),
+                object_alternate(&original_objects)?,
             ),
             ("GIT_NO_REPLACE_OBJECTS".into(), "1".into()),
         ];
         let mut run =
             |a: Vec<OsString>, extra: &[(OsString, OsString)]| -> Result<GitOutput, Error> {
                 let mut full = args(&["-c"]);
-                full.push(OsString::from_vec(
-                    [b"core.hooksPath=".as_slice(), empty.as_os_str().as_bytes()].concat(),
-                ));
+                full.push(path_option("core.hooksPath=", &empty)?);
                 full.extend(args(&[
                     "-c",
                     "core.splitIndex=false",
@@ -952,13 +1025,13 @@ impl Repository {
         let tree = line_oid(&run(args(&["write-tree"]), &[])?)?;
         let index = temp.path().join("commit-index");
         let mut a = args(&["read-tree"]);
-        a.push(OsString::from_vec(tree.clone()));
+        a.push(git_arg(tree.clone())?);
         run(
             a,
             &[("GIT_INDEX_FILE".into(), index.as_os_str().to_owned())],
         )?;
         let mut list = args(&["ls-tree", "-r", "--full-tree", "-z"]);
-        list.push(OsString::from_vec(tree.clone()));
+        list.push(git_arg(tree.clone())?);
         let entries = run(list, &[])?;
         let source = if parents.is_empty() {
             line_oid(&run(args(&["mktree"]), &[])?)?
@@ -976,11 +1049,7 @@ impl Repository {
             "--ignore-submodules=none",
             "--submodule=short",
         ]);
-        a.extend([
-            OsString::from_vec(source),
-            OsString::from_vec(tree.clone()),
-            "--".into(),
-        ]);
+        a.extend([git_arg(source)?, git_arg(tree.clone())?, "--".into()]);
         let diff = run(a, &[])?;
         let message_file = temp.path().join("message");
         write_new(&message_file, &message, 0o600)?;
@@ -994,7 +1063,7 @@ impl Repository {
         required_hooks.sort();
         let context = Context {
             version: 1,
-            git: raw(&self.git.executable),
+            git: raw(&self.git.executable)?,
             roots,
             identities,
             common: operation,
@@ -1008,18 +1077,14 @@ impl Repository {
             config,
             hooks,
             required_hooks,
-            original: raw(&original),
+            original: raw(&original)?,
             bindings,
-            hook_dir: raw(&wrapper),
-            marker: raw(&temp.path().join("published")),
+            hook_dir: raw(&wrapper)?,
+            marker: raw(&temp.path().join("published"))?,
         };
         self.commit_verify(&context, &mut budget, c)?;
         for name in &context.required_hooks {
-            write_new(
-                &wrapper.join(OsString::from_vec(name.clone())),
-                HOOK_SCRIPT,
-                0o700,
-            )?;
+            write_new(&wrapper.join(git_arg(name.clone())?), HOOK_SCRIPT, 0o700)?;
         }
         validate_hook_mirror(&context)?;
         Ok(CommitPreview {
@@ -1084,44 +1149,36 @@ impl CommitPreview {
                     ("GIT_COMMITTER", &self.context.committer),
                 ] {
                     env.extend([
-                        (
-                            format!("{prefix}_NAME").into(),
-                            OsString::from_vec(id.name.clone()),
-                        ),
-                        (
-                            format!("{prefix}_EMAIL").into(),
-                            OsString::from_vec(id.email.clone()),
-                        ),
-                        (
-                            format!("{prefix}_DATE").into(),
-                            OsString::from_vec(id.date.clone()),
-                        ),
+                        (format!("{prefix}_NAME").into(), git_arg(id.name.clone())?),
+                        (format!("{prefix}_EMAIL").into(), git_arg(id.email.clone())?),
+                        (format!("{prefix}_DATE").into(), git_arg(id.date.clone())?),
                     ]);
                 }
                 env.extend([
                     ("GIT_TERMINAL_PROMPT".into(), "0".into()),
                     ("GIT_NO_LAZY_FETCH".into(), "1".into()),
                     ("GIT_ALLOW_PROTOCOL".into(), "".into()),
-                    ("GIT_ASKPASS".into(), "/usr/bin/false".into()),
-                    ("SSH_ASKPASS".into(), "/usr/bin/false".into()),
+                    ("GIT_ASKPASS".into(), DISABLED_PROGRAM.into()),
+                    ("SSH_ASKPASS".into(), DISABLED_PROGRAM.into()),
                     ("SSH_ASKPASS_REQUIRE".into(), "never".into()),
-                    ("GIT_EDITOR".into(), "/usr/bin/false".into()),
+                    ("GIT_EDITOR".into(), DISABLED_PROGRAM.into()),
                     ("GIT_NO_REPLACE_OBJECTS".into(), "1".into()),
                 ]);
-                let environment = fastra_process::Environment {
+                let mut environment = fastra_process::Environment {
                     remove_prefixes: vec!["GIT_".into(), "FASTRA_COMMIT_".into()],
                     set: env,
                 };
                 let mut a = args(&["--no-pager", "-c"]);
-                a.push(OsString::from_vec(
+                a.push(git_arg(
                     [
                         b"core.hooksPath=".as_slice(),
                         self.context.hook_dir.as_slice(),
                     ]
                     .concat(),
-                ));
+                )?);
                 a.extend(args(&["commit", "--cleanup=verbatim", "--file"]));
                 a.push(self.message_file.as_os_str().to_owned());
+                finish_command(&mut a, &mut environment);
                 let out = fastra_process::run_with_stderr(
                     &repo.git.executable,
                     &repo.root,
@@ -1162,13 +1219,9 @@ impl CommitPreview {
     }
 }
 pub(crate) fn read_published(ctx: &Context) -> Option<Vec<u8>> {
-    let f = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path(&ctx.marker))
-        .ok()?;
+    let f = read_file(&path(&ctx.marker).ok()?, false).ok()?;
     let (_, bytes) = file_bytes(&f, 256, &Cancellation::default()).ok()?;
-    let oid = bytes.strip_suffix(b"\n")?;
+    let oid = strip_line_ending(&bytes)?;
     check_oid(oid).ok()?;
     if oid == ctx.old {
         return None;
@@ -1220,7 +1273,9 @@ mod safety_tests {
                     &Cancellation::default(),
                 )
                 .unwrap();
-            let reference = path(&p.context.hook_dir).join("reference-transaction");
+            let reference = path(&p.context.hook_dir)
+                .unwrap()
+                .join("reference-transaction");
             match mode {
                 0 => fs::remove_file(&reference).unwrap(),
                 1 => fs::set_permissions(&reference, fs::Permissions::from_mode(0o600)).unwrap(),
@@ -1264,7 +1319,7 @@ mod safety_tests {
                 &Cancellation::default(),
             )
             .unwrap();
-        fs::remove_file(path(&preview.context.hook_dir).join("pre-commit")).unwrap();
+        fs::remove_file(path(&preview.context.hook_dir).unwrap().join("pre-commit")).unwrap();
         let report = preview.execute(Policy::default(), &Cancellation::default(), &mut |_| {});
         assert!(
             matches!(report.result, Err(Error::InvalidInput(_))),

@@ -813,14 +813,17 @@ func workspace_manualReloadPreservesNewerDraft() async throws {
     #expect(try String(contentsOf: url, encoding: .utf8) == "Plattenfassung\n")
 }
 
-@Test("reloadActiveTabFromDisk bei unbenanntem Tab tut nichts (kein Crash)")
+@Test("Neuladen eines unbenannten Tabs warnt einmal und erhält den Text")
 @MainActor
 func workspace_reloadUntitledBeeps() async {
     let (defaults, _) = makeFreshDefaults()
     let ws = Workspace(defaults: defaults)
     ws.tabs = [EditorTab(title: "untitled-1.txt", path: "—", content: "x")]
     ws.activeTabID = ws.tabs[0].id
+    var warnings: [Workspace.Warning] = []
+    ws.warningHandler = { warnings.append($0) }
     ws.reloadActiveTabFromDisk()
+    #expect(warnings == [.reloadWithoutFile])
     #expect(ws.tabs[0].content == "x")
 }
 

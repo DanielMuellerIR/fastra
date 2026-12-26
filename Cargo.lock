@@ -315,18 +315,21 @@ dependencies = [
  "sha2",
  "tempfile",
  "unicode-normalization",
+ "windows-sys",
 ]
 
 [[package]]
 name = "fastra-diff-helper"
 version = "0.1.0"
 dependencies = [
+ "fastra-core",
  "fastra-io",
  "gio",
  "libc",
  "serde",
  "serde_json",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]
@@ -337,6 +340,7 @@ dependencies = [
  "fastra-io",
  "libc",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]
@@ -359,6 +363,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]
@@ -371,6 +376,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]
@@ -384,6 +390,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]
@@ -396,11 +403,12 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]
 name = "fastra-linux"
-version = "1.243.85"
+version = "1.244.6"
 dependencies = [
  "fastra-core",
  "fastra-diff",
@@ -419,6 +427,7 @@ dependencies = [
  "pangocairo",
  "pulldown-cmark",
  "roxmltree",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -426,6 +435,7 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "webkit6",
+ "windows-sys",
  "zip",
 ]
 
@@ -435,6 +445,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "tempfile",
+ "windows-sys",
 ]
 
 [[package]]
@@ -447,6 +458,7 @@ dependencies = [
  "libc",
  "tempfile",
  "unicode-normalization",
+ "windows-sys",
 ]
 
 [[package]]
@@ -459,6 +471,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-segmentation",
+ "windows-sys",
 ]
 
 [[package]]

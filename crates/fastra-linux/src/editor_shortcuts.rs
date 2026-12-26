@@ -27,6 +27,29 @@ pub(super) fn command(key: Key) -> Option<Command> {
         _ => return None,
     })
 }
+pub(super) fn shifted(modifiers: gtk::gdk::ModifierType, unix_alt: bool) -> bool {
+    use gtk::gdk::ModifierType as M;
+    let chord = M::CONTROL_MASK | M::SHIFT_MASK;
+    #[cfg(windows)]
+    return {
+        let _ = unix_alt;
+        !alt_graph(modifiers) && modifiers & gtk::accelerator_get_default_mod_mask() == chord
+    };
+    #[cfg(unix)]
+    {
+        let chord = if unix_alt { chord | M::ALT_MASK } else { chord };
+        modifiers.contains(chord)
+            && !modifiers.intersects(M::SUPER_MASK | M::META_MASK | M::HYPER_MASK)
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn alt_graph(modifiers: gtk::gdk::ModifierType) -> bool {
+    use gtk::gdk::ModifierType as M;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_RMENU};
+    modifiers.contains(M::ALT_MASK) || unsafe { GetKeyState(VK_RMENU as i32) } < 0
+}
+
 pub(super) fn reserved_macro_keys() -> HashSet<String> {
     // Neben App-Befehlen behalten auch die dokumentierten GTK-Editorbefehle ihre Tasten.
     let mut keys: HashSet<String> = "abcd eghkruvxyz"

@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use fastra_core::{local_control::*, Cancellation};
 use fastra_io::local_control::{self as io, Adopted};
 use std::fs;

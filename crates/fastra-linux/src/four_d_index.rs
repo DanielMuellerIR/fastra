@@ -1,15 +1,13 @@
 //! Expliziter, begrenzter Scan der bekannten 4D-Quellordner, ausschließlich auf Workern.
-#[cfg(test)]
-use std::ffi::CString;
 use fastra_core::{
     four_d::{Analysis, Signature},
     Cancellation,
 };
+#[cfg(all(test, unix))]
+use std::ffi::CString;
 use std::{
     fs,
-    os::fd::AsRawFd,
     io::Read,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
 };
 pub(super) type Identity = (u64, u64, i64, i64);
@@ -25,8 +23,18 @@ pub(super) struct Index {
     pub entries: Vec<Entry>,
     pub warnings: Vec<String>,
 }
-fn identity(m: &fs::Metadata) -> Identity {
-    (m.dev(), m.ino(), m.mtime(), m.mtime_nsec())
+fn identity(file: &fs::File) -> Result<Identity, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = file.metadata().map_err(|error| error.to_string())?;
+        Ok((m.dev(), m.ino(), m.mtime(), m.mtime_nsec()))
+    }
+    #[cfg(windows)]
+    {
+        let stamp = crate::windows_native::files::stamp(file).map_err(|error| error.to_string())?;
+        Ok((stamp.0, stamp.1, stamp.3, stamp.4))
+    }
 }
 pub(super) fn unchanged(entry: &Entry, cancel: &Cancellation) -> Result<(), String> {
     let (bytes, id) = read(&entry.path, cancel)?;
@@ -37,8 +45,14 @@ pub(super) fn unchanged(entry: &Entry, cancel: &Cancellation) -> Result<(), Stri
 }
 pub(super) fn matches_loaded(entry: &Entry, loaded: &super::viewer::Loaded) -> bool {
     let (id, path, bytes) = match loaded {
-        super::viewer::Loaded::Editor(super::loader::Loaded::Text { snapshot, .. }) => (snapshot.file_identity(), snapshot.path(), snapshot.bytes()),
-        super::viewer::Loaded::Editor(super::loader::Loaded::ReadOnlyText(source)) => (source.snapshot().file_identity(), source.path().to_owned(), source.snapshot().bytes()),
+        super::viewer::Loaded::Editor(super::loader::Loaded::Text { snapshot, .. }) => {
+            (snapshot.file_identity(), snapshot.path(), snapshot.bytes())
+        }
+        super::viewer::Loaded::Editor(super::loader::Loaded::ReadOnlyText(source)) => (
+            source.snapshot().file_identity(),
+            source.path().to_owned(),
+            source.snapshot().bytes(),
+        ),
         _ => return false,
     };
     (id.device, id.inode) == (entry.identity.0, entry.identity.1)
@@ -57,6 +71,7 @@ pub(super) fn read_bounded(
 ) -> Result<(Vec<u8>, Identity), String> {
     cancel.check().map_err(|e| e.to_string())?;
     let mut file = open_path(path, false)?;
+    let before = identity(&file)?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() > limit as u64 {
         return Err(format!("Regular file up to {limit} bytes required"));
@@ -74,16 +89,14 @@ pub(super) fn read_bounded(
         }
         bytes.extend_from_slice(&chunk[..n]);
     }
-    let after = file.metadata().map_err(|e| e.to_string())?;
-    let current = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if !current.is_file()
-        || identity(&meta) != identity(&after)
-        || identity(&meta) != identity(&current)
+    let current = open_path(path, false)?;
+    if before != identity(&file)?
+        || before != identity(&current)?
         || meta.len() != bytes.len() as u64
     {
         return Err("Source changed during read".into());
     }
-    Ok((bytes, identity(&meta)))
+    Ok((bytes, before))
 }
 pub(super) fn scan(root: &Path, cancel: &Cancellation) -> Result<Index, String> {
     let mut index = Index {
@@ -123,8 +136,10 @@ pub(super) fn scan(root: &Path, cancel: &Cancellation) -> Result<Index, String> 
             continue;
         }
         let directory = open_path(&dir, true)?;
-        let files = fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))
-            .map_err(|e| e.to_string())?;
+        let files = fs::read_dir(
+            crate::platform::directory_location(&directory).map_err(|error| error.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
         for file in files {
             cancel.check().map_err(|e| e.to_string())?;
             visited += 1;
@@ -134,7 +149,7 @@ pub(super) fn scan(root: &Path, cancel: &Cancellation) -> Result<Index, String> 
             let path = dir.join(file.map_err(|e| e.to_string())?.file_name());
             if !path
                 .extension()
-                .is_some_and(|e| e.as_bytes().eq_ignore_ascii_case(b"4dm"))
+                .is_some_and(|e| e.as_encoded_bytes().eq_ignore_ascii_case(b"4dm"))
             {
                 continue;
             }
@@ -180,10 +195,13 @@ pub(super) fn scan(root: &Path, cancel: &Cancellation) -> Result<Index, String> 
         .sort_by(|a, b| a.key.cmp(&b.key).then(a.path.cmp(&b.path)));
     Ok(index)
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::{ffi::OsStringExt, fs::symlink};
+    use std::os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::symlink,
+    };
     #[test]
     fn known_folders_raw_paths_signatures_and_stale_sources() {
         let t = tempfile::tempdir().unwrap();
@@ -244,7 +262,7 @@ mod tests {
         assert!(scan(t.path(), &Cancellation::default()).is_err());
     }
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod loaded_tests {
     use super::*;
     #[test]
@@ -268,5 +286,31 @@ mod loaded_tests {
         let loaded =
             super::super::viewer::Loaded::Editor(super::super::loader::read(&path).unwrap());
         assert!(!matches_loaded(&index.entries[0], &loaded));
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn loaded_text_and_read_only_text_match_the_project_index() {
+    let root = tempfile::tempdir_in(".").unwrap();
+    let root_path = fastra_io::canonicalize_local(root.path()).unwrap();
+    let methods = root_path.join("Project/Sources/Methods");
+    fs::create_dir_all(&methods).unwrap();
+    let path = methods.join("Method.4dm");
+    fs::write(&path, "#DECLARE($a : Text)").unwrap();
+    let cancel = Cancellation::default();
+    let index = scan(&root_path, &cancel).unwrap();
+    let raw = fs::canonicalize(&path).unwrap();
+    let writable = super::loader::read(&raw).unwrap();
+    assert!(matches!(writable, super::loader::Loaded::Text { .. }));
+    let readonly = fastra_document::ReadOnlyTextDocument::open(&raw, None, &cancel).unwrap();
+    for loaded in [
+        writable,
+        super::loader::Loaded::ReadOnlyText(std::sync::Arc::new(readonly)),
+    ] {
+        assert!(matches_loaded(
+            &index.entries[0],
+            &super::viewer::Loaded::Editor(loaded)
+        ));
     }
 }

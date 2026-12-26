@@ -175,7 +175,15 @@ ensure('            NotificationCenter.default.post(name: .NSUndoManagerDidUndoC
 ensure('        func cancel(_ index: Int) {\n            guard index >= 0 else { unlock(); return }', '        func cancel(_ index: Int) {\n            guard index >= 0 else { unlock(); self.fastraNotifyIdle(); return }')
 ensure('            NotificationCenter.default.post(name: .NSUndoManagerDidRedoChange, object: self)\n        }', '            NotificationCenter.default.post(name: .NSUndoManagerDidRedoChange, object: self)\n            self.fastraNotifyIdle()\n        }')
 
-checks = [marker, 'func performUndoAsync(', 'func prepareRedoAsync(', 'func cancelRedoAsync(',
+# Der Test für verspätete Undo-Abschlüsse ruft auch das leere Redo
+# wirklich auf. Nur dieser Manager erhält dabei eine zählbare Rückmeldung.
+empty_redo_handler = '    public var fastraEmptyRedoHandler: () -> Void = { NSSound.beep() }'
+empty_redo_guard = '        guard let candidate = redoStack.last else { fastraEmptyRedoHandler(); return }'
+ensure('    private var fastraHistoryEpoch: UInt64 = 0',
+       empty_redo_handler + '\n    private var fastraHistoryEpoch: UInt64 = 0')
+ensure('        guard let candidate = redoStack.last else { NSSound.beep(); return }', empty_redo_guard)
+
+checks = [empty_redo_handler, empty_redo_guard, marker, 'func performUndoAsync(', 'func prepareRedoAsync(', 'func cancelRedoAsync(',
           'public func fastraDocumentSaved(',
           'if fastraHistoryEpoch == epoch { redoStack.append(item) }', 'finish(0)', 'prepare(0)']
 if not all(source.count(check) == 1 for check in checks) or source.count('self.fastraHistoryEpoch == epoch') != 2:

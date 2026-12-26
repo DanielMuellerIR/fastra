@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use fastra_git::*;
 use std::{fs, path::Path, process::Command};
 fn git(p: &Path, a: &[&str]) -> Vec<u8> {

@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(test)),
+    windows_subsystem = "windows"
+)]
+
 use fastra_core::{Cancellation, Limits, Preview, SearchMode, SearchRequest};
 use gtk::{gio, glib, prelude::*};
 use sourceview5::prelude::*;
@@ -99,9 +104,31 @@ impl Document {
             .map(|snapshot| snapshot.path())
     }
     fn source_identity(&self) -> Option<fastra_io::FileIdentity> {
-        self.snapshot.borrow().as_ref().map(fastra_io::Snapshot::file_identity).or_else(|| {
-            self.read_source.borrow().as_ref().map(|source| source.snapshot().file_identity())
-        })
+        self.snapshot
+            .borrow()
+            .as_ref()
+            .map(fastra_io::Snapshot::file_identity)
+            .or_else(|| {
+                self.read_source
+                    .borrow()
+                    .as_ref()
+                    .map(|source| source.snapshot().file_identity())
+            })
+            .or_else(|| {
+                self.section_view.borrow().as_ref().map(|view| {
+                    let source = view.source();
+                    fastra_io::FileIdentity {
+                        device: source.identity().device(),
+                        inode: source.identity().inode(),
+                    }
+                })
+            })
+            .or_else(|| {
+                self.visual_view
+                    .borrow()
+                    .as_ref()
+                    .map(|view| view.source_identity())
+            })
     }
     fn update_saved_baseline_status(&self, current_text: &str) {
         let dirty = current_text != self.original.borrow().as_str()
@@ -195,14 +222,21 @@ struct Ui {
     external_changes: RefCell<Option<Rc<external_changes::Review>>>,
 }
 impl Ui {
-    fn refresh_clean_documents(&self, snapshots: Vec<fastra_io::Snapshot>) {
-        for snapshot in snapshots {
+    fn refresh_clean_documents(&self, snapshots: Vec<impl Into<folder::RefreshSnapshot>>) {
+        for refresh in snapshots {
+            let folder::RefreshSnapshot { previous, snapshot } = refresh.into();
+            let path = snapshot.path();
             for doc in self.documents.borrow().iter() {
-                if doc.disk_path().as_ref() == Some(&snapshot.path())
-                    && !doc.is_read_only()
+                if !doc.is_read_only()
                     && !doc.buffer.is_modified()
                     && !doc.saving.get()
                     && !doc.is_rich_active()
+                    && folder::file_matches(
+                        doc.source_identity(),
+                        doc.disk_path().as_deref(),
+                        previous,
+                        &path,
+                    )
                 {
                     let encoding = doc.format.borrow().encoding();
                     if let Ok(decoded) =
@@ -291,7 +325,9 @@ impl Ui {
     }
     fn new_document(self: &Rc<Self>) {
         self.add_document(self.lang.text("Unbenannt", "Untitled"), "");
-        if let Some(doc) = self.active() { tab_close::focus(self, &doc); }
+        if let Some(doc) = self.active() {
+            tab_close::focus(self, &doc);
+        }
     }
     fn add_document(self: &Rc<Self>, name: &str, text: &str) {
         self.add_document_with_source(name, text, None);
@@ -309,8 +345,12 @@ impl Ui {
         read_source: Option<std::sync::Arc<fastra_document::ReadOnlyTextDocument>>,
     ) {
         editor_options::startup::interrupt(self);
-        let initial_format = read_source.as_ref().map(|source| source.shared_decoded())
-            .unwrap_or_else(|| std::sync::Arc::new(fastra_core::encoding::decode(&[], None).unwrap()));
+        let initial_format = read_source
+            .as_ref()
+            .map(|source| source.shared_decoded())
+            .unwrap_or_else(|| {
+                std::sync::Arc::new(fastra_core::encoding::decode(&[], None).unwrap())
+            });
         let buffer = source_panes::new_buffer(None::<&gtk::TextTagTable>);
         buffer.set_enable_undo(false);
         buffer.set_text(text);
@@ -376,9 +416,19 @@ impl Ui {
             first.set_editable(false);
             second.set_editable(false);
         }
-        first.upcast_ref::<gtk::Widget>().update_property(&[gtk::accessible::Property::Label(self.lang.text("Quelltext, Ansicht A", "Source text, pane A"))]);
-        second.upcast_ref::<gtk::Widget>().update_property(&[gtk::accessible::Property::Label(self.lang.text("Quelltext, Ansicht B", "Source text, pane B"))]);
-        source_panes::guard(&doc,&second);
+        first
+            .upcast_ref::<gtk::Widget>()
+            .update_property(&[gtk::accessible::Property::Label(
+                self.lang
+                    .text("Quelltext, Ansicht A", "Source text, pane A"),
+            )]);
+        second
+            .upcast_ref::<gtk::Widget>()
+            .update_property(&[gtk::accessible::Property::Label(
+                self.lang
+                    .text("Quelltext, Ansicht B", "Source text, pane B"),
+            )]);
+        source_panes::guard(&doc, &second);
         four_d_completion_view::install(self, &doc, &first);
         four_d_completion_view::install(self, &doc, &second);
         let peers = Rc::new(RefCell::new(Vec::new()));
@@ -390,26 +440,29 @@ impl Ui {
         });
         let document = Rc::downgrade(&doc);
         let owner = doc.owner.clone();
-        let ending: Rc<dyn Fn() -> Option<fastra_core::encoding::LineEnding>> = Rc::new(move || {
-            let (Some(ui), Some(doc)) = (owner.upgrade(), document.upgrade()) else {
-                return None;
-            };
-            if !ui.window.is_visible()
-                || !ui.window.is_active()
-                || ui.window_close_dialog.get()
-                || ui.close_committed.get()
-                || doc.close_pending.get()
-                || doc.source_edits_locked()
-                || !ui.active().is_some_and(|active| Rc::ptr_eq(&active, &doc))
-            {
-                return None;
-            }
-            let ending = doc.line_endings.editor_ending(&doc.original.borrow());
-            Some(ending)
-        });
-        let first_rectangle = rectangle::Rectangle::attach(&first, peers.clone(), report.clone(), ending.clone());
+        let ending: Rc<dyn Fn() -> Option<fastra_core::encoding::LineEnding>> =
+            Rc::new(move || {
+                let (Some(ui), Some(doc)) = (owner.upgrade(), document.upgrade()) else {
+                    return None;
+                };
+                if !ui.window.is_visible()
+                    || !ui.window.is_active()
+                    || ui.window_close_dialog.get()
+                    || ui.close_committed.get()
+                    || doc.close_pending.get()
+                    || doc.source_edits_locked()
+                    || !ui.active().is_some_and(|active| Rc::ptr_eq(&active, &doc))
+                {
+                    return None;
+                }
+                let ending = doc.line_endings.editor_ending(&doc.original.borrow());
+                Some(ending)
+            });
+        let first_rectangle =
+            rectangle::Rectangle::attach(&first, peers.clone(), report.clone(), ending.clone());
         let second_rectangle = rectangle::Rectangle::attach(&second, peers, report, ending);
-        *doc.source_panes.borrow_mut() = Some(source_panes::Panes::install(self,&doc, [&first, &second]));
+        *doc.source_panes.borrow_mut() =
+            Some(source_panes::Panes::install(self, &doc, [&first, &second]));
         linear_paste::install(&doc, [&first, &second]);
         doc.rectangles
             .borrow_mut()
@@ -480,7 +533,9 @@ impl Ui {
                     Some(Box::new(move |opened| {
                         let Some(ui) = window.upgrade() else { return };
                         if ui.window.is_active()
-                            && ui.active().is_some_and(|active| Rc::ptr_eq(&active, &opened))
+                            && ui
+                                .active()
+                                .is_some_and(|active| Rc::ptr_eq(&active, &opened))
                         {
                             tab_close::focus(&ui, &opened);
                         }
@@ -500,8 +555,13 @@ impl Ui {
         editor_options::install(self, &doc, [&first, &second], &options);
         let split_toggle =
             gtk::CheckButton::with_label(self.lang.text("Geteilte Ansicht", "Split view"));
-        let split_doc=Rc::downgrade(&doc);
-        split_toggle.connect_toggled(move |b| {right.set_visible(b.is_active());if let Some(doc)=split_doc.upgrade(){source_panes::split(&doc,b.is_active());}});
+        let split_doc = Rc::downgrade(&doc);
+        split_toggle.connect_toggled(move |b| {
+            right.set_visible(b.is_active());
+            if let Some(doc) = split_doc.upgrade() {
+                source_panes::split(&doc, b.is_active());
+            }
+        });
         let fold_views = [first.downgrade(), second.downgrade()];
         markdown::positions::install(&doc, &first);
         markdown::positions::install(&doc, &second);
@@ -531,10 +591,15 @@ impl Ui {
         column_paste.connect_clicked(move |button| {
             // Den Menü-Grab vor der Clipboard-Anfrage lösen; sonst gilt die
             // eigene Fokus-Rückgabe als Abbruch der ausstehenden Paste.
-            if let Some(popover) = button.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>() {
+            if let Some(popover) = button
+                .ancestor(gtk::Popover::static_type())
+                .and_downcast::<gtk::Popover>()
+            {
                 popover.popdown();
             }
-            if let Some(rect) = rectangle::target(&rectangles) { rect.paste(); }
+            if let Some(rect) = rectangle::target(&rectangles) {
+                rect.paste();
+            }
         });
         let fold = gtk::Button::with_label(self.lang.text("Auswahl falten", "Fold selection"));
         let document = Rc::downgrade(&doc);
@@ -546,7 +611,12 @@ impl Ui {
                 }
                 let previous_fold = doc.folded.borrow_mut().take();
                 if let Some(tag) = previous_fold {
-                    if let Some(panes)=doc.source_panes.borrow().as_ref(){for buffer in &panes.buffers {let (a,b)=buffer.bounds();buffer.remove_tag(&tag,&a,&b);}}
+                    if let Some(panes) = doc.source_panes.borrow().as_ref() {
+                        for buffer in &panes.buffers {
+                            let (a, b) = buffer.bounds();
+                            buffer.remove_tag(&tag, &a, &b);
+                        }
+                    }
                     doc.buffer.tag_table().remove(&tag);
                     for view in fold_views.iter().filter_map(|view| view.upgrade()) {
                         view.set_show_line_numbers(editor_options::line_numbers(&doc));
@@ -556,7 +626,7 @@ impl Ui {
                     return;
                 }
                 folding::expand_all(&doc);
-                let selected=source_panes::buffer(&doc);
+                let selected = source_panes::buffer(&doc);
                 let Some((mut a, mut b)) = selected.selection_bounds() else {
                     ui.status.set_text(ui.lang.text(
                         "Zum Falten zuerst ganze Zeilen auswählen.",
@@ -575,7 +645,15 @@ impl Ui {
                     .buffer
                     .create_tag(None, &[("invisible", &true)])
                     .unwrap();
-                if let Some(panes)=doc.source_panes.borrow().as_ref(){for buffer in &panes.buffers {buffer.apply_tag(&tag,&buffer.iter_at_offset(a.offset()),&buffer.iter_at_offset(b.offset()));}}
+                if let Some(panes) = doc.source_panes.borrow().as_ref() {
+                    for buffer in &panes.buffers {
+                        buffer.apply_tag(
+                            &tag,
+                            &buffer.iter_at_offset(a.offset()),
+                            &buffer.iter_at_offset(b.offset()),
+                        );
+                    }
+                }
                 // GtkSource zeichnet sonst Nummern unsichtbarer Zeilen an derselben Gutterposition.
                 for view in fold_views.iter().filter_map(|view| view.upgrade()) {
                     view.set_show_line_numbers(false);
@@ -612,7 +690,9 @@ impl Ui {
         let unfold_target = fold.downgrade();
         markdown_toggle.connect_toggled(move |toggle| {
             if let (Some(doc), Some(ui)) = (document.upgrade(), weak.upgrade()) {
-                if toggle.is_active() && (!editor_options::markdown_preview::eligible(&doc) || doc.is_rich_active()) {
+                if toggle.is_active()
+                    && (!editor_options::markdown_preview::eligible(&doc) || doc.is_rich_active())
+                {
                     toggle.set_active(false);
                     return;
                 }
@@ -685,9 +765,11 @@ impl Ui {
         });
         for observed in [&buffer, &secondary] {
             let owner = doc.owner.clone();
-            observed.connect_mark_set(move |_,_,mark| {
-                if matches!(mark.name().as_deref(), Some("insert"|"selection_bound")) {
-                    if let Some(ui) = owner.upgrade() { search_selection::refresh(&ui); }
+            observed.connect_mark_set(move |_, _, mark| {
+                if matches!(mark.name().as_deref(), Some("insert" | "selection_bound")) {
+                    if let Some(ui) = owner.upgrade() {
+                        search_selection::refresh(&ui);
+                    }
                 }
             });
         }
@@ -700,7 +782,18 @@ impl Ui {
                 document.update_label();
             }
         });
-        chrome::document(self, &doc, chrome::DocumentControls { pane: &pane, format: &format_row, options: &options, editor: &editing_modes, split: &split_toggle, wrap: &wrap });
+        chrome::document(
+            self,
+            &doc,
+            chrome::DocumentControls {
+                pane: &pane,
+                format: &format_row,
+                options: &options,
+                editor: &editing_modes,
+                split: &split_toggle,
+                wrap: &wrap,
+            },
+        );
         let header = tab_close::header(self, &doc);
         let index = self.tabs.append_page(&pane, Some(&header));
         editor_options::markdown_preview::register(&doc);
@@ -721,8 +814,15 @@ impl Ui {
         self.add_document(name, decoded.text());
         let document = self.active().unwrap();
         if let Some(pristine) = pristine {
-            let index = self.documents.borrow().iter().position(|doc| Rc::ptr_eq(doc, &pristine));
-            if let Some(index) = index { self.documents.borrow_mut().remove(index); self.tabs.remove_page(Some(index as u32)); }
+            let index = self
+                .documents
+                .borrow()
+                .iter()
+                .position(|doc| Rc::ptr_eq(doc, &pristine));
+            if let Some(index) = index {
+                self.documents.borrow_mut().remove(index);
+                self.tabs.remove_page(Some(index as u32));
+            }
         }
         document.format_label.set_text(&document_view::format_text(
             &decoded,
@@ -735,7 +835,9 @@ impl Ui {
         *document.watch.borrow_mut() = Some(watch::attach(self, &document));
         document.reopen.set_sensitive(true);
         document.update_label();
-        if let Some(path) = document.disk_path() { diff_view::remember_opened(self,path); }
+        if let Some(path) = document.disk_path() {
+            diff_view::remember_opened(self, path);
+        }
         document
     }
     fn add_section(
@@ -766,7 +868,7 @@ impl Ui {
         if let Some(toggle) = document.markdown_toggle.borrow().as_ref() {
             toggle.set_sensitive(false);
         }
-        diff_view::remember_opened(self,recent_path);
+        diff_view::remember_opened(self, recent_path);
         self.search_section.set_expanded(false);
         self.invalidate();
         document
@@ -793,7 +895,9 @@ impl Ui {
         if !self.source_read_allowed(&doc) {
             return;
         }
-        let Some(target)=source_panes::capture(&doc) else { return };
+        let Some(target) = source_panes::capture(&doc) else {
+            return;
+        };
         // GTK liefert Zeichenpositionen; UTF-16 wird auf dem Such-Worker berechnet.
         let selection = if self.scope.selected() == 4 {
             let Some(selection) = search_selection::range(self, &doc) else {
@@ -828,7 +932,8 @@ impl Ui {
         self.status.set_visible(false);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            #[cfg(debug_assertions)] source_panes::delay_reply();
+            #[cfg(debug_assertions)]
+            source_panes::delay_reply();
             let result = selection
                 .map(|selection| utf16_selection(&text, selection, &cancel))
                 .transpose()
@@ -858,8 +963,7 @@ impl Ui {
             }
             match rx.try_recv() {
                 Ok(Ok(preview)) => {
-                    if !search_selection::valid(&ui, &doc, selection)
-                    {
+                    if !search_selection::valid(&ui, &doc, selection) {
                         ui.invalidate();
                         return glib::ControlFlow::Break;
                     }
@@ -881,7 +985,12 @@ impl Ui {
             }
         });
     }
-    fn show_preview_target(self: &Rc<Self>, preview: Preview, selection: Option<(i32,i32)>, target:Option<source_panes::Target>) {
+    fn show_preview_target(
+        self: &Rc<Self>,
+        preview: Preview,
+        selection: Option<(i32, i32)>,
+        target: Option<source_panes::Target>,
+    ) {
         self.status.set_text(&format!(
             "{} {}",
             preview.matches().len(),
@@ -909,14 +1018,24 @@ impl Ui {
         if !self.source_edit_allowed(&doc) {
             return;
         }
-        if self.pending.borrow().as_ref().and_then(|p|p.target.as_ref()).is_none_or(|target|!target.valid_document(&doc)) {self.invalidate();return;}
+        if self
+            .pending
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.target.as_ref())
+            .is_none_or(|target| !target.valid_document(&doc))
+        {
+            self.invalidate();
+            return;
+        }
         let expected_selection = self
             .pending
             .borrow()
             .as_ref()
             .and_then(|pending| pending.selection);
         if self.scope.selected() == 4
-            && (expected_selection.is_none() || !search_selection::valid(self, &doc, expected_selection))
+            && (expected_selection.is_none()
+                || !search_selection::valid(self, &doc, expected_selection))
         {
             self.invalidate();
             self.status.set_text(self.lang.text(
@@ -952,8 +1071,8 @@ impl Ui {
                     return;
                 }
 
-                let target_buffer=source_panes::buffer(&doc);
-                source_panes::replace_result(&target_buffer,&text);
+                let target_buffer = source_panes::buffer(&doc);
+                source_panes::replace_result(&target_buffer, &text);
                 self.status.set_text(self.lang.text("Im Editor übernommen. Einmal Rückgängig stellt den Ausgangstext wieder her. Datei bleibt unverändert.", "Applied to editor. One Undo restores the original text. File remains unchanged."));
             }
             Err(error) => {
@@ -1050,8 +1169,7 @@ impl Ui {
                 let weak_ui = document.owner.clone();
                 let weak_doc = Rc::downgrade(&document);
                 let owner: Rc<dyn Fn() -> bool> = Rc::new(move || {
-                    let (Some(ui), Some(doc)) = (weak_ui.upgrade(), weak_doc.upgrade())
-                    else {
+                    let (Some(ui), Some(doc)) = (weak_ui.upgrade(), weak_doc.upgrade()) else {
                         return false;
                     };
                     ui.window.is_visible()
@@ -1111,7 +1229,10 @@ impl Ui {
                     if !owner() {
                         return glib::ControlFlow::Break;
                     }
-                    if let (Some(done), Some(doc)) = (completed.take(), ui.display_loaded_path(path, loaded, encoding)) {
+                    if let (Some(done), Some(doc)) = (
+                        completed.take(),
+                        ui.display_loaded_path(path, loaded, encoding),
+                    ) {
                         done(doc);
                     }
                     glib::ControlFlow::Break
@@ -1160,10 +1281,15 @@ impl Ui {
     fn save_document(self: &Rc<Self>) {
         let Some(doc) = self.active() else { return };
         if doc.saving.get() {
-            self.status.set_text(self.lang.text("Speichern läuft bereits. Bitte den Abschluss abwarten.", "Saving is already in progress. Wait for completion."));
+            self.status.set_text(self.lang.text(
+                "Speichern läuft bereits. Bitte den Abschluss abwarten.",
+                "Saving is already in progress. Wait for completion.",
+            ));
             return;
         }
-        if !git_pull::write_allowed(self) { return; }
+        if !git_pull::write_allowed(self) {
+            return;
+        }
         let hex = doc.hex_editor.borrow().clone();
         if let Some(hex) = hex {
             hex.command_save();
@@ -1190,14 +1316,28 @@ impl Ui {
     fn save_document_ready(self: &Rc<Self>, doc: Rc<Document>) {
         self.save_document_ready_done(doc, Box::new(|_| {}));
     }
-    fn save_document_ready_done(self: &Rc<Self>, doc: Rc<Document>, done: close_protocol::SaveCompletion) {
-        self.save_document_ready_owned(doc,None,done);
+    fn save_document_ready_done(
+        self: &Rc<Self>,
+        doc: Rc<Document>,
+        done: close_protocol::SaveCompletion,
+    ) {
+        self.save_document_ready_owned(doc, None, done);
     }
-    fn save_document_ready_owned(self: &Rc<Self>, doc: Rc<Document>, ticket:Option<Rc<close_protocol::Ticket>>, done: close_protocol::SaveCompletion) {
-        if doc.saving.get() { done(close_protocol::SaveOutcome::Failed); return; }
+    fn save_document_ready_owned(
+        self: &Rc<Self>,
+        doc: Rc<Document>,
+        ticket: Option<Rc<close_protocol::Ticket>>,
+        done: close_protocol::SaveCompletion,
+    ) {
+        if doc.saving.get() {
+            done(close_protocol::SaveOutcome::Failed);
+            return;
+        }
         if !git_pull::write_allowed(self) {
             if ticket.is_none() {
-                if let Some(fence) = rich_editor::remember_save_fence(&doc) { fence.cancel(); }
+                if let Some(fence) = rich_editor::remember_save_fence(&doc) {
+                    fence.cancel();
+                }
             }
             done(close_protocol::SaveOutcome::Failed);
             return;
@@ -1236,53 +1376,75 @@ impl Ui {
             .initial_name(initial_name)
             .build();
         let weak = Rc::downgrade(self);
-        let cancellable=ticket.as_ref().map(|ticket|ticket.begin_dialog());
-        let completed=cancellable.clone();
+        let cancellable = ticket.as_ref().map(|ticket| ticket.begin_dialog());
+        let completed = cancellable.clone();
         let chooser_fence = rich_editor::remember_save_fence(&doc);
-        chooser.save(
-            Some(&self.window),
-            cancellable.as_ref(),
-            move |result| {
-                if let (Some(ticket),Some(dialog))=(&ticket,&completed){ticket.end_dialog(dialog);}
-                doc.saving.set(false);
-                let Some(ui) = weak.upgrade() else {
-                    if let Some(fence) = &chooser_fence { fence.cancel(); }
-                    done(close_protocol::SaveOutcome::Stale); return;
-                };
-                ui.refresh_save();
-                match result {
-                    Ok(file) => match file.path() {
-                        Some(path) => ui.save_to_done_owned(doc, SaveTarget::New(path), ticket, done),
-                        None => {
-                            if let Some(fence) = &chooser_fence { fence.cancel(); }
-                            done(close_protocol::SaveOutcome::Failed);
+        chooser.save(Some(&self.window), cancellable.as_ref(), move |result| {
+            if let (Some(ticket), Some(dialog)) = (&ticket, &completed) {
+                ticket.end_dialog(dialog);
+            }
+            doc.saving.set(false);
+            let Some(ui) = weak.upgrade() else {
+                if let Some(fence) = &chooser_fence {
+                    fence.cancel();
+                }
+                done(close_protocol::SaveOutcome::Stale);
+                return;
+            };
+            ui.refresh_save();
+            match result {
+                Ok(file) => match file.path() {
+                    Some(path) => ui.save_to_done_owned(doc, SaveTarget::New(path), ticket, done),
+                    None => {
+                        if let Some(fence) = &chooser_fence {
+                            fence.cancel();
                         }
-                    },
-                    Err(error) if error.matches(gtk::DialogError::Dismissed) || error.matches(gtk::DialogError::Cancelled) => {
-                        if let Some(fence) = &chooser_fence { fence.cancel(); }
-                        done(close_protocol::SaveOutcome::Cancelled);
-                    }
-                    Err(_) => {
-                        if let Some(fence) = &chooser_fence { fence.cancel(); }
                         done(close_protocol::SaveOutcome::Failed);
                     }
+                },
+                Err(error)
+                    if error.matches(gtk::DialogError::Dismissed)
+                        || error.matches(gtk::DialogError::Cancelled) =>
+                {
+                    if let Some(fence) = &chooser_fence {
+                        fence.cancel();
+                    }
+                    done(close_protocol::SaveOutcome::Cancelled);
                 }
-            },
-        );
+                Err(_) => {
+                    if let Some(fence) = &chooser_fence {
+                        fence.cancel();
+                    }
+                    done(close_protocol::SaveOutcome::Failed);
+                }
+            }
+        });
     }
     #[cfg(debug_assertions)]
     fn save_to(self: &Rc<Self>, doc: Rc<Document>, target: SaveTarget) {
-        self.save_to_done(doc,target,Box::new(|_|{}));
+        self.save_to_done(doc, target, Box::new(|_| {}));
     }
     #[cfg(debug_assertions)]
-    fn save_to_done(self: &Rc<Self>, doc: Rc<Document>, target: SaveTarget, done: close_protocol::SaveCompletion) {
+    fn save_to_done(
+        self: &Rc<Self>,
+        doc: Rc<Document>,
+        target: SaveTarget,
+        done: close_protocol::SaveCompletion,
+    ) {
         self.save_to_done_owned(doc, target, None, done);
     }
-    fn save_to_done_owned(self: &Rc<Self>, doc: Rc<Document>, target: SaveTarget,
-        ticket: Option<Rc<close_protocol::Ticket>>, done: close_protocol::SaveCompletion) {
+    fn save_to_done_owned(
+        self: &Rc<Self>,
+        doc: Rc<Document>,
+        target: SaveTarget,
+        ticket: Option<Rc<close_protocol::Ticket>>,
+        done: close_protocol::SaveCompletion,
+    ) {
         if !git_pull::write_allowed(self) {
             if ticket.is_none() {
-                if let Some(fence) = rich_editor::remember_save_fence(&doc) { fence.cancel(); }
+                if let Some(fence) = rich_editor::remember_save_fence(&doc) {
+                    fence.cancel();
+                }
             }
             done(close_protocol::SaveOutcome::Failed);
             return;
@@ -1350,19 +1512,28 @@ impl Ui {
         let weak = Rc::downgrade(self);
         glib::timeout_add_local(Duration::from_millis(20), move || {
             let Some(ui) = weak.upgrade() else {
-                if let Some(done) = done.take() { done(close_protocol::SaveOutcome::Stale); }
+                if let Some(done) = done.take() {
+                    done(close_protocol::SaveOutcome::Stale);
+                }
                 return glib::ControlFlow::Break;
             };
             match rx.try_recv() {
                 Ok(Ok((snapshot, saved_text))) => {
                     let rich = if source_text != saved_text
                         && doc.revision.get() == save_revision
-                        && buffer_text(&doc.buffer) == source_text {
+                        && buffer_text(&doc.buffer) == source_text
+                    {
                         rich_editor::save_as::detach(&ui, &doc)
-                    } else { None };
+                    } else {
+                        None
+                    };
                     let adopted = line_endings::complete(
-                        &doc, &source_text, &saved_text, save_revision,
-                        chosen_ending, pending_ending,
+                        &doc,
+                        &source_text,
+                        &saved_text,
+                        save_revision,
+                        chosen_ending,
+                        pending_ending,
                     );
                     // Während des Speicherns darf weiter getippt werden; nur der gespeicherte Stand wird zur Basis.
                     if doc.snapshot.borrow().is_none() {
@@ -1401,15 +1572,27 @@ impl Ui {
                         let completed = Box::new(move |outcome| {
                             done(outcome);
                             if !ticket_owned {
-                                if let Some(fence) = fence { fence.cancel(); }
+                                if let Some(fence) = fence {
+                                    fence.cancel();
+                                }
                             }
                         });
-                        line_endings::finish_save(&ui, &doc, save_revision, adopted, rebuilt, ticket.clone(), completed);
+                        line_endings::finish_save(
+                            &ui,
+                            &doc,
+                            save_revision,
+                            adopted,
+                            rebuilt,
+                            ticket.clone(),
+                            completed,
+                        );
                     }
                     glib::ControlFlow::Break
                 }
                 Ok(Err(error)) => {
-                    if let Some(fence) = &held_save_fence { fence.cancel(); }
+                    if let Some(fence) = &held_save_fence {
+                        fence.cancel();
+                    }
                     doc.saving.set(false);
                     ui.refresh_save();
                     let mut message = error.message(ui.lang);
@@ -1426,19 +1609,25 @@ impl Ui {
                         }
                     }
                     ui.status.set_text(&message);
-                    if let Some(done) = done.take() { done(close_protocol::SaveOutcome::Failed); }
+                    if let Some(done) = done.take() {
+                        done(close_protocol::SaveOutcome::Failed);
+                    }
                     glib::ControlFlow::Break
                 }
                 Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
                 Err(_) => {
-                    if let Some(fence) = &held_save_fence { fence.cancel(); }
+                    if let Some(fence) = &held_save_fence {
+                        fence.cancel();
+                    }
                     doc.saving.set(false);
                     ui.refresh_save();
                     ui.status.set_text(ui.lang.text(
                         "Speichern wurde unerwartet beendet.",
                         "Saving ended unexpectedly.",
                     ));
-                    if let Some(done) = done.take() { done(close_protocol::SaveOutcome::Failed); }
+                    if let Some(done) = done.take() {
+                        done(close_protocol::SaveOutcome::Failed);
+                    }
                     glib::ControlFlow::Break
                 }
             }
@@ -1450,7 +1639,6 @@ impl Ui {
         }
         close_protocol::window_close(self)
     }
-
 }
 fn error_text(lang: Language, error: &fastra_core::Error) -> String {
     let message = match error {
@@ -1540,10 +1728,12 @@ fn buffer_text(buffer: &impl IsA<gtk::TextBuffer>) -> String {
     buffer.text(&start, &end, true).into()
 }
 fn editor(buffer: &sourceview5::Buffer) -> sourceview5::View {
-    configure_editor(sourceview5::View::with_buffer(buffer),buffer)
+    configure_editor(sourceview5::View::with_buffer(buffer), buffer)
 }
-fn source_editor(buffer:&sourceview5::Buffer)->sourceview5::View{configure_editor(source_panes::source_view(buffer),buffer)}
-fn configure_editor(view:sourceview5::View,buffer:&sourceview5::Buffer)->sourceview5::View{
+fn source_editor(buffer: &sourceview5::Buffer) -> sourceview5::View {
+    configure_editor(source_panes::source_view(buffer), buffer)
+}
+fn configure_editor(view: sourceview5::View, buffer: &sourceview5::Buffer) -> sourceview5::View {
     view.add_css_class("fastra-document");
     view.set_monospace(true);
     source_appearance::install(&view, buffer);
@@ -1567,7 +1757,12 @@ fn scroll(widget: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
         .min_content_height(100)
         .build()
 }
+#[cfg(debug_assertions)]
 fn build(app: &gtk::Application) -> Rc<Ui> {
+    build_window(app, None)
+}
+
+fn build_window(app: &gtk::Application, initial: Option<desktop_open::InitialDocument>) -> Rc<Ui> {
     let lang = Language::from_environment();
     let default_height = gtk::gdk::Display::default()
         .and_then(|display| display.monitors().item(0))
@@ -1581,7 +1776,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         .default_width(1180)
         .default_height(default_height)
         .build();
-    window.set_size_request(760, 700);
+    window.set_size_request(crate::MIN_WINDOW_WIDTH, 700);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
     root.set_margin_top(12);
     root.set_margin_bottom(12);
@@ -1620,9 +1815,24 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     let git_tool = gtk::Button::with_label(lang.text("Git …", "Git …"));
     git_tool.set_visible(false);
     let diff_tool = gtk::Button::with_label(lang.text("Dateien vergleichen …", "Compare files …"));
-    diff_tool.set_tooltip_text(Some(lang.text("Dateien vergleichen (Ctrl+Alt+Shift+D)", "Compare files (Ctrl+Alt+Shift+D)")));
-    let saved_diff_tool = gtk::Button::with_label(lang.text("Mit gespeicherter Fassung vergleichen", "Compare Against Saved Version"));
-    saved_diff_tool.set_tooltip_text(Some(lang.text("Vergleicht den ungespeicherten Editor-Inhalt mit dem gespeicherten Stand der Datei.", "Compares the unsaved editor content with the saved state of the file.")));
+    #[cfg(windows)]
+    diff_tool.set_tooltip_text(Some(lang.text(
+        "Dateien vergleichen (Ctrl+Shift+D)",
+        "Compare files (Ctrl+Shift+D)",
+    )));
+    #[cfg(unix)]
+    diff_tool.set_tooltip_text(Some(lang.text(
+        "Dateien vergleichen (Ctrl+Alt+Shift+D)",
+        "Compare files (Ctrl+Alt+Shift+D)",
+    )));
+    let saved_diff_tool = gtk::Button::with_label(lang.text(
+        "Mit gespeicherter Fassung vergleichen",
+        "Compare Against Saved Version",
+    ));
+    saved_diff_tool.set_tooltip_text(Some(lang.text(
+        "Vergleicht den ungespeicherten Editor-Inhalt mit dem gespeicherten Stand der Datei.",
+        "Compares the unsaved editor content with the saved state of the file.",
+    )));
     saved_diff_tool.set_sensitive(false);
     let folder_compare_tool =
         gtk::Button::with_label(lang.text("Ordner vergleichen …", "Compare folders …"));
@@ -1649,9 +1859,13 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         gtk::Button::with_label(lang.text("4D-Vervollständigung …", "4D completion …"));
     let four_d_macros_tool = gtk::Button::with_label(lang.text("4D-Makros …", "4D macros …"));
     let markdown_export_tool = gtk::Button::with_label(lang.text(
-        "Markdown als HTML exportieren …", "Export Markdown as HTML …",
+        "Markdown als HTML exportieren …",
+        "Export Markdown as HTML …",
     ));
-    let references_tool=gtk::Button::with_label(lang.text("Lokale Markdown-Verweise prüfen …","Check local Markdown references …"));
+    let references_tool = gtk::Button::with_label(lang.text(
+        "Lokale Markdown-Verweise prüfen …",
+        "Check local Markdown references …",
+    ));
     references_tool.set_widget_name("fastra-reference-check");
     let goto_tool =
         gtk::Button::with_label(lang.text("Zu Zeile/Spalte springen …", "Go to line/column …"));
@@ -1664,9 +1878,8 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         "Gespeicherte Codefrage öffnen …",
         "Open saved code question …",
     ));
-    let commit_review_tool = gtk::Button::with_label(lang.text(
-        "Commit-Review öffnen …", "Open Commit Review …",
-    ));
+    let commit_review_tool =
+        gtk::Button::with_label(lang.text("Commit-Review öffnen …", "Open Commit Review …"));
     let example_tool = gtk::Button::with_label(lang.text(
         "Transformation per Beispiel …",
         "Transformation by example …",
@@ -1727,7 +1940,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     );
     let notice = gtk::Label::new(Some(&format!(
         "Fastra {} · {notice_text}",
-        env!("CARGO_PKG_VERSION")
+        env!("FASTRA_PRODUCT_VERSION")
     )));
     notice.set_wrap(true);
     notice.set_xalign(0.);
@@ -1746,8 +1959,12 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         .hexpand(true)
         .placeholder_text(lang.text("Ersetzung", "Replacement"))
         .build();
-    find.update_property(&[gtk::accessible::Property::Label(lang.text("Suchen", "Find"))]);
-    replace.update_property(&[gtk::accessible::Property::Label(lang.text("Ersetzen", "Replace"))]);
+    find.update_property(&[gtk::accessible::Property::Label(
+        lang.text("Suchen", "Find"),
+    )]);
+    replace.update_property(&[gtk::accessible::Property::Label(
+        lang.text("Ersetzen", "Replace"),
+    )]);
     form.attach(
         &gtk::Label::new(Some(lang.text("Suchen", "Find"))),
         0,
@@ -1770,7 +1987,9 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         "Regex",
     ]);
     mode.set_selected(1);
-    mode.update_property(&[gtk::accessible::Property::Description(lang.text("Suchmodus", "Search mode"))]);
+    mode.update_property(&[gtk::accessible::Property::Description(
+        lang.text("Suchmodus", "Search mode"),
+    )]);
     form.attach(&mode, 2, 0, 1, 1);
     let case = gtk::CheckButton::with_label(lang.text("Groß-/Kleinschreibung", "Case sensitive"));
     let whole_word =
@@ -1805,7 +2024,9 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         lang.text("Aktuelle Auswahl", "Current selection"),
     ]);
     let scope_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    scope.update_property(&[gtk::accessible::Property::Description(lang.text("Suchbereich", "Search scope"))]);
+    scope.update_property(&[gtk::accessible::Property::Description(
+        lang.text("Suchbereich", "Search scope"),
+    )]);
     scope_row.append(&gtk::Label::new(Some(lang.text("Bereich", "Scope"))));
     scope_row.append(&scope);
     let patterns_button =
@@ -1932,7 +2153,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     let history = search_history::Menu::new(&ui);
     scope_row.append(&history.button);
     *ui.search_history.borrow_mut() = Some(history);
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_SEARCH_HISTORY_SELFTEST").is_some() {
         search_history::selftest(ui.clone());
     }
@@ -1943,8 +2164,12 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
                 .approval
                 .approvals()
                 .is_some_and(|rows| rows.iter().any(|row| !row.is_empty()));
-            ui.apply
-                .set_sensitive(valid && selected && ui.pending.borrow().is_some() && ui.active().is_some_and(|doc| !doc.source_edits_locked()));
+            ui.apply.set_sensitive(
+                valid
+                    && selected
+                    && ui.pending.borrow().is_some()
+                    && ui.active().is_some_and(|doc| !doc.source_edits_locked()),
+            );
         }
     }));
     let weak = Rc::downgrade(&ui);
@@ -1953,7 +2178,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
             pattern_view::show(&ui);
         }
     });
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_PATTERN_SELFTEST").is_some() {
         pattern_view::run_selftest(ui.clone());
     }
@@ -1965,20 +2190,36 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
             markdown::export::present(&ui);
         }
     });
-    let weak=Rc::downgrade(&ui);let popover=tools_popover.clone();
-    references_tool.connect_clicked(move |_| {popover.popdown();if let Some(ui)=weak.upgrade(){markdown::references::show(&ui);}});
+    let weak = Rc::downgrade(&ui);
+    let popover = tools_popover.clone();
+    references_tool.connect_clicked(move |_| {
+        popover.popdown();
+        if let Some(ui) = weak.upgrade() {
+            markdown::references::show(&ui);
+        }
+    });
     let weak = Rc::downgrade(&ui);
     let links = references_tool.downgrade();
     let export = markdown_export_tool.downgrade();
     glib::timeout_add_local(Duration::from_millis(200), move || {
-        let (Some(ui), Some(links), Some(export)) = (weak.upgrade(), links.upgrade(), export.upgrade()) else {
+        let (Some(ui), Some(links), Some(export)) =
+            (weak.upgrade(), links.upgrade(), export.upgrade())
+        else {
             return glib::ControlFlow::Break;
         };
-        let available = ui.active().is_some_and(|doc| markdown::references::view::supported(&doc));
+        let available = ui
+            .active()
+            .is_some_and(|doc| markdown::references::view::supported(&doc));
         links.set_sensitive(available);
         export.set_sensitive(available);
         glib::ControlFlow::Continue
     });
+    #[cfg(windows)]
+    {
+        toolbar.insert(&smart_paste::button(&ui), -1);
+        toolbar.insert(&parity::menu(&ui), -1);
+        toolbar.insert(&parity::about_button(&ui), -1);
+    }
     toolbar.insert(&operations::menu(&ui), -1);
     toolbar.insert(&print_view::menu(&ui), -1);
     let folder_button =
@@ -2100,11 +2341,15 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     let popover = tools_popover.clone();
     saved_diff_tool.connect_clicked(move |_| {
         popover.popdown();
-        if let Some(ui) = weak.upgrade() { let _ = diff_view::open_saved(&ui); }
+        if let Some(ui) = weak.upgrade() {
+            let _ = diff_view::open_saved(&ui);
+        }
     });
     let weak = Rc::downgrade(&ui);
     tools_popover.connect_show(move |_| {
-        if let Some(ui) = weak.upgrade() { tab_comparison::refresh_saved(&ui); }
+        if let Some(ui) = weak.upgrade() {
+            tab_comparison::refresh_saved(&ui);
+        }
     });
     let weak = Rc::downgrade(&ui);
     let popover = tools_popover.clone();
@@ -2169,7 +2414,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
             ui.open()
         }
     });
-    save_as::install(&ui,&toolbar);
+    save_as::install(&ui, &toolbar);
     let weak = Rc::downgrade(&ui);
     ui.save.connect_clicked(move |_| {
         if let Some(ui) = weak.upgrade() {
@@ -2247,7 +2492,13 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     let weak = Rc::downgrade(&ui);
     ui.scope.connect_selected_notify(move |scope| {
         if let Some(ui) = weak.upgrade() {
-            if scope.selected() == 4 { if !search_selection::available(&ui) { search_selection::capture(&ui); } } else if scope.selected() == 0 { ui.search_selection.borrow_mut().take(); }
+            if scope.selected() == 4 {
+                if !search_selection::available(&ui) {
+                    search_selection::capture(&ui);
+                }
+            } else if scope.selected() == 0 {
+                ui.search_selection.borrow_mut().take();
+            }
             search_selection::refresh(&ui);
             search_live::changed(&ui);
         }
@@ -2276,40 +2527,77 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         }
     });
 
-    ui.add_welcome();
+    match initial {
+        Some((path, Ok(loaded))) => {
+            ui.display_loaded_path(path, loaded, None);
+        }
+        Some((_, Err(error))) => {
+            ui.add_welcome();
+            ui.status.set_text(&format!(
+                "{}: {}",
+                ui.lang.text("Datei nicht geöffnet", "File not opened"),
+                error.message(ui.lang.0)
+            ));
+        }
+        None => ui.add_welcome(),
+    }
     ui.invalidate();
     chrome::mount(&ui, &toolbar, &document_search, &form, &search);
     go_to_target::install_window(&ui);
     tab_comparison::install_keys(&ui, &ui.window);
     ui.window.present();
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_FOLDING_SELFTEST").is_some() { folding::run_selftest(ui.clone()); }
+    if std::env::var_os("FASTRA_FOLDING_SELFTEST").is_some() {
+        folding::run_selftest(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_REFERENCES_SELFTEST").is_some() { markdown::references::selftest::run(ui.clone()); }
+    if std::env::var_os("FASTRA_REFERENCES_SELFTEST").is_some() {
+        markdown::references::selftest::run(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_FONTS_SELFTEST").is_some() { fonts::selftest::run(ui.clone()); }
+    if std::env::var_os("FASTRA_FONTS_SELFTEST").is_some() {
+        fonts::selftest::run(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_SEARCH_SELECTION_SELFTEST").is_some(){search_selection::selftest::run(ui.clone());}
+    if std::env::var_os("FASTRA_SEARCH_SELECTION_SELFTEST").is_some() {
+        search_selection::selftest::run(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_FOLDER_READONLY_SELFTEST").is_some() { folder::readonly_test::start(ui.clone()); }
+    if std::env::var_os("FASTRA_FOLDER_READONLY_SELFTEST").is_some() {
+        folder::readonly_test::start(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_TEMPLATE_MENU_SELFTEST").is_some() { template_menu::selftest::run(ui.clone()); }
+    if std::env::var_os("FASTRA_TEMPLATE_MENU_SELFTEST").is_some() {
+        template_menu::selftest::run(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_SEARCH_SOURCES_SELFTEST").is_some(){search_sources::selftest::run(ui.clone());}
+    if std::env::var_os("FASTRA_SEARCH_SOURCES_SELFTEST").is_some() {
+        search_sources::selftest::run(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_INLINE_PREVIEW_SELFTEST").is_some(){approval::search::inline_test::run(ui.clone());}
+    if std::env::var_os("FASTRA_INLINE_PREVIEW_SELFTEST").is_some() {
+        approval::search::inline_test::run(ui.clone());
+    }
+    #[cfg(all(debug_assertions, unix))]
+    if std::env::var_os("FASTRA_SEARCH_GROUPS_SELFTEST").is_some() {
+        approval::search::group_test::run(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_SEARCH_GROUPS_SELFTEST").is_some(){approval::search::group_test::run(ui.clone());}
+    if std::env::var_os("FASTRA_SINGLE_REPLACE_SELFTEST").is_some() {
+        single_replace::selftest::run(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_SINGLE_REPLACE_SELFTEST").is_some() {single_replace::selftest::run(ui.clone());}
-    #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_SEARCH_DETAIL_SELFTEST").is_some() {search_live::detail_test::run(ui.clone());}
-    #[cfg(debug_assertions)]
+    if std::env::var_os("FASTRA_SEARCH_DETAIL_SELFTEST").is_some() {
+        search_live::detail_test::run(ui.clone());
+    }
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_SEARCH_LIVE_SELFTEST").is_some() {
         search_live::selftest::run(ui.clone());
     }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_SETTINGS_FORM_SELFTEST").is_some() { editor_options::settings_form::run_selftest(ui.clone()); }
+    if std::env::var_os("FASTRA_SETTINGS_FORM_SELFTEST").is_some() {
+        editor_options::settings_form::run_selftest(ui.clone());
+    }
     #[cfg(debug_assertions)]
     if std::env::var_os("FASTRA_CHROME_SELFTEST").is_some() {
         chrome::selftest::run(ui.clone());
@@ -2343,27 +2631,46 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
             std::env::var_os("FASTRA_DESKTOP_SMOKE").is_some(),
         );
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_FOLDER_COMPARE_SELFTEST").is_some() {
         folder_compare::run_selftest(ui.clone());
     }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_SOURCE_APPEARANCE_SELFTEST").is_some() { source_appearance::selftest::run(ui.clone()); }
+    if std::env::var_os("FASTRA_SOURCE_APPEARANCE_SELFTEST").is_some() {
+        source_appearance::selftest::run(ui.clone());
+    }
+    #[cfg(all(debug_assertions, unix))]
+    if std::env::var_os("FASTRA_SPLIT_GATE_SELFTEST").is_some() {
+        source_panes::run(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_SPLIT_GATE_SELFTEST").is_some() { source_panes::run(ui.clone()); }
-    #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_SOURCE_SIZE_PROBE").is_some(){source_size_probe::run(ui.clone());}
-    #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_LINEAR_PASTE_SELFTEST").is_some() { if std::env::var("FASTRA_LINEAR_PASTE_CASE").unwrap_or_default().starts_with("primary-") { primary_paste_gui_test::run(ui.clone()); } else { linear_paste_gui_test::run(ui.clone()); } }
+    if std::env::var_os("FASTRA_SOURCE_SIZE_PROBE").is_some() {
+        source_size_probe::run(ui.clone());
+    }
+    #[cfg(all(debug_assertions, unix))]
+    if std::env::var_os("FASTRA_LINEAR_PASTE_SELFTEST").is_some() {
+        if std::env::var("FASTRA_LINEAR_PASTE_CASE")
+            .unwrap_or_default()
+            .starts_with("primary-")
+        {
+            primary_paste_gui_test::run(ui.clone());
+        } else {
+            linear_paste_gui_test::run(ui.clone());
+        }
+    }
     #[cfg(debug_assertions)]
     if std::env::var_os("FASTRA_EOL_SELFTEST").is_some() {
         line_endings::selftest(ui.clone());
     }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_READING_FONT_SELFTEST").is_some() { editor_options::reading_font::run_selftest(ui.clone()); }
+    if std::env::var_os("FASTRA_READING_FONT_SELFTEST").is_some() {
+        editor_options::reading_font::run_selftest(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_SOURCE_FONT_SELFTEST").is_some() { editor_options::font::run_selftest(ui.clone()); }
-    #[cfg(debug_assertions)]
+    if std::env::var_os("FASTRA_SOURCE_FONT_SELFTEST").is_some() {
+        editor_options::font::run_selftest(ui.clone());
+    }
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_OPTIONS_SELFTEST").is_some() {
         editor_options::run_selftest(ui.clone());
     }
@@ -2376,14 +2683,22 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         rich_editor::run_selftest(ui.clone());
     }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_SAVE_AS_SELFTEST").is_some(){rich_editor::save_as::run_selftest(ui.clone());}
+    if std::env::var_os("FASTRA_SAVE_AS_SELFTEST").is_some() {
+        rich_editor::save_as::run_selftest(ui.clone());
+    }
     four_d_macros::install(&ui);
-    #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_FILE_MANAGER_SELFTEST").is_some() { file_manager::selftest(ui.clone()); }
+    #[cfg(all(debug_assertions, unix))]
+    if std::env::var_os("FASTRA_FILE_MANAGER_SELFTEST").is_some() {
+        file_manager::selftest(ui.clone());
+    }
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(&ui);
     keys.connect_key_pressed(move |_, key, _, modifiers| {
+        #[cfg(windows)]
+        if editor_shortcuts::alt_graph(modifiers) {
+            return glib::Propagation::Proceed;
+        }
         if !modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
             return glib::Propagation::Proceed;
         }
@@ -2393,11 +2708,18 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         let Some(ui) = weak.upgrade() else {
             return glib::Propagation::Proceed;
         };
-        if matches!(key,gtk::gdk::Key::m|gtk::gdk::Key::M) && modifiers.contains(gtk::gdk::ModifierType::CONTROL_MASK|gtk::gdk::ModifierType::SHIFT_MASK|gtk::gdk::ModifierType::ALT_MASK) && !modifiers.intersects(gtk::gdk::ModifierType::SUPER_MASK|gtk::gdk::ModifierType::META_MASK|gtk::gdk::ModifierType::HYPER_MASK) {
-            return if editor_options::markdown_mode::toggle_document(&ui){glib::Propagation::Stop}else{glib::Propagation::Proceed};
+        if matches!(key, gtk::gdk::Key::m | gtk::gdk::Key::M)
+            && editor_shortcuts::shifted(modifiers, true)
+        {
+            return if editor_options::markdown_mode::toggle_document(&ui) {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            };
         }
         if key.to_lower() == gtk::gdk::Key::h
-            && modifiers & gtk::accelerator_get_default_mod_mask() == gtk::gdk::ModifierType::CONTROL_MASK
+            && modifiers & gtk::accelerator_get_default_mod_mask()
+                == gtk::gdk::ModifierType::CONTROL_MASK
             && project_view::toggle_hidden(&ui)
         {
             return glib::Propagation::Stop;
@@ -2406,17 +2728,44 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
             application_lifecycle::request_quit();
             return glib::Propagation::Stop;
         }
-        if matches!(key,gtk::gdk::Key::s|gtk::gdk::Key::S) && modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK) && !modifiers.intersects(gtk::gdk::ModifierType::ALT_MASK|gtk::gdk::ModifierType::SUPER_MASK) {
-            save_as::request(&ui,Box::new(|_|{}));return glib::Propagation::Stop;
+        if matches!(key, gtk::gdk::Key::s | gtk::gdk::Key::S)
+            && modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK)
+            && !modifiers
+                .intersects(gtk::gdk::ModifierType::ALT_MASK | gtk::gdk::ModifierType::SUPER_MASK)
+        {
+            save_as::request(&ui, Box::new(|_| {}));
+            return glib::Propagation::Stop;
         }
         if matches!(key, gtk::gdk::Key::g | gtk::gdk::Key::G) {
-            if let Some(editor) = ui.active().and_then(|doc| doc.rich.borrow().clone()) { editor.find_next(modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK)); return glib::Propagation::Stop; }
+            if let Some(editor) = ui.active().and_then(|doc| doc.rich.borrow().clone()) {
+                editor.find_next(modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK));
+                return glib::Propagation::Stop;
+            }
         }
         if matches!(key, gtk::gdk::Key::o | gtk::gdk::Key::O)
             && modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK)
         {
             chrome::choose_project(&ui);
             return glib::Propagation::Stop;
+        }
+        #[cfg(windows)]
+        {
+            use gtk::gdk::{Key, ModifierType as M};
+            if key.to_lower() == Key::v && editor_shortcuts::shifted(modifiers, false) {
+                if smart_paste::paste_from_keyboard(&ui) {
+                    return glib::Propagation::Stop;
+                }
+            }
+            if key.to_lower() == Key::b
+                && modifiers & gtk::accelerator_get_default_mod_mask() == M::CONTROL_MASK
+                && parity::select_brackets(&ui)
+            {
+                return glib::Propagation::Stop;
+            }
+        }
+        #[cfg(windows)]
+        if markdown_inline::handles_shift_shortcut(&ui, key, modifiers) {
+            return glib::Propagation::Proceed;
         }
         match editor_shortcuts::command(key) {
             Some(editor_shortcuts::Command::Open) => ui.open(),
@@ -2425,12 +2774,14 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
             Some(editor_shortcuts::Command::Print) => print_view::print_visible(&ui),
             Some(editor_shortcuts::Command::CloseWindow) => ui.window.close(),
             Some(editor_shortcuts::Command::CloseTab) => tab_close::active(&ui),
-            Some(editor_shortcuts::Command::NewTab) => {
-                ui.new_document()
-            }
+            Some(editor_shortcuts::Command::NewTab) => ui.new_document(),
             Some(editor_shortcuts::Command::Find) => {
-                if let Some(editor) = ui.active().and_then(|doc| doc.rich.borrow().clone()) { editor.show_find(); }
-                else { chrome::find(&ui); ui.find.grab_focus(); }
+                if let Some(editor) = ui.active().and_then(|doc| doc.rich.borrow().clone()) {
+                    editor.show_find();
+                } else {
+                    chrome::find(&ui);
+                    ui.find.grab_focus();
+                }
             }
             Some(editor_shortcuts::Command::Search) => {
                 chrome::show_search(&ui);
@@ -2453,29 +2804,35 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
             .map_or(glib::Propagation::Proceed, |ui| ui.confirm_close())
     });
     *ui.session.borrow_mut() = Some(session::attach(&ui));
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_TAB_CLOSE_SELFTEST").is_some() {
         tab_close::selftest(ui.clone());
     }
-    #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_GIT_COMMIT_SELFTEST").is_some() {git_commit::selftest(ui.clone());}
-    #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_GIT_PULL_SELFTEST").is_some() { git_pull::selftest(ui.clone()); }
-    #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_GIT_SWITCH_SELFTEST").is_some() { git_switch::selftest(ui.clone()); }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
+    if std::env::var_os("FASTRA_GIT_COMMIT_SELFTEST").is_some() {
+        git_commit::selftest(ui.clone());
+    }
+    #[cfg(all(debug_assertions, unix))]
+    if std::env::var_os("FASTRA_GIT_PULL_SELFTEST").is_some() {
+        git_pull::selftest(ui.clone());
+    }
+    #[cfg(all(debug_assertions, unix))]
+    if std::env::var_os("FASTRA_GIT_SWITCH_SELFTEST").is_some() {
+        git_switch::selftest(ui.clone());
+    }
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_GIT_BRANCHES_SELFTEST").is_some() {
         git_branches::selftest(ui.clone());
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_GIT_PUSH_SELFTEST").is_some() {
         git_push::selftest(ui.clone());
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_GIT_FETCH_SELFTEST").is_some() {
         git_fetch::selftest(ui.clone());
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_GIT_HISTORY_SELFTEST").is_some() {
         git_history_view::selftest(ui.clone());
     }
@@ -2487,7 +2844,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     if std::env::var_os("FASTRA_EXAMPLE_SELFTEST").is_some() {
         example_view::selftest(ui.clone());
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_TARGET_SELFTEST").is_some() {
         go_to_target::selftest::start(ui.clone());
     }
@@ -2499,11 +2856,11 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     if std::env::var_os("FASTRA_HEX_ROUTES_SELFTEST").is_some() {
         hex_editor::routes_selftest(ui.clone());
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_RECENT_PROJECTS_SELFTEST").is_some() {
         project_view::recent_selftest(ui.clone());
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_HEX_SELFTEST").is_some() {
         hex_editor::selftest(ui.clone());
     }
@@ -2519,7 +2876,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     if std::env::var_os("FASTRA_4D_MACRO_SHELL_SELFTEST").is_some() {
         four_d_macros::shell_selftest(ui.clone());
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_4D_MACRO_RUNTIME_SELFTEST").is_some() {
         four_d_macros::runtime_selftest(ui.clone());
     }
@@ -2535,15 +2892,15 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     if std::env::var_os("FASTRA_XPATH_SELFTEST").is_some() {
         xpath_view::selftest(ui.clone());
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_PROJECT_SCOPE_SELFTEST").is_some() {
         project_view::scope_selftest(ui.clone());
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if let Ok(mode) = std::env::var("FASTRA_SESSION_SELFTEST") {
         session::selftest(ui.clone(), &mode);
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if let Ok(tool) = std::env::var("FASTRA_TOOL_SELFTEST") {
         if tool == "menu" {
             git_view::menu_test(
@@ -2555,7 +2912,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
             git_view::selftest(ui.clone(), &tool);
         }
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if let Ok(mode) = std::env::var("FASTRA_PROJECT_SELFTEST") {
         if mode == "project" {
             project_view::selftest(ui.clone());
@@ -2587,7 +2944,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     if std::env::var_os("FASTRA_EXTENDED_TEXT_SELFTEST").is_some() {
         workflow_view::run_extended_selftest(ui.clone());
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_TITLECASE_SELFTEST").is_some() {
         workflow_view::run_titlecase_selftest(ui.clone());
     }
@@ -2599,7 +2956,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     if std::env::var_os("FASTRA_WORKFLOW_SELFTEST").is_some() {
         workflow_view::run_selftest(ui.clone());
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_SELECTION_SELFTEST").is_some() {
         selection_selftest::run(ui.clone());
     }
@@ -2608,9 +2965,13 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         selftest::run(ui.clone(), search);
     }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_PREVIEW_LINKS_SELFTEST").is_some() { markdown::external_links_gui_test::start(ui.clone()); }
+    if std::env::var_os("FASTRA_PREVIEW_LINKS_SELFTEST").is_some() {
+        markdown::external_links_gui_test::start(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_CODE_COPY_SELFTEST").is_some() { markdown::code_copy::selftest(ui.clone()); }
+    if std::env::var_os("FASTRA_CODE_COPY_SELFTEST").is_some() {
+        markdown::code_copy::selftest(ui.clone());
+    }
     #[cfg(debug_assertions)]
     if std::env::var_os("FASTRA_NAVIGATION_SELFTEST").is_some() {
         markdown_navigation::selftest(ui.clone());
@@ -2639,7 +3000,7 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         ui.case.set_active(true);
         folder::open(&ui);
     }
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_DESKTOP_OPEN_SELFTEST").is_some() {
         desktop_open::run(ui.clone());
     }
@@ -2648,13 +3009,21 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
         document_view::run_selftest(ui.clone());
     }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_APPEARANCE_SELFTEST").is_some() { editor_options::appearance::run_selftest(ui.clone()); }
+    if std::env::var_os("FASTRA_APPEARANCE_SELFTEST").is_some() {
+        editor_options::appearance::run_selftest(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_MARKDOWN_PREVIEW_SELFTEST").is_some() { editor_options::markdown_preview::run_selftest(ui.clone()); }
+    if std::env::var_os("FASTRA_MARKDOWN_PREVIEW_SELFTEST").is_some() {
+        editor_options::markdown_preview::run_selftest(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_MARKDOWN_MODE_SELFTEST").is_some() { editor_options::markdown_mode::run_selftest(ui.clone()); }
+    if std::env::var_os("FASTRA_MARKDOWN_MODE_SELFTEST").is_some() {
+        editor_options::markdown_mode::run_selftest(ui.clone());
+    }
     #[cfg(debug_assertions)]
-    if std::env::var_os("FASTRA_ZOOM_SELFTEST").is_some() { editor_options::zoom::run_selftest(ui.clone()); }
+    if std::env::var_os("FASTRA_ZOOM_SELFTEST").is_some() {
+        editor_options::zoom::run_selftest(ui.clone());
+    }
     #[cfg(debug_assertions)]
     if std::env::var_os("FASTRA_LOCAL_CONTROL_SELFTEST").is_some() {
         local_control::selftest(ui.clone());
@@ -2669,8 +3038,29 @@ fn build(app: &gtk::Application) -> Rc<Ui> {
     }
     ui
 }
+const MIN_WINDOW_WIDTH: i32 = 380;
+
 fn main() {
-    if let Some(code) = folding::worker_entry() { std::process::exit(code); }
+    #[cfg(windows)]
+    if let Some(code) = viewer::worker_entry() {
+        std::process::exit(code);
+    }
+    #[cfg(windows)]
+    match std::env::args_os()
+        .nth(1)
+        .and_then(|flag| flag.into_string().ok())
+        .as_deref()
+    {
+        Some("--version") => windows_native::attach_parent_console(),
+        Some("--selftest") => {
+            windows_native::attach_parent_console();
+            std::process::exit(windows_native::selftest());
+        }
+        _ => (),
+    }
+    if let Some(code) = folding::worker_entry() {
+        std::process::exit(code);
+    }
     if let Err(error) = fastra_io::initialize_runtime_policy() {
         eprintln!("Fastra: {error}");
         std::process::exit(2);
@@ -2681,7 +3071,9 @@ fn main() {
         eprintln!("Fastra: Die optionale Laufzeit benötigt ihren gültigen Hostkanal. / The optional runtime requires its valid host channel.");
         std::process::exit(2);
     }
-    if let Some(code)=fastra_git::commit_hook_entry(){std::process::exit(code);}
+    if let Some(code) = fastra_git::commit_hook_entry() {
+        std::process::exit(code);
+    }
     if let Some(code) = four_d_macro_runtime::worker_entry() {
         std::process::exit(code);
     }
@@ -2692,20 +3084,42 @@ fn main() {
         .nth(1)
         .is_some_and(|arg| arg == "--version")
     {
-        println!("Fastra {}", env!("CARGO_PKG_VERSION"));
+        println!("Fastra {}", env!("FASTRA_PRODUCT_VERSION"));
         return;
     }
+    #[cfg(windows)]
+    match application_lifecycle::windows_instance() {
+        Ok(application_lifecycle::ForwardOutcome::Primary) => {}
+        Ok(application_lifecycle::ForwardOutcome::Forwarded(code)) => {
+            std::process::exit(code.get().into());
+        }
+        Err(error) => {
+            windows_native::attach_parent_console();
+            eprintln!("Fastra: {error}");
+            std::process::exit(2);
+        }
+    }
+    #[cfg(windows)]
+    windows_native::init_dpi();
+    #[cfg(windows)]
+    let app_flags = gio::ApplicationFlags::NON_UNIQUE
+        | gio::ApplicationFlags::HANDLES_COMMAND_LINE
+        | gio::ApplicationFlags::HANDLES_OPEN;
+    #[cfg(not(windows))]
+    let app_flags = gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::HANDLES_OPEN;
     let app = gtk::Application::builder()
         .application_id(if std::env::var_os("FASTRA_NATIVE_RUNTIME").is_some() {
             fastra_io::local_control::transport::NATIVE_APPLICATION_ID
         } else {
             fastra_io::local_control::transport::SYSTEM_APPLICATION_ID
         })
-        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE | gio::ApplicationFlags::HANDLES_OPEN)
+        .flags(app_flags)
         .build();
     app.connect_startup(|app| {
         sourceview5::init();
         fonts::register();
+        #[cfg(windows)]
+        source_panes::native_preflight_ready();
         if std::env::var_os("FASTRA_NATIVE_RUNTIME").is_some()
             && !source_panes::native_preflight_ready()
         {
@@ -2716,16 +3130,19 @@ fn main() {
         local_control::start(app);
         external_diff::start(app);
     });
-    app.connect_shutdown(|_| { source_appearance::cleanup_schemes(); fonts::cleanup(); });
+    app.connect_shutdown(|_| {
+        source_appearance::cleanup_schemes();
+        fonts::cleanup();
+    });
     application_lifecycle::install(&app);
     std::process::exit(app.run().get().into());
 }
 mod application_lifecycle;
-mod fonts;
-mod close_protocol;
 mod asset_io;
+mod close_protocol;
 mod desktop_open;
 mod document_view;
+mod fonts;
 mod line_endings;
 mod loader;
 mod readonly_source;
@@ -2735,19 +3152,27 @@ mod rectangle_selftest;
 #[cfg(debug_assertions)]
 mod selftest;
 
+mod chrome;
 mod example_view;
 mod operations;
-mod chrome;
 mod updates;
 
 mod markdown;
+#[cfg(windows)]
+mod parity;
+mod platform;
 mod rich_editor;
+#[cfg(windows)]
+mod smart_paste;
+mod web;
+#[cfg(windows)]
+mod windows_native;
 
 mod folder;
 
 mod diff_view;
-mod external_diff;
 mod external_changes;
+mod external_diff;
 mod git_branches;
 mod git_commit;
 mod git_fetch;
@@ -2777,8 +3202,8 @@ mod recovery;
 
 mod session;
 
-mod markdown_navigation;
 mod go_to_target;
+mod markdown_navigation;
 
 mod workflow_view;
 
@@ -2797,7 +3222,7 @@ mod folder_compare;
 #[cfg(debug_assertions)]
 mod display_smoke;
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod selection_selftest;
 
 mod xpath_view;
@@ -2821,8 +3246,8 @@ mod git_history_view;
 mod search_history;
 
 mod tab_close;
-mod tab_comparison;
 mod tab_close_others;
+mod tab_comparison;
 
 mod save_as;
 
@@ -2836,20 +3261,21 @@ mod four_d_macros;
 
 mod local_control;
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod linear_paste_gui_test;
 
 mod linear_paste;
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod primary_paste_gui_test;
 
-mod source_panes;
 mod source_appearance;
+mod source_panes;
 
-#[cfg(debug_assertions)] mod source_size_probe;
+#[cfg(debug_assertions)]
+mod source_size_probe;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod native_runtime_paths;
 
 mod markdown_inline;

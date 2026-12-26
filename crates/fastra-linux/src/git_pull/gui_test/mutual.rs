@@ -1,5 +1,5 @@
 use super::*;
-use webkit6::prelude::*;
+use crate::web::ViewExt as _;
 fn widgets(widget: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
     out.push(widget.clone());
     let mut child = widget.first_child();
@@ -202,10 +202,7 @@ impl Case {
             0 => {
                 let Some(w) = window(
                     &self.ui,
-                    self.ui.lang.text(
-                        "Suchen & Ersetzen",
-                        "Search & Replace",
-                    ),
+                    self.ui.lang.text("Suchen & Ersetzen", "Search & Replace"),
                 ) else {
                     return false;
                 };
@@ -306,7 +303,7 @@ impl Case {
                         return false;
                     }
                     let done = self.evaluated.clone();
-                    rich.view.evaluate_javascript("const root=document.getElementById('fastra-visual'),range=document.createRange();range.selectNodeContents(root.lastElementChild);range.collapse(false);getSelection().removeAllRanges();getSelection().addRange(range);root.focus();true",None,None,None::<&gtk::gio::Cancellable>,move|result|{assert!(result.is_ok());done.set(true);});
+                    rich.view.evaluate_async("const root=document.getElementById('fastra-visual'),range=document.createRange();range.selectNodeContents(root.lastElementChild);range.collapse(false);getSelection().removeAllRanges();getSelection().addRange(range);root.focus();return true;", move |result| { assert!(result.is_ok()); done.set(true); });
                     *self.rich.borrow_mut() = Some(rich);
                     self.stage.set(51);
                     return false;

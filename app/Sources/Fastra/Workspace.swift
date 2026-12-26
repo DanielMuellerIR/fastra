@@ -657,6 +657,17 @@ private enum WorkspacePathOperationRegistry {
 }
 
 final class Workspace: ObservableObject {
+    // Die Rückmeldung gehört zum betroffenen Fenster. Negativtests können
+    // den genauen Grund prüfen, ohne Töne anderer Workspaces zu verändern.
+    enum Warning: Equatable {
+        case loadFailed(URL)
+        case reloadWithoutFile, reloadBlocked, reopenBlocked
+        case saveBlocked, nonTextSave, unavailableViewMode, trashBlocked, missingSelection
+        case moveBlocked, conflictResolutionUnavailable
+    }
+
+    var warningHandler: (Warning) -> Void = { _ in NSSound.beep() }
+
     struct FileTreeTrashOperation {
         fileprivate let id: UUID
         fileprivate let workspaces: [Workspace]
@@ -3017,7 +3028,7 @@ final class Workspace: ObservableObject {
         guard !tab.hexEditSession.isSaving,
               !tab.undoHistory.isPerformingAction,
               !fileMutationIsInFlight(for: url) else {
-            NSSound.beep()
+            warningHandler(.reopenBlocked)
             return
         }
         if target.hasUnsavedChanges {
@@ -3330,12 +3341,15 @@ final class Workspace: ObservableObject {
     func reloadTabFromDisk(id: UUID) -> Task<Void, Never>? {
         guard let idx = tabs.firstIndex(where: { $0.id == id }),
               let url = tabs[idx].url else {
-            NSSound.beep()   // unbenannter Tab → nichts zum Neu-Laden
+            warningHandler(.reloadWithoutFile)   // unbenannter Tab → nichts zum Neu-Laden
             return nil
         }
         guard !tabs[idx].hexEditSession.isSaving,
               !tabs[idx].undoHistory.isPerformingAction,
-              !fileMutationIsInFlight(for: url) else { NSSound.beep(); return nil }
+              !fileMutationIsInFlight(for: url) else {
+            warningHandler(.reloadBlocked)
+            return nil
+        }
         if visualMarkdownEditor?.tabID == id {
             visualMarkdownEditor?.invalidateForSourceReplacement()
         }
@@ -3351,14 +3365,14 @@ final class Workspace: ObservableObject {
     func reloadActiveTabFromDisk() {
         if synchronizeVisualMarkdownBefore({ self.reloadActiveTabFromDisk() }) { return }
         guard let idx = activeTabIndex, let url = tabs[idx].url else {
-            NSSound.beep()
+            warningHandler(.reloadWithoutFile)
             return
         }
         let tab = tabs[idx]
         guard !tab.hexEditSession.isSaving,
               !tab.undoHistory.isPerformingAction,
               !fileMutationIsInFlight(for: url) else {
-            NSSound.beep()
+            warningHandler(.reloadBlocked)
             return
         }
         if tab.hasUnsavedChanges {
@@ -3424,7 +3438,8 @@ final class Workspace: ObservableObject {
             return
         }
         guard isDir.boolValue else {
-            guard !url.pathExtension.isEmpty else {
+            // Reine Textdateien lassen sich ohne Abfrage des Importwerkzeugs öffnen.
+            guard !url.pathExtension.isEmpty, url.pathExtension.lowercased() != "txt" else {
                 openSource()
                 return
             }
@@ -3759,9 +3774,9 @@ final class Workspace: ObservableObject {
         // read-only — ⌘S tut nichts.
         if tabs[idx].gitKind != nil || tabs[idx].fileDiffRequest != nil
             || tabs[idx].readOnlyReason != nil { return }
-        guard !tabs[idx].hexEditSession.isSaving else { NSSound.beep(); return }
+        guard !tabs[idx].hexEditSession.isSaving else { warningHandler(.saveBlocked); return }
         guard !fileMutationIsInFlight(for: tabs[idx].url) else {
-            NSSound.beep()
+            warningHandler(.saveBlocked)
             return
         }
         if tabs[idx].hexEditSession.hasChanges {
@@ -3770,8 +3785,8 @@ final class Workspace: ObservableObject {
         }
         // Abschnitts- und Hex-Views halten absichtlich keinen vollständigen
         // editierbaren Buffer; Speichern wäre daher eine Trunkierungsgefahr.
-        guard tabs[idx].displayMode == .text else { NSSound.beep(); return }
-        guard !tabs[idx].isLoading else { NSSound.beep(); return }
+        guard tabs[idx].displayMode == .text else { warningHandler(.nonTextSave); return }
+        guard !tabs[idx].isLoading else { warningHandler(.saveBlocked); return }
         if let url = tabs[idx].url {
             _ = write(tab: tabs[idx], to: url)
         } else {
@@ -3792,7 +3807,7 @@ final class Workspace: ObservableObject {
         if tabs[idx].gitKind != nil || tabs[idx].fileDiffRequest != nil
             || tabs[idx].readOnlyReason != nil { return }
         guard !fileMutationIsInFlight(for: tabs[idx].url) else {
-            NSSound.beep()
+            warningHandler(.saveBlocked)
             return
         }
         let visibleMode = ViewModeRouting.effectiveMode(
@@ -3807,8 +3822,8 @@ final class Workspace: ObservableObject {
                 L10n.string("Die Hex-Ansicht kann noch nicht als neue Datei gespeichert werden. Wechsle bei Textdateien zur Textansicht oder bearbeite die geöffnete Datei über die Hex-Vorschau."))
             return
         }
-        guard tabs[idx].displayMode == .text else { NSSound.beep(); return }
-        guard !tabs[idx].isLoading else { NSSound.beep(); return }
+        guard tabs[idx].displayMode == .text else { warningHandler(.nonTextSave); return }
+        guard !tabs[idx].isLoading else { warningHandler(.saveBlocked); return }
         let panel = NSSavePanel()
         let stateCapture = SavePanelStateCapture()
         panel.delegate = stateCapture
@@ -4720,11 +4735,7 @@ final class Workspace: ObservableObject {
     func setViewMode(_ mode: EditorViewMode) {
         if synchronizeVisualMarkdownBefore({ self.setViewMode(mode) }) { return }
         guard let idx = activeTabIndex, availableViewModes.contains(mode) else {
-            NSSound.beep()
-            return
-        }
-        guard !tabs[idx].hexEditSession.hasChanges || mode == .hex else {
-            NSSound.beep()
+            warningHandler(.unavailableViewMode)
             return
         }
         tabs[idx].viewMode = mode
@@ -5461,7 +5472,7 @@ final class Workspace: ObservableObject {
         guard let token = WorkspacePathOperationRegistry.begin(
             paths: [source, destination]
         ) else {
-            NSSound.beep()
+            warningHandler(.moveBlocked)
             return nil
         }
         noteFileMutationChange(in: workspaces)
@@ -5509,7 +5520,7 @@ final class Workspace: ObservableObject {
             return nil
         }
         guard let token = WorkspacePathOperationRegistry.begin(paths: [source]) else {
-            NSSound.beep()
+            warningHandler(.trashBlocked)
             return nil
         }
         noteFileMutationChange(in: workspaces)
@@ -6711,11 +6722,11 @@ final class Workspace: ObservableObject {
     /// ohne sofort zu suchen. Keine Selektion → nichts tun (Beep).
     func useSelectionForFind() {
         guard let range = selectionRange, range.length > 0 else {
-            NSSound.beep()
+            warningHandler(.missingSelection)
             return
         }
         let ns = (activeTab?.content ?? "") as NSString
-        guard NSMaxRange(range) <= ns.length else { NSSound.beep(); return }
+        guard NSMaxRange(range) <= ns.length else { warningHandler(.missingSelection); return }
         findPattern = ns.substring(with: range)
     }
 
@@ -8265,6 +8276,10 @@ extension Workspace {
             if !snapshotBound { workspace.activeTabID = placeholder.id }
             return DocumentFileLoadPlaceholder(id: placeholder.id, documentID: placeholder.documentID,
                                                previousActiveTabID: previousActiveTabID)
+        }
+
+        func reportLoadFailure(at url: URL) {
+            workspace?.warningHandler(.loadFailed(url))
         }
 
         func discardPlaceholder(tabID: UUID, previousActiveTabID: UUID?) {

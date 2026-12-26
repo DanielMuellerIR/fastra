@@ -4,7 +4,8 @@ mod boot;
 mod controls;
 mod position;
 mod store;
-pub(crate) type WindowFactory = Rc<dyn Fn(&gtk::Application) -> Rc<Ui>>;
+pub(crate) type WindowFactory =
+    Rc<dyn Fn(&gtk::Application, Option<crate::desktop_open::InitialDocument>) -> Rc<Ui>>;
 type CaptureDone = Box<dyn FnOnce(bool)>;
 
 struct State {

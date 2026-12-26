@@ -1016,10 +1016,19 @@ struct MarkdownVisualTests {
         }
         let document = directory.appendingPathComponent("A/note.md")
         try "Text\n".write(to: document, atomically: true, encoding: .utf8)
-        let fixture = try await VisualImageReferenceFixture(directory: directory, editor: editor("Text\n", documentURL: document))
-        do { try await body(fixture) }
-        catch { await fixture.cleanUp(); throw error }
-        await fixture.cleanUp()
+        weak var remaining: VisualImageReferenceFixture?
+        do {
+            let fixture = try await VisualImageReferenceFixture(directory: directory, editor: editor("Text\n", documentURL: document))
+            remaining = fixture
+            // Reentrante Warnhandler greifen auf die Fixture selbst zu.
+            // Nach dem letzten Dateiabschluss muss der Workspace sie freigeben.
+            let originalWarning = fixture.workspace.saveSafetyWarningHandler
+            defer { fixture.workspace.saveSafetyWarningHandler = originalWarning }
+            do { try await body(fixture) }
+            catch { await fixture.cleanUp(); throw error }
+            await fixture.cleanUp()
+        }
+        #expect(remaining == nil, "Bildtest hält nach dem Abbau noch Fenster und WebKit-Ansicht fest")
     }
 
     @Test("Visuelles Bild-Undo endet bei fortgesetzten Fremdänderungen mit gebundenem Text, Warnung und Redo")
@@ -1222,6 +1231,8 @@ struct MarkdownVisualTests {
         var warnings = 0
         var newHold: MarkdownVisualCoordinator.ActionHold?
         workspace.tabs[0].isLoading = true
+        let originalWarning = workspace.saveSafetyWarningHandler
+        defer { workspace.saveSafetyWarningHandler = originalWarning }
         workspace.saveSafetyWarningHandler = { _, _ in
             warnings += 1
             guard warnings == 1 else { return }
@@ -1330,9 +1341,11 @@ struct MarkdownVisualTests {
             let lock = NSLock()
             var preparations = 0, fail = true
             var occupied: URL?, retained: URL?, removed: URL?
-            coordinator.imageRemovalHooks = .init(afterPreparingDirectory: { url in
+            // Auch die Undo-Historie speichert diesen Rückruf. Sie braucht
+            // nur die Haltepunkte, nicht das Fenster mit dem ganzen Editor.
+            coordinator.imageRemovalHooks = .init(afterPreparingDirectory: { [schedule = fixture.schedule] url in
                 let first = lock.withLock { preparations += 1; return preparations == 1 }
-                if !first { try fixture.schedule.hooks.afterPreparingDirectory?(url) }
+                if !first { try schedule.hooks.afterPreparingDirectory?(url) }
             }, afterClaim: { original, claim in
                 guard lock.withLock({ fail }) else { return }
                 if original.lastPathComponent == "2.png" || original.lastPathComponent == "4.png" {
@@ -5102,6 +5115,8 @@ struct MarkdownVisualTests {
         var warnings = 0
         let oldGeneration = coordinator.generation
         workspace.tabs[0].content = "Andere Modellbasis\n"
+        let previousWarningHandler = workspace.saveSafetyWarningHandler
+        defer { workspace.saveSafetyWarningHandler = previousWarningHandler }
         workspace.saveSafetyWarningHandler = { _, _ in
             warnings += 1
             guard warnings == 1 else { return }
@@ -5143,6 +5158,8 @@ struct MarkdownVisualTests {
         var completions: [Bool] = [], warnings = 0
         let oldGeneration = coordinator.generation
         workspace.tabs[0].content = "Andere Modellbasis\n"
+        let previousWarningHandler = workspace.saveSafetyWarningHandler
+        defer { workspace.saveSafetyWarningHandler = previousWarningHandler }
         workspace.saveSafetyWarningHandler = { _, _ in
             warnings += 1
             guard warnings == 1 else { return }
@@ -6235,6 +6252,8 @@ extension MarkdownVisualTests {
             if conflict == "targetLock" {
                 _ = try await fixture.web.evaluateJavaScript("window.__renamePrepared=0;window.__renameHolds=new Set();window.__renamePrepare=fastraVisual.prepareAction;window.__renameComplete=fastraVisual.completeAction;fastraVisual.prepareAction=function(...args){const result=window.__renamePrepare.apply(this,args);window.__renamePrepared++;window.__renameHolds.add(args[1]);return result;};fastraVisual.completeAction=function(...args){window.__renameComplete.apply(this,args);window.__renameHolds.delete(args[1]);};true;")
             }
+            var warnings: [Workspace.Warning] = []
+            workspace.warningHandler = { warnings.append($0) }
             workspace.renameFileTreeItem(at: source, to: "renamed.md") { renameCompletions += 1; renamed = $0 }
             #expect(renamed == nil && FileManager.default.fileExists(atPath: source.path))
             #expect(!workspace.fileMutationIsInFlight(for: source))
@@ -6265,6 +6284,7 @@ extension MarkdownVisualTests {
                 #expect(undone == true && fixture.warnings.isEmpty)
             } else { try #require(await waitUntil { renamed != nil && undone != nil }) }
             #expect(renameCompletions == 1)
+            #expect(warnings == (conflict == "targetLock" ? [.moveBlocked] : []))
             if case .success = renamed { Issue.record("Konflikt wurde trotzdem umbenannt") }
             #expect(workspace.tabs[0].url == source)
             #expect(try Data(contentsOf: source) == (conflict == "source" ? foreign : original))
@@ -6321,8 +6341,11 @@ extension MarkdownVisualTests {
         workspace.tabs = [tab]; workspace.activeTabID = tab.id
         var conflicts = 0
         workspace.fileTreeMoveConflictHandler = { _ in conflicts += 1 }
+        var warnings: [Workspace.Warning] = []
+        workspace.warningHandler = { warnings.append($0) }
         var outcomes: [Result<URL, Error>] = []
         workspace.renameFileTreeItem(at: source, to: "renamed.bin") { outcomes.append($0) }
+        #expect(warnings == (blocker == "registry" ? [.moveBlocked] : []))
         #expect(outcomes.count == 1 && conflicts == (blocker == "hex" ? 1 : 0))
         if case .failure(let error) = outcomes.first { #expect(error is CancellationError) }
         else { Issue.record("Vorhandene Sperre muss als abgebrochener Abschluss gemeldet werden") }
@@ -7091,11 +7114,14 @@ extension MarkdownVisualTests {
         try #require(workspace.tabs[idx].undoHistory.isPerformingAction)
 
         // Während undoHistory.isPerformingAction darf reloadTabFromDisk nicht sofort überschreiben.
+        var warnings: [Workspace.Warning] = []
+        workspace.warningHandler = { warnings.append($0) }
         #expect(workspace.reloadTabFromDisk(id: workspace.tabs[idx].id) == nil)
 
         try "Von Platte\n".write(to: file, atomically: true, encoding: .utf8)
         workspace.externalReloadConfirmHandler = { _ in true }
         workspace.reloadActiveTabFromDisk()
+        #expect(warnings == [.reloadBlocked])
         try #require(workspace.tabs[idx].content != "Von Platte\n")
 
         // Nach Abschluss des Undo wird der aufgeschobene Reload ausgeführt und leert Visual-SaveCheck/Diagnostics.

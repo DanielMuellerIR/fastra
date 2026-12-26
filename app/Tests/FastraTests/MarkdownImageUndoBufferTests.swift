@@ -255,7 +255,10 @@ struct MarkdownImageUndoBufferTests {
         #expect(workspace.textEditingIsAllowed(for: tab))
         let replacementView = TextView(string: "newword")
         replacementView.setUndoManager(history.manager(for: "newword"))
+        var rejectedRedos = 0
+        manager.fastraEmptyRedoHandler = { rejectedRedos += 1 }
         manager.redo()
+        #expect(rejectedRedos == 1)
         #expect(replacementView.string == "newword")
         manager.undo()
         #expect(replacementView.string == "word")

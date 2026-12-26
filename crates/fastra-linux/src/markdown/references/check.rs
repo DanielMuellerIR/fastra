@@ -6,13 +6,16 @@ use fastra_core::Cancellation;
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    os::{
-        fd::AsRawFd,
-        unix::{ffi::OsStrExt, fs::MetadataExt},
-    },
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
+
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(windows)]
+use std::os::windows::fs::MetadataExt;
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 #[derive(Clone, Debug)]
 pub(super) struct Source {
@@ -136,9 +139,9 @@ impl Check<'_> {
     fn resolve(&self, path: &Path) -> Result<PathBuf, Notice> {
         self.local.resolve(path, self.cancel).map_err(|e| match e {
             super::local_path::Error::Cancelled => Notice::Cancelled,
-            super::local_path::Error::NonLocal | super::local_path::Error::InvalidTable => {
-                Notice::LocalOnly
-            }
+            super::local_path::Error::NonLocal => Notice::LocalOnly,
+            #[cfg(unix)]
+            super::local_path::Error::InvalidTable => Notice::LocalOnly,
             super::local_path::Error::InvalidPath => Notice::Invalid,
             super::local_path::Error::Io(error) => {
                 let _ = error.kind();
@@ -154,14 +157,13 @@ impl Check<'_> {
             .bytes
             .saturating_sub(self.report.read_bytes)
             .min(parser::MAX_SOURCE);
-        let snapshot = fastra_io::ReadSnapshot::read_bounded(&path, remaining, self.cancel).map_err(
-            |e| match e {
+        let snapshot = fastra_io::ReadSnapshot::read_bounded(&path, remaining, self.cancel)
+            .map_err(|e| match e {
                 fastra_io::Error::Core(fastra_core::Error::Cancelled) => Notice::Cancelled,
                 fastra_io::Error::Limit => Notice::Budget,
                 fastra_io::Error::Stale => Notice::Changed,
                 _ => Notice::Read,
-            },
-        )?;
+            })?;
         self.report.read_bytes += snapshot.bytes().len();
         let decoded =
             fastra_core::encoding::decode(snapshot.bytes(), None).map_err(|_| Notice::Encoding)?;
@@ -218,9 +220,8 @@ impl Check<'_> {
         let index = self.parsed.len();
         self.parsed.push(parsed);
         if let Some(path) = source.path.as_ref().and_then(|p| self.resolve(p).ok()) {
-            if let Ok(metadata) = self.local.metadata(&path, self.cancel) {
-                self.by_identity
-                    .insert((metadata.dev(), metadata.ino()), index);
+            if let Ok((_, identity)) = self.local.identified_metadata(&path, self.cancel) {
+                self.by_identity.insert(identity, index);
             }
             self.by_path.insert(path, index);
         }
@@ -247,7 +248,7 @@ impl Check<'_> {
     }
     fn target(&mut self, path: &Path, anchor: Option<&str>) -> Result<(Status, Notice), Notice> {
         let path = self.resolve(path)?;
-        let metadata = match self.local.metadata(&path, self.cancel) {
+        let (metadata, identity) = match self.local.identified_metadata(&path, self.cancel) {
             Ok(m) => m,
             Err(super::local_path::Error::Io(e))
                 if matches!(
@@ -265,11 +266,11 @@ impl Check<'_> {
         if anchor.is_none_or(str::is_empty) {
             return Ok((Status::Valid, Notice::Present));
         }
-        let known = self.by_path.get(&path).copied().or_else(|| {
-            self.by_identity
-                .get(&(metadata.dev(), metadata.ino()))
-                .copied()
-        });
+        let known = self
+            .by_path
+            .get(&path)
+            .copied()
+            .or_else(|| self.by_identity.get(&identity).copied());
         if !metadata.is_file() || known.is_none() && !markdown(&path) {
             return Err(Notice::MarkdownOnly);
         }
@@ -344,8 +345,13 @@ fn candidates(
         let handle = local
             .directory(&directory, cancel)
             .map_err(|_| Notice::Read)?;
-        let reader = fs::read_dir(format!("/proc/self/fd/{}", handle.as_raw_fd()))
-            .map_err(|_| Notice::Read)?;
+        #[cfg(unix)]
+        let reader = fs::read_dir(format!("/proc/self/fd/{}", handle.as_raw_fd()));
+        #[cfg(windows)]
+        let reader = fs::read_dir(
+            crate::windows_native::files::path(&handle.file).map_err(|_| Notice::Read)?,
+        );
+        let reader = reader.map_err(|_| Notice::Read)?;
         for entry in reader {
             cancel.check().map_err(|_| Notice::Cancelled)?;
             if began.elapsed() > Duration::from_secs(15) {
@@ -353,16 +359,26 @@ fn candidates(
             }
             let entry = entry.map_err(|_| Notice::Read)?;
             entries += 1;
-            bytes += directory.as_os_str().len() + 1 + entry.file_name().as_bytes().len();
+            bytes += directory.as_os_str().len() + 1 + entry.file_name().len();
             if entries > 100_000 || bytes > 4 * 1024 * 1024 {
                 return Err(Notice::ProjectList);
             }
-            if entry.file_name().as_bytes().starts_with(b".") {
+            if entry.file_name().as_encoded_bytes().starts_with(b".") {
                 continue;
             }
             let path = directory.join(entry.file_name());
             let relative = path.strip_prefix(root).map_err(|_| Notice::ProjectList)?;
             if exclude.matches(relative).map_err(|_| Notice::ProjectList)? {
+                continue;
+            }
+            #[cfg(windows)]
+            if entry
+                .metadata()
+                .map_err(|_| Notice::Read)?
+                .file_attributes()
+                & FILE_ATTRIBUTE_REPARSE_POINT
+                != 0
+            {
                 continue;
             }
             // Vor Metadatenzugriffen auch einzelne Mountpunkte prüfen; Links
@@ -572,24 +588,43 @@ mod tests {
     fn project_hardlinks_are_read_with_each_paths_relative_reference_context() {
         let d = directory();
         let root = d.path();
-        for name in ["a", "b"] { fs::create_dir(root.join(name)).unwrap(); }
+        for name in ["a", "b"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
         let text = "# Linked\n[relative](only-here.txt)\n";
         fs::write(root.join("a/source.md"), text).unwrap();
         fs::hard_link(root.join("a/source.md"), root.join("b/source.md")).unwrap();
         fs::write(root.join("a/only-here.txt"), "present").unwrap();
         fs::write(root.join("root.md"), "# Root\n").unwrap();
-        let report = run(source(0, Some(root.join("root.md")), "# Root\n"), vec![], Some(root.to_path_buf()), Options::default());
+        let report = run(
+            source(0, Some(root.join("root.md")), "# Root\n"),
+            vec![],
+            Some(root.to_path_buf()),
+            Options::default(),
+        );
         assert!(report.complete, "{:?}", report.issues);
         assert_eq!(report.findings.len(), 2);
         for finding in &report.findings {
-            let source = report.sources.iter().find(|source| source.id == finding.source).unwrap();
+            let source = report
+                .sources
+                .iter()
+                .find(|source| source.id == finding.source)
+                .unwrap();
             let path = source.path.as_ref().unwrap();
-            assert_eq!(finding.status, if path.ends_with("a/source.md") { Status::Valid } else { Status::Missing });
+            assert_eq!(
+                finding.status,
+                if path.ends_with("a/source.md") {
+                    Status::Valid
+                } else {
+                    Status::Missing
+                }
+            );
             assert_eq!(source.snapshot.as_ref().unwrap().bytes(), text.as_bytes());
         }
         assert_eq!(fs::read_to_string(root.join("a/source.md")).unwrap(), text);
         assert_eq!(fs::read_to_string(root.join("b/source.md")).unwrap(), text);
     }
+    #[cfg(unix)]
     #[test]
     fn file_urls_preserve_encoded_separator_filenames_and_ignore_query_metadata() {
         let d = directory();
@@ -624,7 +659,10 @@ mod tests {
         }
         fs::write(root.join("ziel.md"), &utf16).unwrap();
         fs::write(root.join("image#x.png"), [0, 1, 255]).unwrap();
+        #[cfg(unix)]
         std::os::unix::fs::symlink("ziel.md", root.join("alias.md")).unwrap();
+        #[cfg(windows)]
+        fs::hard_link(root.join("ziel.md"), root.join("alias.md")).unwrap();
         let input="[1](ziel.md#gleich) [2](ziel.md#einzig) [3](alias.md#html) [4](ziel.md#fehlt) ![5](image%23x.png) [6](missing.md) [7](https://example.invalid/)";
         let p = run(
             source(0, Some(root.join("a.md")), input),
@@ -660,6 +698,7 @@ mod tests {
         for path in [".hidden.md", "build/x.md", "Fixture.app/x.md"] {
             fs::write(root.join(path), "[bad](missing.md)").unwrap();
         }
+        #[cfg(unix)]
         std::os::unix::fs::symlink("a.md", root.join("alias.md")).unwrap();
         let open = vec![
             source(1, Some(root.join("b.md")), "# Fresh"),

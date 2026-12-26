@@ -1,7 +1,9 @@
 //! Ausdrücklich gestartete MacroRun-Läufe in einer eigenen Schreib-Sandbox.
 use crate::read::{self as runtime, RuntimeProofs};
 use fastra_core::{four_d, Cancellation, Limits};
-use fastra_process::{self as process, Environment, Policy};
+#[cfg(target_os = "linux")]
+use fastra_process::Environment;
+use fastra_process::{self as process, Policy};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -16,9 +18,13 @@ use std::{
 };
 mod cause;
 pub use cause::{CaptureCause, Cause, LaunchCause};
-mod private_project;
+pub(crate) mod private_project;
+#[cfg(target_os = "linux")]
 mod sandbox;
-#[cfg(test)]
+#[cfg(windows)]
+#[path = "macro_run/sandbox_windows.rs"]
+mod sandbox;
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 mod worker;
 const SOURCE_LIMIT: usize = 4 * 1024 * 1024;
@@ -43,7 +49,12 @@ pub enum Outcome {
 #[serde(deny_unknown_fields)]
 struct Request {
     runtime: RuntimeProofs,
+    #[cfg(target_os = "linux")]
     parent_net: String,
+    #[cfg(windows)]
+    runtime_path: PathBuf,
+    #[cfg(windows)]
+    appcontainer: String,
     project: String,
     project_identity: (u64, u64),
     code: String,
@@ -209,6 +220,7 @@ fn process_failure(error: process::Error, timeout_seconds: u64) -> Failure {
         }
     }
 }
+#[cfg(target_os = "linux")]
 fn worker_discovery_failure(error: process::Error) -> Failure {
     match error {
         process::Error::TimedOut(_) => Failure::Internal(Cause::DiscoveryTimeout),
@@ -346,12 +358,16 @@ fn bounded_file(
     kind: ResultFileKind,
     limit: usize,
 ) -> Result<Option<String>, Failure> {
+    #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
-    let mut file = match fs::OpenOptions::new()
+    #[cfg(unix)]
+    let opened = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
-    {
+        .open(path);
+    #[cfg(windows)]
+    let opened = crate::secure_path::open_chain(path, false).map(|(_, file)| file);
+    let mut file = match opened {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(io(e)),
@@ -447,8 +463,18 @@ pub fn execute_detailed(query: Query<'_>) -> Result<Outcome, Failure> {
         .prefix("fastra-macro-")
         .tempdir()
         .map_err(io)?;
-    let project =
-        private_project::copy(query.engine, &directory.path().join("engine"), query.cancel)?;
+    #[cfg(windows)]
+    let profile = {
+        fastra_io::check_runtime_path(directory.path()).map_err(io)?;
+        crate::windows::AppContainer::new(directory.path()).map_err(io)?
+    };
+    let project = private_project::copy(
+        query.engine,
+        &directory.path().join("engine"),
+        query.cancel,
+        #[cfg(windows)]
+        &profile,
+    )?;
     verify()?;
     let token = format!(
         "{}-{}",
@@ -466,6 +492,8 @@ pub fn execute_detailed(query: Query<'_>) -> Result<Outcome, Failure> {
         query.cancel,
         query.process_cancel,
         &verify,
+        #[cfg(windows)]
+        &profile,
     )?;
     check(query.cancel)?;
     match result {

@@ -100,7 +100,7 @@ pub(super) fn save(root: &Path, changes: Changes) -> Result<Values, String> {
     Ok(values)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]

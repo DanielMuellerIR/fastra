@@ -1,10 +1,20 @@
 use super::{
-    diff_view, project_changed, project_view, support, Cancellation, GitSelection, Language, Snapshot, Source, Ui,
+    diff_view, project_changed, project_view, support, Cancellation, GitSelection, Language,
+    Snapshot, Source, Ui,
 };
-use fastra_core::external_git_hunk::{proposed_index, Failure, Hunk, Version, MAX_BYTES, MAX_LINES};
-use fastra_git::{Error, ExternalIndexEdit, ExternalIndexUndo, Git, IndexPreview, Policy, RepoPath, Repository};
+use fastra_core::external_git_hunk::{
+    proposed_index, Failure, Hunk, Version, MAX_BYTES, MAX_LINES,
+};
+use fastra_git::{
+    Error, ExternalIndexEdit, ExternalIndexUndo, Git, IndexPreview, Policy, RepoPath, Repository,
+};
 use gtk::{glib, prelude::*};
-use std::{cell::{Cell, RefCell}, os::unix::ffi::OsStrExt, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
 
 #[derive(Clone)]
 pub(super) struct Target {
@@ -38,6 +48,13 @@ struct StageWindow {
     state: RefCell<State>,
     running: RefCell<Option<Cancellation>>,
     window: glib::WeakRef<gtk::Window>,
+}
+
+fn project_relative_path(path: &Path, root: &Path) -> Option<PathBuf> {
+    fastra_io::normalize_local_path(path.to_owned())
+        .strip_prefix(root)
+        .ok()
+        .map(Path::to_path_buf)
 }
 
 fn unsupported_text(lang: Language) -> &'static str {
@@ -87,7 +104,7 @@ fn message(error: Error, lang: Language) -> String {
             "The index, branch or working file changed. Review the selection again.").into(),
         Error::ExternalIndexProjection(detail) => detail,
         Error::ExternalIndexBlobTooLarge { path, actual_bytes, maximum_bytes } => {
-            let path = project_view::display(std::path::Path::new(std::ffi::OsStr::from_bytes(path.bytes())));
+            let path = project_view::display(&crate::platform::path(path.bytes()));
             lang.text(
                 "Die Indexfassung von „{path}“ enthält {actual} Byte. Unterstützt werden bis zu {maximum} Byte je Fassung.",
                 "The index version of “{path}” contains {actual} bytes. Staging supports up to {maximum} bytes per version.",
@@ -104,7 +121,9 @@ fn message(error: Error, lang: Language) -> String {
 
 impl StageWindow {
     fn controls(&self) {
-        let current = self.project.is_current() && self.selection.active.get() && self.running.borrow().is_none();
+        let current = self.project.is_current()
+            && self.selection.active.get()
+            && self.running.borrow().is_none();
         let state = self.state.borrow();
         let ready = matches!(*state, State::Ready(_));
         let all_opened = self.visited.get().count_ones() as usize == self.panes.len();
@@ -112,7 +131,8 @@ impl StageWindow {
         self.approved.set_visible(ready);
         self.approved.set_sensitive(current && all_opened);
         self.apply.set_visible(ready);
-        self.apply.set_sensitive(ready && current && all_opened && self.approved.is_active());
+        self.apply
+            .set_sensitive(ready && current && all_opened && self.approved.is_active());
         self.undo.set_visible(matches!(*state, State::Applied(_)));
         self.undo.set_sensitive(current);
     }
@@ -126,7 +146,10 @@ impl StageWindow {
     ) {
         let cancel = Cancellation::default();
         if !self.selection.active.get() {
-            self.status.set_text(self.lang.text("Prüfe die externen Änderungen erneut.", "Review the external changes again."));
+            self.status.set_text(self.lang.text(
+                "Prüfe die externen Änderungen erneut.",
+                "Review the external changes again.",
+            ));
             self.controls();
             return;
         }
@@ -160,7 +183,9 @@ impl StageWindow {
                                 if let Some((remaining, _)) = pending.as_mut() {
                                     *remaining -= 1;
                                     if *remaining == 0 {
-                                        if let Some((this, (_, state))) = weak.upgrade().zip(pending.take()) {
+                                        if let Some((this, (_, state))) =
+                                            weak.upgrade().zip(pending.take())
+                                        {
                                             this.finish(state);
                                         }
                                     }
@@ -186,7 +211,8 @@ impl StageWindow {
     fn finish(&self, state: State) {
         let lang = self.lang;
         if matches!(state, State::Ready(_)) {
-            self.visited.set(1 << self.notebook.current_page().unwrap_or(0));
+            self.visited
+                .set(1 << self.notebook.current_page().unwrap_or(0));
         }
         self.status.set_text(match &state {
             State::Invalid(problem) => problem,
@@ -215,8 +241,10 @@ impl StageWindow {
     }
 
     fn apply(self: &Rc<Self>) {
-        if !self.approved.is_active() || self.running.borrow().is_some()
-            || self.visited.get().count_ones() as usize != self.panes.len() {
+        if !self.approved.is_active()
+            || self.running.borrow().is_some()
+            || self.visited.get().count_ones() as usize != self.panes.len()
+        {
             return;
         }
         let data = match &*self.state.borrow() {
@@ -233,13 +261,16 @@ impl StageWindow {
                 binding.validate()?;
                 let token = fastra_git::Cancellation::from_shared_flag(cancel.shared_flag());
                 let (repository, preview) = data.as_ref();
-                let state = match repository.apply_external_index(preview, Policy::default(), &token) {
-                    Ok(undo) => State::Applied(Arc::new((repository.clone(), undo))),
-                    Err(error @ (Error::StalePreview | Error::StaleRepository | Error::IndexPublished(_))) => {
-                        State::Invalid(message(error, lang))
-                    }
-                    Err(error) => return Err(message(error, lang)),
-                };
+                let state =
+                    match repository.apply_external_index(preview, Policy::default(), &token) {
+                        Ok(undo) => State::Applied(Arc::new((repository.clone(), undo))),
+                        Err(
+                            error @ (Error::StalePreview
+                            | Error::StaleRepository
+                            | Error::IndexPublished(_)),
+                        ) => State::Invalid(message(error, lang)),
+                        Err(error) => return Err(message(error, lang)),
+                    };
                 Ok((state, Vec::new()))
             },
         );
@@ -265,9 +296,11 @@ impl StageWindow {
                 let token = fastra_git::Cancellation::from_shared_flag(cancel.shared_flag());
                 let state = match repository.undo_external_index(undo, Policy::default(), &token) {
                     Ok(()) => State::Finished,
-                    Err(error @ (Error::StalePreview | Error::StaleRepository | Error::IndexPublished(_))) => {
-                        State::Invalid(message(error, lang))
-                    }
+                    Err(
+                        error @ (Error::StalePreview
+                        | Error::StaleRepository
+                        | Error::IndexPublished(_)),
+                    ) => State::Invalid(message(error, lang)),
                     Err(error) => return Err(message(error, lang)),
                 };
                 Ok((state, Vec::new()))
@@ -289,9 +322,15 @@ pub(super) fn open(
     let multi = targets.len() > 1;
     let block_count = targets.iter().map(|(_, hunks)| hunks.len()).sum::<usize>();
     let title = if targets.len() == 3 {
-        lang.text("Git-Blöcke aus drei Dateien bereitstellen", "Stage Git Blocks from Three Files")
+        lang.text(
+            "Git-Blöcke aus drei Dateien bereitstellen",
+            "Stage Git Blocks from Three Files",
+        )
     } else if multi {
-        lang.text("Git-Blöcke aus zwei Dateien bereitstellen", "Stage Git Blocks from Two Files")
+        lang.text(
+            "Git-Blöcke aus zwei Dateien bereitstellen",
+            "Stage Git Blocks from Two Files",
+        )
     } else if block_count == 3 {
         lang.text("Drei Git-Blöcke bereitstellen", "Stage Three Git Blocks")
     } else if block_count == 2 {
@@ -311,24 +350,28 @@ pub(super) fn open(
     let notebook = gtk::Notebook::new();
     notebook.set_scrollable(true);
     notebook.set_vexpand(true);
-    let panes: Vec<_> = targets.iter().map(|(target, _)| {
-        let path = &target.after.path;
-        let display = project_view::display(path.strip_prefix(&project.root.path).unwrap_or(path));
-        let pane = diff_view::ReadOnly::new_review(&window, &names, lang);
-        if multi {
-            let label = gtk::Label::new(Some(&display));
-            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            label.set_max_width_chars(40);
-            label.set_tooltip_text(Some(&display));
-            notebook.append_page(&pane.root, Some(&label));
-        } else {
-            let heading = support::label(&display);
-            heading.add_css_class("title-4");
-            root.prepend(&heading);
-            root.append(&pane.root);
-        }
-        pane
-    }).collect();
+    let panes: Vec<_> = targets
+        .iter()
+        .map(|(target, _)| {
+            let path = &target.after.path;
+            let relative = project_relative_path(path, &project.root.path);
+            let display = project_view::display(relative.as_deref().unwrap_or(path));
+            let pane = diff_view::ReadOnly::new_review(&window, &names, lang);
+            if multi {
+                let label = gtk::Label::new(Some(&display));
+                label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                label.set_max_width_chars(40);
+                label.set_tooltip_text(Some(&display));
+                notebook.append_page(&pane.root, Some(&label));
+            } else {
+                let heading = support::label(&display);
+                heading.add_css_class("title-4");
+                root.prepend(&heading);
+                root.append(&pane.root);
+            }
+            pane
+        })
+        .collect();
     if multi {
         root.append(&notebook);
     }
@@ -376,20 +419,27 @@ pub(super) fn open(
     });
     let weak = Rc::downgrade(&state);
     notebook.connect_switch_page(move |_, _, page| {
-        if let Some(state) = weak.upgrade().filter(|state| matches!(*state.state.borrow(), State::Ready(_))) {
+        if let Some(state) = weak
+            .upgrade()
+            .filter(|state| matches!(*state.state.borrow(), State::Ready(_)))
+        {
             state.visited.set(state.visited.get() | (1 << page));
             state.controls();
         }
     });
     let weak = Rc::downgrade(&state);
-    state.selection.listeners.borrow_mut().push(Box::new(move || {
-        if let Some(state) = weak.upgrade() {
-            state.controls();
-            true
-        } else {
-            false
-        }
-    }));
+    state
+        .selection
+        .listeners
+        .borrow_mut()
+        .push(Box::new(move || {
+            if let Some(state) = weak.upgrade() {
+                state.controls();
+                true
+            } else {
+                false
+            }
+        }));
     let weak = Rc::downgrade(&state);
     state.approved.connect_toggled(move |_| {
         if let Some(state) = weak.upgrade() {
@@ -419,12 +469,17 @@ pub(super) fn open(
         if let Some(cancel) = closing.running.borrow_mut().take() {
             cancel.cancel();
         }
-        for pane in &closing.panes { pane.close(); }
+        for pane in &closing.panes {
+            pane.close();
+        }
         glib::Propagation::Proceed
     });
     window.present();
     let root_path = state.project.root.path.clone();
-    let targets: Vec<_> = targets.into_iter().map(|(target, hunks)| ((*target).clone(), hunks)).collect();
+    let targets: Vec<_> = targets
+        .into_iter()
+        .map(|(target, hunks)| ((*target).clone(), hunks))
+        .collect();
     state.start(
         lang.text(
             "Index-Diff wird vorbereitet …",
@@ -438,13 +493,13 @@ pub(super) fn open(
                     let new = &target.after;
                     let size = old.text.len().max(new.text.len());
                     if size > MAX_BYTES {
-                        let relative = new.path.strip_prefix(&root_path).unwrap_or(&new.path);
+                        let relative = project_relative_path(&new.path, &root_path);
                         return Err(lang.text(
                             "Eine geprüfte Fassung von „{path}“ enthält {actual} Byte. Unterstützt werden bis zu {maximum} Byte je Fassung.",
                             "A reviewed version of “{path}” contains {actual} bytes. Staging supports up to {maximum} bytes per version.",
                         ).replace("{actual}", &size.to_string())
                             .replace("{maximum}", &MAX_BYTES.to_string())
-                            .replace("{path}", &project_view::display(relative)));
+                            .replace("{path}", &project_view::display(relative.as_deref().unwrap_or(&new.path))));
                     }
                     if super::hash(old.text.as_bytes()) != old.hash || super::hash(new.text.as_bytes()) != new.hash
                     {
@@ -465,16 +520,16 @@ pub(super) fn open(
             let repository = Git::new(program)
                 .and_then(|git| git.discover(&root_path, policy, &token))
                 .map_err(|error| message(error, lang))?;
-            if repository.root() != root_path {
+            if fastra_io::normalize_local_path(repository.root().to_owned()) != root_path {
                 return Err(lang.text("Öffne die Git-Wurzel als Projekt.", "Open the Git root as the project.").into());
             }
             let paths = targets.iter().map(|(target, _)| {
-                let path = target.after.path.strip_prefix(&root_path).map_err(|_| project_changed(lang))?;
-                RepoPath::new(path.as_os_str().as_bytes().to_vec()).map_err(|error| message(error, lang))
+                let path = project_relative_path(&target.after.path, &root_path).ok_or_else(|| project_changed(lang))?;
+                RepoPath::new(crate::platform::git_path(&path)).map_err(|error| message(error, lang))
             }).collect::<Result<Vec<_>, _>>()?;
             let projections: Vec<_> = targets.iter().map(|(target, hunks)| {
-                let path = target.after.path.strip_prefix(&root_path).unwrap_or(&target.after.path);
-                let display = project_view::display(path);
+                let relative = project_relative_path(&target.after.path, &root_path);
+                let display = project_view::display(relative.as_deref().unwrap_or(&target.after.path));
                 move |index: &[u8]| {
                     proposed_index(hunks, target.before.text.as_bytes(), target.after.text.as_bytes(), index)
                         .map_err(|error| Error::ExternalIndexProjection(block_error(error, &display, lang)))
@@ -511,4 +566,16 @@ pub(super) fn open(
             Ok((State::Ready(Arc::new((repository, preview))), data))
         },
     );
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn staging_binds_local_paths_to_the_same_git_root() {
+    let root = Path::new(r"C:\Projekt");
+    assert_eq!(
+        project_relative_path(Path::new(r"\\?\c:\Projekt\Sources\Method.4dm"), root).unwrap(),
+        Path::new(r"Sources\Method.4dm")
+    );
+    assert!(project_relative_path(Path::new(r"C:\Projekt-alt\Method.4dm"), root).is_none());
+    assert!(project_relative_path(Path::new(r"\\?\UNC\srv\Projekt\Method.4dm"), root).is_none());
 }

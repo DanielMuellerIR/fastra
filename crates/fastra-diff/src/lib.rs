@@ -1,5 +1,5 @@
 //! Gemeinsamer, begrenzter Vergleichskern; Transfer liefert nur einen neuen Host-Text.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod folder;
 mod myers;
 mod report;
@@ -526,7 +526,11 @@ impl Comparison {
         self.left.text == self.right.text
     }
     pub fn content(&self, left: bool, number: usize) -> Option<&str> {
-        let text = if left { &self.left.text } else { &self.right.text };
+        let text = if left {
+            &self.left.text
+        } else {
+            &self.right.text
+        };
         text.get(self.content_range(left, number)?)
     }
     /// Das ursprüngliche Ende einer 1-basierten Diff-Zeile, einschließlich leerem EOF.
@@ -536,17 +540,28 @@ impl Comparison {
         } else {
             (&self.right_lines, &self.right)
         };
-        source.text.get(lines.get(number.checked_sub(1)?)?.terminator.clone())
+        source
+            .text
+            .get(lines.get(number.checked_sub(1)?)?.terminator.clone())
     }
     /// Bytebereich einer 1-basierten Diff-Zeile ohne Zeilenende.
     pub fn content_range(&self, left: bool, number: usize) -> Option<Range<usize>> {
-        let lines = if left { &self.left_lines } else { &self.right_lines };
-        lines.get(number.checked_sub(1)?).map(|line| line.content.clone())
+        let lines = if left {
+            &self.left_lines
+        } else {
+            &self.right_lines
+        };
+        lines
+            .get(number.checked_sub(1)?)
+            .map(|line| line.content.clone())
     }
     /// Projiziert eine geprüfte UTF-16-Auswahl auf reale Diff-Zeilen und
     /// ihre nullbasierten Skalarspalten. Umbrüche bleiben eigene Zielstellen.
     pub fn review_spans(
-        &self, left: bool, selection: Range<usize>, cancel: &Cancellation,
+        &self,
+        left: bool,
+        selection: Range<usize>,
+        cancel: &Cancellation,
     ) -> Result<Vec<(usize, Range<usize>)>, Error> {
         let (lines, text) = if left {
             (&self.left_lines, &self.left.text)
@@ -556,18 +571,25 @@ impl Comparison {
         let mut spans = Vec::new();
         for (index, line) in lines.iter().enumerate() {
             cancel.check()?;
-            if line.utf16_terminator.end <= selection.start { continue; }
-            if line.utf16_content.start >= selection.end { break; }
+            if line.utf16_terminator.end <= selection.start {
+                continue;
+            }
+            if line.utf16_content.start >= selection.end {
+                break;
+            }
             let start = selection.start.saturating_sub(line.utf16_content.start);
             let stop = selection.end.saturating_sub(line.utf16_content.start);
             let content = &text[line.content.clone()];
             let column = |target: usize| {
                 let mut units = 0;
-                content.chars().take_while(|character| {
-                    let before = units;
-                    units += character.len_utf16();
-                    before < target
-                }).count()
+                content
+                    .chars()
+                    .take_while(|character| {
+                        let before = units;
+                        units += character.len_utf16();
+                        before < target
+                    })
+                    .count()
             };
             spans.push((index + 1, column(start)..column(stop)));
         }

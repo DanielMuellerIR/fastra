@@ -1,6 +1,5 @@
 //! Der Journalindex enthält nur rohe lokale Pfade, niemals ungefragt aktuelle Editortexte.
 use super::*;
-use std::os::unix::ffi::OsStrExt;
 impl State {
     pub(super) fn merge_journals(&self) -> Result<(), String> {
         let mut paths = self.journals.borrow().clone();
@@ -20,7 +19,7 @@ impl State {
         Ok(())
     }
     pub(super) fn remember_journal(self: &Rc<Self>, path: PathBuf) -> Result<(), String> {
-        let raw = path.as_os_str().as_bytes();
+        let raw = path.as_os_str().as_encoded_bytes();
         if !path.is_absolute() || raw.len() > 4096 || raw.contains(&0) {
             return Err("Invalid recovery journal path".into());
         }
@@ -71,11 +70,11 @@ impl State {
             .journals
             .borrow()
             .iter()
-            .map(|p| p.as_os_str().as_bytes().to_vec())
+            .map(|p| crate::platform::raw(p))
             .collect();
         let epoch = self.journals_epoch.get();
         let mut archives = std::mem::take(&mut *self.archives.borrow_mut());
-        let width = ui.window.width().clamp(760, 4000);
+        let width = ui.window.width().clamp(crate::MIN_WINDOW_WIDTH, 4000);
         let height = ui.window.height().clamp(700, 2400);
         let weak = Rc::downgrade(self);
         support::background(

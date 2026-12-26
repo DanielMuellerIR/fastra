@@ -250,31 +250,7 @@ pub fn write_frame(
     transfer(stream, &mut header, true, deadline, stop)?;
     transfer(stream, &mut bytes.to_vec(), true, deadline, stop)
 }
-pub fn encode_reply(reply: &Reply) -> Vec<u8> {
-    struct Bounded(Vec<u8>);
-    impl Write for Bounded {
-        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-            if b.len() > MAX_REPLY - self.0.len() {
-                return Err(io::Error::other("reply limit"));
-            }
-            self.0.extend_from_slice(b);
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut out = Bounded(Vec::new());
-    if serde_json::to_writer(&mut out, reply).is_err() {
-        serde_json::to_vec(&Reply::failure(
-            reply.runtime_id.clone(),
-            Failure::new("capacity"),
-        ))
-        .unwrap()
-    } else {
-        out.0
-    }
-}
+pub use super::framing::encode_reply;
 pub fn request(path: &Path, bytes: &[u8], deadline: Instant) -> Result<Reply> {
     if bytes.len() > MAX_REQUEST {
         return Err(Failure::new("invalidRequest"));

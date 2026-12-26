@@ -3,10 +3,9 @@ use fastra_workflow::{
     store::{Library, Store},
     *,
 };
-use std::{
-    collections::BTreeMap,
-    os::unix::fs::{symlink, MetadataExt, PermissionsExt},
-};
+use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 fn fixture() -> WorkflowArchive {
     WorkflowArchive::decode(include_bytes!("fixtures/swift-workflows.json")).unwrap()
 }
@@ -294,6 +293,7 @@ fn imports_merge_without_overwrite_and_conflicting_extensions_are_rejected() {
     bad["schemaVersion"] = 2.into();
     assert!(WorkflowArchive::decode(&serde_json::to_vec(&bad).unwrap()).is_err());
 }
+#[cfg(unix)]
 #[test]
 fn private_store_cas_reload_corruption_and_symlinks() {
     let root = tempfile::tempdir().unwrap();

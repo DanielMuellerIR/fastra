@@ -1,3 +1,4 @@
+#![cfg(target_os = "linux")]
 use fastra_core::{Cancellation, SearchFlags, SearchMode, SearchRequest};
 use fastra_search::{preview, Error, Request, SkipReason};
 use std::path::PathBuf;
@@ -73,7 +74,10 @@ fn oversized_replacement_refuses_the_whole_transaction_before_writing() {
     assert_eq!(std::fs::read_to_string(&large).unwrap(), source);
 
     let only_small = &[vec![0], vec![]];
-    assert_eq!(p.changed_paths(1, only_small, &cancel).unwrap(), vec![small]);
+    assert_eq!(
+        p.changed_paths(1, only_small, &cancel).unwrap(),
+        vec![small]
+    );
 }
 #[test]
 fn raw_filenames_work_without_unicode_exclusions_and_are_explicit_with_them() {
@@ -215,13 +219,19 @@ fn incomplete_folder_retains_hits_and_rejects_even_after_oversize_source_shrinks
     let hit = d.path().join("edit.txt");
     let skipped = d.path().join("oversize.txt");
     std::fs::write(&hit, b"cat\r\n").unwrap();
-    std::fs::File::create(&skipped).unwrap().set_len(8_388_609).unwrap();
+    std::fs::File::create(&skipped)
+        .unwrap()
+        .set_len(8_388_609)
+        .unwrap();
     let c = Cancellation::default();
     let p = preview(&request(d.path().into()), 1, &c).unwrap();
     assert_eq!(p.matches(), 1);
     assert_eq!(p.skipped()[0].reason, SkipReason::TooLarge);
     assert!(!p.is_complete());
-    assert!(matches!(p.changed_paths(1, &[vec![0]], &c), Err(Error::Incomplete)));
+    assert!(matches!(
+        p.changed_paths(1, &[vec![0]], &c),
+        Err(Error::Incomplete)
+    ));
     std::fs::write(&skipped, b"cat foreign\n").unwrap();
     assert!(matches!(p.apply(1, &[vec![0]], &c), Err(Error::Incomplete)));
     assert_eq!(std::fs::read(&hit).unwrap(), b"cat\r\n");
@@ -244,8 +254,15 @@ fn malformed_bom_and_unsupported_metadata_block_folder_approval() {
     assert_eq!(p.matches(), 1);
     assert!(!p.is_complete());
     assert_eq!(
-        p.skipped().iter().map(|entry| entry.reason).collect::<Vec<_>>(),
-        [SkipReason::Undecodable, SkipReason::Undecodable, SkipReason::UnsupportedFile]
+        p.skipped()
+            .iter()
+            .map(|entry| entry.reason)
+            .collect::<Vec<_>>(),
+        [
+            SkipReason::Undecodable,
+            SkipReason::Undecodable,
+            SkipReason::UnsupportedFile
+        ]
     );
     assert!(matches!(p.apply(1, &[vec![0]], &c), Err(Error::Incomplete)));
     assert_eq!(std::fs::read(&foreign).unwrap(), b"cat");
@@ -273,7 +290,10 @@ fn unreadable_intended_sources_leave_visible_hits_without_approvals() {
     let p = result.unwrap();
     assert_eq!(p.matches(), 1);
     assert_eq!(p.skipped().len(), 2);
-    assert!(p.skipped().iter().all(|s| s.reason == SkipReason::Unreadable));
+    assert!(p
+        .skipped()
+        .iter()
+        .all(|s| s.reason == SkipReason::Unreadable));
     assert!(matches!(p.apply(1, &[vec![0]], &c), Err(Error::Incomplete)));
 }
 
@@ -295,10 +315,19 @@ fn binary_basis_is_verified_by_apply_but_does_not_block_undo_afterward() {
     let parent_time = d.path().metadata().unwrap().modified().unwrap();
     let meta = bin.metadata().unwrap();
     std::fs::write(&bin, b"cat!\n").unwrap();
-    std::fs::File::open(&bin).unwrap().set_modified(meta.modified().unwrap()).unwrap();
+    std::fs::File::open(&bin)
+        .unwrap()
+        .set_modified(meta.modified().unwrap())
+        .unwrap();
     assert_eq!(bin.metadata().unwrap().ino(), meta.ino());
-    assert_eq!(d.path().metadata().unwrap().modified().unwrap(), parent_time);
-    assert!(matches!(p.apply(1, &[vec![0]], &c), Err(Error::File(fastra_io::Error::Stale))));
+    assert_eq!(
+        d.path().metadata().unwrap().modified().unwrap(),
+        parent_time
+    );
+    assert!(matches!(
+        p.apply(1, &[vec![0]], &c),
+        Err(Error::File(fastra_io::Error::Stale))
+    ));
     assert_eq!(std::fs::read(&hit).unwrap(), before);
     assert_eq!(std::fs::read(&bin).unwrap(), b"cat!\n");
 
@@ -316,14 +345,21 @@ fn binary_basis_is_verified_by_apply_but_does_not_block_undo_afterward() {
 
 #[test]
 fn excluded_raw_names_and_long_lines_do_not_block_explicit_scope() {
-    use std::{ffi::OsStr, os::unix::{ffi::OsStrExt, fs::symlink}};
+    use std::{
+        ffi::OsStr,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+    };
     let d = dir();
     let hit = d.path().join("hit.txt");
     std::fs::write(&hit, b"cat\r\n").unwrap();
     for name in [b"long.txt".as_slice(), b".hidden-\xff.txt", b"raw-\xff.bin"] {
         std::fs::write(d.path().join(OsStr::from_bytes(name)), vec![b'x'; 65_537]).unwrap();
     }
-    symlink("hit.txt", d.path().join(OsStr::from_bytes(b"raw-\xff-link"))).unwrap();
+    symlink(
+        "hit.txt",
+        d.path().join(OsStr::from_bytes(b"raw-\xff-link")),
+    )
+    .unwrap();
     let c = Cancellation::default();
     let mut r = request(d.path().into());
     r.known_text_only = true;
@@ -395,7 +431,10 @@ fn folder_apply_and_undo_below_input_descriptor_count() {
     if std::env::var_os(CHILD).is_none() {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
-            .args(["--exact", "folder_apply_and_undo_below_input_descriptor_count"])
+            .args([
+                "--exact",
+                "folder_apply_and_undo_below_input_descriptor_count",
+            ])
             .env(CHILD, "1");
         // Nur das Kind erhält das Limit. Die übrigen Tests laufen parallel.
         unsafe {
@@ -548,7 +587,10 @@ fn saved_folder_members_survive_restart_and_block_replacement() {
         &[first.clone(), second.clone()],
     )
     .unwrap();
-    Store::open(&config).unwrap().apply(&Change::AddFolderSet(set.clone())).unwrap();
+    Store::open(&config)
+        .unwrap()
+        .apply(&Change::AddFolderSet(set.clone()))
+        .unwrap();
     let settings = Store::open(&config).unwrap().load().unwrap();
     assert_eq!(settings.selected_folders(), Some(&set));
 
@@ -564,9 +606,15 @@ fn saved_folder_members_survive_restart_and_block_replacement() {
     assert_eq!(set.folders[1].status(), FolderStatus::Replaced);
     assert!(matches!(
         fastra_search::preview_saved_folders(&r, &set.folders, 2, &c),
-        Err(Error::SavedFolder { status: FolderStatus::Replaced, .. })
+        Err(Error::SavedFolder {
+            status: FolderStatus::Replaced,
+            ..
+        })
     ));
-    assert!(matches!(p.apply(1, &[vec![0]], &c), Err(Error::Stale | Error::SavedFolder { .. })));
+    assert!(matches!(
+        p.apply(1, &[vec![0]], &c),
+        Err(Error::Stale | Error::SavedFolder { .. })
+    ));
     assert_eq!(std::fs::read(hit).unwrap(), b"cat\n");
 }
 
@@ -579,12 +627,21 @@ fn saved_matching_files_never_expand_a_directory_replacement() {
     let selected = d.path().join("selected.txt");
     std::fs::write(&selected, "cat\n").unwrap();
     std::fs::write(d.path().join("later.txt"), "cat\n").unwrap();
-    let set = SavedFolderSet::from_matches("set".into(), "Found files".into(), "first query".into(),
-        std::slice::from_ref(&selected));
+    let set = SavedFolderSet::from_matches(
+        "set".into(),
+        "Found files".into(),
+        "first query".into(),
+        std::slice::from_ref(&selected),
+    );
     let store = Store::open(&config).unwrap();
     store.apply(&Change::AddFolderSet(set)).unwrap();
     let settings = Store::open(&config).unwrap().load().unwrap();
-    let saved = settings.selected_folders().unwrap().matches.as_ref().unwrap();
+    let saved = settings
+        .selected_folders()
+        .unwrap()
+        .matches
+        .as_ref()
+        .unwrap();
     let files: Vec<_> = saved.paths().collect();
     let mut r = request(d.path().into());
     r.roots.clear();
@@ -595,6 +652,8 @@ fn saved_matching_files_never_expand_a_directory_replacement() {
     std::fs::rename(&selected, d.path().join("moved.txt")).unwrap();
     std::fs::create_dir(&selected).unwrap();
     std::fs::write(selected.join("child.txt"), "cat\n").unwrap();
-    assert!(matches!(fastra_search::preview_saved_files(&r, &files, 5, &c),
-        Err(Error::SavedFile(path)) if path == selected));
+    assert!(
+        matches!(fastra_search::preview_saved_files(&r, &files, 5, &c),
+        Err(Error::SavedFile(path)) if path == selected)
+    );
 }

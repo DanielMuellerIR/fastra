@@ -10,7 +10,6 @@ use std::{
     collections::{BTreeMap, HashSet},
     fs,
     io::{Cursor, Read, Seek, SeekFrom},
-    os::fd::AsRawFd,
     path::{Component as PathComponent, Path, PathBuf},
     rc::Rc,
 };
@@ -64,8 +63,10 @@ fn children(
     }
     let directory = open_path(path, true)?;
     let mut result = Vec::new();
-    let mut files = fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))
-        .map_err(|e| e.to_string())?;
+    let mut files = fs::read_dir(
+        crate::platform::directory_location(&directory).map_err(|error| error.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     loop {
         if budget.entries >= budget.entry_limit {
             return Err(format!("4D component entry limit: {}", budget.entry_limit));
@@ -485,5 +486,5 @@ pub(super) fn scan(root: &Path, cancel: &Cancellation) -> Result<Index, String> 
         warnings: Vec::new(),
     })
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

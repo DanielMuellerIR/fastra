@@ -131,6 +131,9 @@
 "Nach dem letzten Treffer geht die Suche oben wieder von vorn los. Aus = die Suche hält am Dateiende an." = "After the last match, continue from the beginning. Off = stop at the end of the file.";
 "Nachher" = "After";
 "Nachricht (⌘Enter committet)" = "Message (⌘Return commits)";
+"Ein Git-Vorgang läuft noch. Bestätige die Nachricht danach erneut." = "A Git operation is still running. Confirm the message again when it finishes.";
+"Das Projekt wurde gewechselt. Der Commit wurde abgebrochen." = "The project changed. The commit was cancelled.";
+"Bitte eine Commit-Nachricht eingeben." = "Please enter a commit message.";
 "Name" = "Name";
 "Neu öffnen mit Encoding" = "Reopen with Encoding";
 "Neue Datei…" = "New File…";
@@ -1075,6 +1078,8 @@
 "Warte, bis der laufende Git-Befehl beendet ist." = "Wait for the running Git command to finish.";
 "Voriger Konflikt" = "Previous Conflict";
 "Nächster Konflikt" = "Next Conflict";
+"Für die Seitenleiste das Fenster verbreitern" = "Widen the window to show the sidebar";
+"Für die Vorschau das Fenster verbreitern oder die Seitenleiste ausblenden" = "Widen the window or hide the sidebar to show the preview";
 "Seitenleiste ausblenden" = "Hide Sidebar";
 "Seitenleiste einblenden" = "Show Sidebar";
 "Seitenleiste zeigt jetzt „%@“" = "Sidebar now shows “%@”";

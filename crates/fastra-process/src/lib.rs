@@ -1,4 +1,4 @@
-//! Synchroner Unix-Prozessbesitz mit begrenzter Ausgabe und kontrolliertem Abbruch.
+//! Synchroner Prozessbesitz mit begrenzter Ausgabe und kontrolliertem Abbruch.
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -80,8 +80,10 @@ pub struct Environment {
     pub remove_prefixes: Vec<OsString>,
     pub set: Vec<(OsString, OsString)>,
 }
+use std::{ffi::OsString, path::Path, time::Duration};
+
+#[cfg(unix)]
 use std::{
-    ffi::OsString,
     fs::File,
     io::{self, Read, Write},
     os::{
@@ -91,17 +93,18 @@ use std::{
             process::{CommandExt, ExitStatusExt},
         },
     },
-    path::Path,
     process::{Child, Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
+#[cfg(unix)]
 struct OwnedChild {
     child: Child,
     pid: i32,
     reaped: bool,
 }
+#[cfg(unix)]
 impl OwnedChild {
     fn signal(&self, signal: i32) {
         // Der unreapete Gruppenleiter reserviert seine PID bis zum letzten Signal.
@@ -130,6 +133,7 @@ impl OwnedChild {
         Ok(status)
     }
 }
+#[cfg(unix)]
 impl Drop for OwnedChild {
     fn drop(&mut self) {
         if !self.reaped {
@@ -138,6 +142,7 @@ impl Drop for OwnedChild {
         }
     }
 }
+#[cfg(unix)]
 fn nonblocking(file: &File) -> io::Result<()> {
     let fd = file.as_raw_fd();
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -146,12 +151,14 @@ fn nonblocking(file: &File) -> io::Result<()> {
     }
     Ok(())
 }
+#[cfg(unix)]
 struct Capture {
     pipe: Option<File>,
     bytes: Vec<u8>,
     limit: usize,
     exceeded: bool,
 }
+#[cfg(unix)]
 impl Capture {
     fn drain(&mut self) -> io::Result<()> {
         let Some(pipe) = &mut self.pipe else {
@@ -178,6 +185,7 @@ impl Capture {
         Ok(())
     }
 }
+#[cfg(unix)]
 #[derive(Clone, Copy)]
 enum Stop {
     Cancelled,
@@ -190,7 +198,8 @@ enum Stop {
 pub enum ParentLoss {
     #[default]
     Unchanged,
-    /// Linux signalisiert nur den direkten Prozess. Nachkommen besitzt weiterhin das Werkzeug.
+    /// Linux signalisiert bei Elternverlust den direkten Prozess. Windows beendet den Job
+    /// bei Elternverlust für beide Varianten. Das kooperative EOF-Protokoll wird separat aktiviert.
     Terminate,
 }
 pub fn run(
@@ -239,7 +248,7 @@ pub fn run_with_stderr(
         Some(stderr),
     )
 }
-/// Die anonyme Eingabepipe wird im selben begrenzten Owner-Loop wie stdout/stderr bedient.
+/// Die Eingabepipe wird unabhängig von den Ausgabepipes und mit begrenzter Wartezeit bedient.
 pub fn run_with_input(
     executable: &Path,
     directory: &Path,
@@ -267,6 +276,13 @@ pub fn run_with_input(
 pub const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(target_os = "linux")]
 pub mod host;
+#[cfg(windows)]
+#[path = "host_windows.rs"]
+pub mod host;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::run_local;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Domain {
     Host,
@@ -392,8 +408,10 @@ fn dispatch(
     cancellation: &Cancellation,
     environment: &Environment,
     parent_loss: ParentLoss,
-    mut stderr_observer: Option<StderrObserver<'_>>,
+    stderr_observer: Option<StderrObserver<'_>>,
 ) -> Result<Output, Error> {
+    #[cfg(target_os = "linux")]
+    let mut stderr_observer = stderr_observer;
     #[cfg(target_os = "linux")]
     if domain == Domain::Host {
         if let Some(result) = host::invoke(
@@ -423,6 +441,7 @@ fn dispatch(
         stderr_observer,
     )
 }
+#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn run_local(
     domain: Domain,
@@ -472,6 +491,13 @@ fn run_local(
     command.envs(environment.set.iter().map(|(key, value)| (key, value)));
     #[cfg(target_os = "linux")]
     host::configure_local_command(&mut command, domain == Domain::Bundled)?;
+    #[cfg(not(target_os = "linux"))]
+    if parent_loss == ParentLoss::Terminate {
+        return Err(Error::Launch(
+            "parent-loss termination is unavailable on this Unix platform".into(),
+        ));
+    }
+    #[cfg(target_os = "linux")]
     if parent_loss == ParentLoss::Terminate {
         let parent = unsafe { libc::getpid() };
         // Nur libc nach fork; die zweite Parentprüfung schließt das Fenster vor prctl.
@@ -685,7 +711,7 @@ fn run_local(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{
@@ -1049,7 +1075,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod observer_tests {
     use super::*;
     #[test]
@@ -1087,6 +1113,4 @@ mod observer_tests {
             .unwrap()
             .starts_with("café: progress\n"));
     }
-
-
 }

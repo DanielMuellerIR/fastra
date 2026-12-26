@@ -2,7 +2,7 @@
   <img src="screenshots/app-icon.png" width="128" alt="Fastra App-Icon">
 </p>
 
-# Fastra – Nativer Texteditor für macOS und Linux
+# Fastra – Nativer Texteditor für macOS, Linux und Windows 11
 
 **🌐 Sprache / Language:** [English](README.md) · [Deutsch](README.de.md)
 
@@ -469,6 +469,14 @@ OpenPGP-Signatur. Alle Einstiegsskripte besitzen `--help`. Details stehen in den
 [Linux-Build- und Paketierungshinweisen](docs/linux-port/F16-PACKAGING.md).
 
 Linux-Benutzerinstallationen bieten **Updates …**: Die automatische tägliche GitHub-Prüfung lässt sich dort abschalten. Neue stabile Linux-Pakete werden erst nach Freigabe geladen und vor dem atomaren Versionswechsel gegen das herausgebersignierte Linux-Manifest und das Laufzeitmanifest geprüft. Die neue Fassung gilt nach Beenden und erneutem Start; die laufende Sitzung bleibt erhalten. Quellbuilds, Systempakete und der optionale Toolkitkanal behalten ihren bisherigen Updateweg.
+
+## Windows 11 (x64 und ARM64)
+
+Für Windows 11 stehen portable ZIP-Archive und Pro-Benutzer-Installer (`%LOCALAPPDATA%\Fastra`) jeweils für **x64** und **ARM64** bereit. Die Windows-Ausgabe teilt sich den Rust-Kern und die GTK4-/GtkSourceView5-Oberfläche mit Linux, nutzt für Markdown-Vorschau, visuellen Markdown-Editor und PDF-/Systemdruck ein eingebettetes **WebView2** (strikte Beschränkung auf lokale virtuelle Origins ohne ausgehenden Netzwerkverkehr) und bündelt die eigenen Schriften (`Sora`, `Geist`, `Geist Mono`), gepinntes ICU 78.3, gepatchtes Pango-Soft-Wrap sowie AccessKit-aktiviertes GTK4 für Windows UI Automation und die Sprachausgabe (Narrator).
+
+- **Lokale Helfer:** Nutzt lokal installierte Werkzeuge `md-clip.exe` (Smart Paste HTML/RTF → Markdown mit atomarem Rückgängig) und `poormans-text.exe` (Dokument- und Sammlungsimport mit Fortschritt, kooperativem Abbruch und Rückweg über `App Paths\Fastra.exe`) ohne zweite Konverterlogik.
+- **Updates:** Pro-Benutzer-Installationen unterstützen Ed25519-signierte Side-by-Side-Updates (**Updates …**) erst nach ausdrücklicher Zustimmung; laufende Sitzungen und ungesicherte Tabs bleiben bis zum regulären Neustart geöffnet. Portable und Quellbuilds erzeugen keinen automatischen Update-Netzwerkverkehr.
+- **Aus dem Quellcode bauen und paketieren:** Siehe [windows/README.md](windows/README.md) (`tools/windows-native/build-runtime.py`, `windows/build.ps1`, `windows/package.ps1`, `windows/test-smoke.ps1` und `windows/test-hardware-x64.ps1`).
 
 ## Voraussetzungen & Installation
 

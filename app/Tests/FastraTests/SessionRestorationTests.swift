@@ -427,11 +427,14 @@ func sessionAllLoadsFailReturnsToWelcome() async throws {
     #expect(state.availableState() != nil,
             "Der Vorcheck sieht die Datei noch; erst das echte Laden muss scheitern")
     let workspace = Workspace(defaults: defaults)
+    var warnings: [Workspace.Warning] = []
+    workspace.warningHandler = { warnings.append($0) }
     var finished = false
     workspace.restore(state) { finished = true }
     _ = await waitUntil { finished }
 
     #expect(finished)
+    #expect(warnings == [.loadFailed(file.canonicalFileURL)])
     #expect(workspace.projectURL == nil)
     #expect(workspace.tabs.count == 1)
     #expect(workspace.tabs[0].isPristineScratch)

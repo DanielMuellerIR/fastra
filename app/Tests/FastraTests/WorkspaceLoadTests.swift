@@ -52,6 +52,25 @@ private func waitForInitialSearchTurn() async {
 
 // MARK: - Tests: Normaler Ladevorgang
 
+@Test("Textdatei startet den Ladevorgang ohne Warten auf den Importkatalog")
+@MainActor
+func wsLoad_plainTextOpensDirectly() async throws {
+    let (defaults, suite) = makeFreshDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let ws = Workspace(defaults: defaults)
+    let content = "Test tastatur"
+    let url = try writeTmpUTF8(content)
+    defer { try? FileManager.default.removeItem(at: url) }
+
+    var opened: URL?
+    ws.openFileOrFolder(at: url) { opened = $0 }
+    #expect(ws.activeTab?.isLoading == true)
+    _ = await waitUntil { opened != nil }
+    #expect(opened == url)
+    #expect(ws.tabs.count == 1)
+    #expect(ws.activeTab?.content == content)
+}
+
 @Test("loadFile: Platzhalter-Tab isLoading = true sofort nach dem Aufruf")
 @MainActor
 func wsLoad_placeholderIsLoadingImmediately() async throws {
@@ -167,10 +186,13 @@ func wsLoad_nonexistentFile_placeholderRemoved() async throws {
     let prevID = ws.activeTabID
 
     var completionResult: Bool? = nil
+    var warnings: [Workspace.Warning] = []
+    ws.warningHandler = { warnings.append($0) }
     ws.loadFile(at: ghost) { ok in completionResult = ok }
 
     // Auf Completion warten.
     _ = await waitUntil { completionResult != nil }
+    #expect(warnings == [.loadFailed(ghost.canonicalFileURL)])
 
     #expect(completionResult == false, "Fehlerfall: Completion soll false liefern")
     #expect(ws.tabs.count == tabsBefore,
@@ -781,6 +803,8 @@ func wsLoad_renamedReadDoesNotServeFolderMatchJumpOfOldPath() async throws {
         return try FileLoader.load(url: url)
     }
 
+    var warnings: [Workspace.Warning] = []
+    ws.warningHandler = { warnings.append($0) }
     var firstOutcomes: [FileLoadOutcome] = []
     let firstGeneration = ws.beginMatchJump()
     ws.loadFolderMatchFile(atCanonicalURL: original,
@@ -828,6 +852,7 @@ func wsLoad_renamedReadDoesNotServeFolderMatchJumpOfOldPath() async throws {
     // umbenannten Platzhalters darf keinen Auftrag ein zweites Mal melden.
     #expect(firstOutcomes == [.cancelled])
     #expect(secondOutcomes == [.failed])
+    #expect(warnings == [.loadFailed(original)])
     #expect(ws.tabs.filter { $0.url == original }.isEmpty,
             "Für den verschwundenen alten Pfad darf kein Platzhalter zurückbleiben")
 }

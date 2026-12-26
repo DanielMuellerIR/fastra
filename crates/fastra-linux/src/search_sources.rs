@@ -1,6 +1,8 @@
 //! Suchquellen verwenden echte Pfade und eine frisch zusammengeführte private Ablage.
 use super::*;
-use fastra_workflow::search_locations::{Change, FileSet, FolderStatus, ProjectChange, SavedFolder, SavedFolderSet, Settings, Store};
+use fastra_workflow::search_locations::{
+    Change, FileSet, FolderStatus, ProjectChange, SavedFolder, SavedFolderSet, Settings, Store,
+};
 use std::{collections::VecDeque, path::PathBuf, rc::Weak};
 pub(super) struct Request {
     pub roots: Vec<PathBuf>,
@@ -45,10 +47,8 @@ pub(super) struct Controls {
     queued_exclusions_generation: Cell<u64>,
 }
 pub(crate) fn config_root() -> Result<PathBuf, String> {
-    let root = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .ok_or("No configuration directory")?;
+    let root =
+        crate::platform::base("XDG_CONFIG_HOME", ".config").ok_or("No configuration directory")?;
     if !root.is_absolute() {
         return Err("Configuration directory must be absolute".into());
     }
@@ -142,8 +142,12 @@ impl Controls {
             ui.lang
                 .text("Aktives Datei-Set löschen", "Delete active file set"),
         );
-        let folder_save = gtk::Button::with_label(ui.lang.text("Ordnerauswahl speichern…", "Save Folder Selection…"));
-        let folder_add = gtk::Button::with_label(ui.lang.text("Ordner hinzufügen…", "Add folders…"));
+        let folder_save = gtk::Button::with_label(
+            ui.lang
+                .text("Ordnerauswahl speichern…", "Save Folder Selection…"),
+        );
+        let folder_add =
+            gtk::Button::with_label(ui.lang.text("Ordner hinzufügen…", "Add folders…"));
         let folder_origin = git_view::label("");
         folder_origin.set_ellipsize(gtk::pango::EllipsizeMode::End);
         folder_origin.set_visible(false);
@@ -285,10 +289,14 @@ impl Controls {
                 .into());
         }
         let settings = self.settings.borrow();
-        let selected = settings.selected_folders().filter(|_| self.project.is_none());
+        let selected = settings
+            .selected_folders()
+            .filter(|_| self.project.is_none());
         let saved_folders = selected.map(|set| set.folders.clone()).unwrap_or_default();
-        let saved_files = selected.and_then(|set| set.matches.as_ref())
-            .map(|matches| matches.paths().collect::<Vec<_>>()).unwrap_or_default();
+        let saved_files = selected
+            .and_then(|set| set.matches.as_ref())
+            .map(|matches| matches.paths().collect::<Vec<_>>())
+            .unwrap_or_default();
         let (roots, paths) = if let Some(root) = self.project.as_ref() {
             let p = settings.project(root);
             (
@@ -334,7 +342,12 @@ impl Controls {
         })
     }
     fn checked_folders(settings: &Settings) -> Vec<PathBuf> {
-        settings.folders.iter().filter(|folder| folder.enabled).map(|folder| folder.path()).collect()
+        settings
+            .folders
+            .iter()
+            .filter(|folder| folder.enabled)
+            .map(|folder| folder.path())
+            .collect()
     }
     #[cfg(debug_assertions)]
     pub fn test_root(self: &Rc<Self>, path: PathBuf) {

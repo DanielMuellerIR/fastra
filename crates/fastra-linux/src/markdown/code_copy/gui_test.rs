@@ -1,14 +1,12 @@
+#![cfg(unix)]
+
 use super::*;
 use std::time::Instant;
 
-fn input(view: &webkit6::WebView, x: f64, y: f64, keys: Option<&str>) {
+fn input(view: &crate::web::View, x: f64, y: f64, keys: Option<&str>) {
     let native = view.native().unwrap();
     let surface = native.surface().unwrap();
-    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_surface_get_xid".as_ptr()) };
-    assert!(!symbol.is_null());
-    let getter: unsafe extern "C" fn(*mut std::ffi::c_void) -> libc::c_ulong =
-        unsafe { std::mem::transmute(symbol) };
-    let id = unsafe { getter(surface.as_ptr().cast()) }.to_string();
+    let id = crate::web::surface_handle(&surface).unwrap().to_string();
     let point = view
         .compute_point(
             &native.clone().dynamic_cast::<gtk::Widget>().unwrap(),
@@ -122,7 +120,6 @@ pub(super) fn start(ui: Rc<Ui>) {
     let undo_revision = Cell::new(0);
     let resize_width = Cell::new(0);
     let printed = Rc::new(Cell::new(false));
-    let print_job = RefCell::new(None::<webkit6::PrintOperation>);
     glib::timeout_add_local(Duration::from_millis(80), move || {
         assert!(
             start.elapsed() < Duration::from_secs(70),
@@ -388,20 +385,27 @@ pub(super) fn start(ui: Rc<Ui>) {
             }
             18 => {
                 if reply.borrow_mut().take().is_some() {
-                    let operation = webkit6::PrintOperation::new(&preview.view);
                     let done = printed.clone();
-                    operation.connect_finished(move |_| done.set(true));
-                    operation.connect_failed(|_, error| panic!("native code print: {error}"));
-                    let settings = gtk::PrintSettings::new();
-                    settings.set_printer("Print to File");
                     let path =
                         std::path::PathBuf::from(std::env::var_os("FASTRA_UI_TEST_ROOT").unwrap())
                             .join("code-controls-hidden.pdf");
-                    settings.set("output-uri", Some(&gio::File::for_path(path).uri()));
-                    settings.set("output-file-format", Some("pdf"));
-                    operation.set_print_settings(&settings);
-                    operation.print();
-                    *print_job.borrow_mut() = Some(operation);
+                    preview.view.print(
+                        &ui.window,
+                        crate::web::PrintTarget::Pdf(path),
+                        crate::web::PrintOptions {
+                            page: crate::print_view::page_setup(),
+                            #[cfg(windows)]
+                            header_footer: false,
+                            #[cfg(windows)]
+                            background: false,
+                            #[cfg(windows)]
+                            title: "Code copy".into(),
+                        },
+                        move |result| {
+                            result.expect("native code print");
+                            done.set(true);
+                        },
+                    );
                     stage.set(19);
                 }
             }

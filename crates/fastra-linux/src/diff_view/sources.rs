@@ -1,6 +1,6 @@
 use super::*;
 use crate::Document;
-use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{io::Read, path::Path};
 #[derive(Clone)]
 pub(super) enum Choice {
     File(PathBuf),
@@ -37,9 +37,7 @@ impl Origin {
     pub fn protected_identities(&self) -> Vec<fastra_io::FileIdentity> {
         let mut identities = self.identity.into_iter().collect::<Vec<_>>();
         if let Some(doc) = self.document.upgrade() {
-            identities.extend(
-                doc.source_identity(),
-            );
+            identities.extend(doc.source_identity());
         }
         identities
     }
@@ -65,7 +63,10 @@ pub(super) struct Loaded {
 }
 impl Loaded {
     pub fn verify_file(&self, cancel: &fastra_core::Cancellation) -> Result<(), String> {
-        debug_assert!(!glib::MainContext::default().is_owner(), "Full comparison reads belong on a worker");
+        debug_assert!(
+            !glib::MainContext::default().is_owner(),
+            "Full comparison reads belong on a worker"
+        );
         self.file.as_ref().map_or(Ok(()), |file| {
             file.verify_current(cancel)
                 .map_err(|error| document_error(self.lang, error))
@@ -255,16 +256,22 @@ pub(super) fn problem(path: &Path, lang: Language) -> Option<String> {
                 )
                 .into());
         }
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(path)
-            .map_err(|e| {
-                format!(
-                    "{} {e}",
-                    lang.text("Datei nicht lesbar:", "Cannot read file:")
-                )
-            })?;
+        #[cfg(unix)]
+        let opened = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(path)
+        };
+        #[cfg(windows)]
+        let opened = crate::platform::read_regular(path);
+        let file = opened.map_err(|e| {
+            format!(
+                "{} {e}",
+                lang.text("Datei nicht lesbar:", "Cannot read file:")
+            )
+        })?;
         if !file.metadata().map_err(|e| e.to_string())?.is_file() {
             return Err(lang
                 .text(

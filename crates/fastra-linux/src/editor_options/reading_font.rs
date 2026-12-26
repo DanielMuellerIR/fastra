@@ -1,7 +1,7 @@
 //! Gemeinsame Leseschrift ohne Neuladen oder Eingriffe in den Rich-Undo-Verlauf.
 use super::*;
-use gtk::{gio, pango};
-use webkit6::prelude::*;
+use crate::web::ViewExt as _;
+use gtk::pango;
 const FILE: &str = "reading-font.json";
 struct Controls {
     choice: glib::WeakRef<gtk::DropDown>,
@@ -11,12 +11,14 @@ struct Controls {
 }
 struct State {
     selection: Rc<super::font_selection::Selection>,
-    views: RefCell<Vec<glib::WeakRef<webkit6::WebView>>>,
+    views: RefCell<Vec<glib::WeakRef<crate::web::View>>>,
     controls: RefCell<Vec<Controls>>,
 }
 impl std::ops::Deref for State {
     type Target = super::font_selection::Selection;
-    fn deref(&self) -> &Self::Target { &self.selection }
+    fn deref(&self) -> &Self::Target {
+        &self.selection
+    }
 }
 thread_local! {
     static STATE: RefCell<Option<Rc<State>>> = const { RefCell::new(None) };
@@ -28,19 +30,31 @@ fn state(context: &pango::Context) -> Rc<State> {
             return state.clone();
         }
         let state = Rc::new(State {
-            selection: super::font_selection::Selection::new(font::faces(context, false), FILE, super::font_selection::Policy::Held(|| APP.with(|app| app.borrow().upgrade()))),
+            selection: super::font_selection::Selection::new(
+                font::faces(context, false),
+                FILE,
+                super::font_selection::Policy::Held(|| APP.with(|app| app.borrow().upgrade())),
+            ),
             views: RefCell::new(Vec::new()),
             controls: RefCell::new(Vec::new()),
         });
         *slot.borrow_mut() = Some(state.clone());
         let owner = Rc::downgrade(&state);
-        state.selection.on_change(move |apply| { if let Some(state) = owner.upgrade() { if apply { state.apply(); } else { state.refresh(); } } });
+        state.selection.on_change(move |apply| {
+            if let Some(state) = owner.upgrade() {
+                if apply {
+                    state.apply();
+                } else {
+                    state.refresh();
+                }
+            }
+        });
         state.load();
         state
     })
 }
 impl State {
-    fn apply_web(&self, view: &webkit6::WebView) {
+    fn apply_web(&self, view: &crate::web::View) {
         let css = font::face_css(
             "body",
             self.description().as_ref(),
@@ -50,14 +64,14 @@ impl State {
         // Nur ein Stylesheet im Kopf ändern. Contenteditable, Auswahl und native
         // Editierhistorie bleiben unangetastet; ein späterer Font-Ladevorgang darf
         // die Bestätigung einer inzwischen neueren Wahl nicht überschreiben.
-        view.evaluate_javascript(&format!(r#"(async()=>{{
+        view.evaluate(&format!(r#"(async()=>{{
             if(!document.head)return;
             let sheet=document.getElementById('fastra-reading-font');
             if(!sheet){{sheet=document.createElement('style');sheet.id='fastra-reading-font';document.head.append(sheet);}}
             const css={css};sheet.textContent=css;
             await document.fonts.ready;
             if(sheet.textContent===css)window.fastraReadingFontApplied=css;
-        }})()"#), None, None, None::<&gio::Cancellable>, |_| {});
+        }})()"#));
     }
     fn apply(&self) {
         let views: Vec<_> = self
@@ -74,9 +88,15 @@ impl State {
         }
         self.refresh();
     }
-    fn load(&self) { self.selection.load(); }
-    fn choose(&self, face: Option<String>) { self.selection.choose(face); }
-    fn save(&self) { self.selection.save(); }
+    fn load(&self) {
+        self.selection.load();
+    }
+    fn choose(&self, face: Option<String>) {
+        self.selection.choose(face);
+    }
+    fn save(&self) {
+        self.selection.save();
+    }
     fn refresh(&self) {
         self.updating.set(true);
         let error = self.error.borrow().clone();
@@ -103,16 +123,14 @@ pub(crate) fn install(app: &gtk::Application) {
         state(&gtk::Label::new(None).pango_context());
     });
 }
-pub(crate) fn install_web(view: &webkit6::WebView) {
+pub(crate) fn install_web(view: &crate::web::View) {
     let state = state(&view.pango_context());
     state.views.borrow_mut().push(view.downgrade());
     state.apply_web(view);
     let weak = Rc::downgrade(&state);
-    view.connect_load_changed(move |view, event| {
-        if event == webkit6::LoadEvent::Finished {
-            if let Some(state) = weak.upgrade() {
-                state.apply_web(view);
-            }
+    view.connect_document_loaded(move |view| {
+        if let Some(state) = weak.upgrade() {
+            state.apply_web(view);
         }
     });
 }
@@ -195,9 +213,9 @@ pub(super) fn controls(lang: crate::Language, group: &gtk::Box) {
 }
 pub(super) fn pending() -> bool {
     STATE.with(|slot| {
-        slot.borrow().as_ref().is_some_and(|state| {
-            state.is_pending()
-        })
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|state| state.is_pending())
     })
 }
 pub(super) fn can_close(ui: &Ui) -> bool {

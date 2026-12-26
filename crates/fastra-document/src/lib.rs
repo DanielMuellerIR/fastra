@@ -1,5 +1,5 @@
-//! Linux-Dokumentbasis; aufrufende Hosts führen synchrone Dateioperationen im Hintergrund aus.
-#![cfg(target_os = "linux")]
+//! Dokumentbasis; aufrufende Hosts führen synchrone Dateioperationen im Hintergrund aus.
+#![cfg(any(target_os = "linux", windows))]
 
 use fastra_core::{
     encoding::{self, Decoded, Encoding, EncodingError, LineEnding},
@@ -10,10 +10,14 @@ use std::{
     fs::{self, File, Metadata, OpenOptions},
     io,
     ops::Range,
-    os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+#[cfg(unix)]
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+#[cfg(windows)]
+mod windows;
 
 mod readonly;
 pub use readonly::ReadOnlyTextDocument;
@@ -73,10 +77,17 @@ pub struct SourceIdentity {
     modified: (i64, i64),
     changed: (i64, i64),
     mode: u32,
+    #[cfg(unix)]
     uid: u32,
+    #[cfg(unix)]
     gid: u32,
+    #[cfg(windows)]
+    links: u32,
+    #[cfg(windows)]
+    file_id: [u8; 16],
 }
 impl SourceIdentity {
+    #[cfg(unix)]
     fn from_metadata(meta: &Metadata) -> Self {
         Self {
             device: meta.dev(),
@@ -100,6 +111,17 @@ impl SourceIdentity {
     }
 }
 
+fn source_identity(file: &File, meta: &Metadata) -> Result<SourceIdentity> {
+    #[cfg(unix)]
+    {
+        let _ = file;
+        Ok(SourceIdentity::from_metadata(meta))
+    }
+    #[cfg(windows)]
+    {
+        Ok(windows::identity(file, meta)?)
+    }
+}
 #[derive(Debug)]
 struct Source {
     file: File,
@@ -110,41 +132,63 @@ struct Source {
 impl Source {
     fn open(path: &Path, cancel: &Cancellation) -> Result<Self> {
         check(cancel)?;
+        #[cfg(unix)]
         fastra_io::check_runtime_path(path)?;
         let requested = if path.is_absolute() {
             path.to_owned()
         } else {
             std::env::current_dir()?.join(path)
         };
+        #[cfg(unix)]
         let target = fs::canonicalize(&requested)?;
         // O_NONBLOCK verhindert schon beim Öffnen das Warten auf einen FIFO-Schreiber.
+        #[cfg(unix)]
         let file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
             .open(&target)?;
+        #[cfg(unix)]
         fastra_io::check_runtime_file(&file)?;
+        #[cfg(windows)]
+        let (file, target) = windows::open(&requested)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(Error::NotRegular);
         }
+        let identity = source_identity(&file, &metadata)?;
         let source = Self {
             file,
             requested,
             target,
-            identity: SourceIdentity::from_metadata(&metadata),
+            identity,
         };
         source.verify(cancel)?;
         Ok(source)
     }
     fn verify(&self, cancel: &Cancellation) -> Result<()> {
         check(cancel)?;
+        #[cfg(unix)]
         fastra_io::check_runtime_path(&self.requested)?;
+        #[cfg(unix)]
         fastra_io::check_runtime_file(&self.file)?;
-        if SourceIdentity::from_metadata(&self.file.metadata()?) != self.identity
-            || fs::canonicalize(&self.requested).map_err(|_| Error::Stale)? != self.target
-            || SourceIdentity::from_metadata(&fs::metadata(&self.target).map_err(|_| Error::Stale)?)
-                != self.identity
-        {
+        if source_identity(&self.file, &self.file.metadata()?)? != self.identity {
+            return Err(Error::Stale);
+        }
+        #[cfg(unix)]
+        let (target, identity) = (
+            fs::canonicalize(&self.requested).map_err(|_| Error::Stale)?,
+            SourceIdentity::from_metadata(&fs::metadata(&self.target).map_err(|_| Error::Stale)?),
+        );
+        #[cfg(windows)]
+        let (target, identity) = {
+            let (file, target) = windows::open(&self.requested).map_err(|_| Error::Stale)?;
+            let identity = file
+                .metadata()
+                .and_then(|meta| windows::identity(&file, &meta))
+                .map_err(|_| Error::Stale)?;
+            (target, identity)
+        };
+        if target != self.target || identity != self.identity {
             return Err(Error::Stale);
         }
         Ok(())
@@ -169,9 +213,16 @@ impl Source {
         while done < count {
             check(cancel)?;
             let end = count.min(done + TEXT_SECTION_BYTES);
+            #[cfg(unix)]
             let read = self
                 .file
                 .read_at(&mut bytes[done..end], offset + done as u64)?;
+            #[cfg(windows)]
+            let read = std::os::windows::fs::FileExt::seek_read(
+                &self.file,
+                &mut bytes[done..end],
+                offset + done as u64,
+            )?;
             if read == 0 {
                 return Err(Error::Stale);
             }
@@ -422,7 +473,17 @@ impl Document {
                     }));
                 }
             }
-            let snapshot = match Snapshot::read_bounded(&source.target, EDITABLE_BYTES, cancel) {
+            #[cfg(unix)]
+            let writable = true;
+            #[cfg(windows)]
+            let writable =
+                source.identity.links == 1 && source.identity.mode & windows::READONLY == 0;
+            let write_basis = if writable {
+                Snapshot::read_bounded(&source.target, EDITABLE_BYTES, cancel)
+            } else {
+                Err(fastra_io::Error::UnsupportedMetadata)
+            };
+            let snapshot = match write_basis {
                 Ok(snapshot) => TextBasis::Writable(snapshot),
                 // Die Lesebasis wiederholt Datei- und Größenprüfung ohne Schreibmetadaten.
                 // Auch deren eigenes Limit darf keine lesbare Datei sperren; Abbruch

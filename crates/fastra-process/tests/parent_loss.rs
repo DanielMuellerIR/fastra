@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use fastra_process::{run_with_stderr, Cancellation, Environment, ParentLoss, Policy};
 use std::{
     fs,

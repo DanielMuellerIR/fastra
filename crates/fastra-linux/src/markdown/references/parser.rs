@@ -65,8 +65,12 @@ fn percent(raw: &str) -> Option<String> {
 }
 pub(super) fn uri_scheme(path: &str) -> Option<(&str, &str)> {
     path.split_once(':').filter(|(scheme, _)| {
-        scheme.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-            && scheme.bytes()
+        scheme
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && scheme
+                .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
     })
 }
@@ -90,6 +94,10 @@ pub(super) fn destination(raw: &str, document: Option<&Path>) -> Destination {
     };
     if path.is_empty() {
         return Destination::Local(document.map(Path::to_path_buf), anchor);
+    }
+    #[cfg(windows)]
+    if windows_drive_path(&decoded) {
+        return Destination::Local(Some(decoded.into()), anchor);
     }
     if let Some((scheme, rest)) = uri_scheme(path) {
         if !scheme.eq_ignore_ascii_case("file") {
@@ -136,6 +144,11 @@ pub(super) fn destination(raw: &str, document: Option<&Path>) -> Destination {
         let Some(path) = percent(&protected) else {
             return Destination::Invalid;
         };
+        #[cfg(windows)]
+        let path = path
+            .strip_prefix('/')
+            .filter(|path| windows_drive_path(path))
+            .unwrap_or(&path);
         return Destination::Local(Some(PathBuf::from(path)), anchor);
     }
     let path = Path::new(&decoded);
@@ -148,6 +161,14 @@ pub(super) fn destination(raw: &str, document: Option<&Path>) -> Destination {
         anchor,
     )
 }
+#[cfg(windows)]
+fn windows_drive_path(path: &str) -> bool {
+    matches!(
+        path.as_bytes(),
+        [b'a'..=b'z' | b'A'..=b'Z', b':', b'/' | b'\\', ..]
+    )
+}
+
 pub(super) fn anchor(title: &str) -> String {
     let mut slug = String::new();
     for c in title.to_lowercase().chars() {
@@ -489,6 +510,25 @@ mod tests {
     fn parsed(source: &str) -> Parsed {
         parse(source, 10_000, 10_000, &Cancellation::default()).unwrap()
     }
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_paths_and_local_file_urls_keep_the_drive() {
+        for raw in [
+            "C:/docs/a.md#one",
+            "file:///C:/docs/a.md#one",
+            "file://localhost/C:/docs/a.md#one",
+        ] {
+            assert_eq!(
+                destination(raw, None),
+                Destination::Local(Some(PathBuf::from("C:/docs/a.md")), Some("one".into()))
+            );
+        }
+        assert_eq!(
+            destination("file://server/share/a.md", None),
+            Destination::Remote
+        );
+    }
+
     #[test]
     fn file_url_resolution_matches_actual_foundation_provider() {
         let values: Vec<serde_json::Value> = serde_json::from_str(include_str!(

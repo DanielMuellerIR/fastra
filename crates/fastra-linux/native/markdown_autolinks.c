@@ -1,6 +1,10 @@
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <pthread.h>
+#endif
 #include <cmark-gfm.h>
 #include <cmark-gfm-extension_api.h>
 #include <cmark-gfm-core-extensions.h>
@@ -12,8 +16,19 @@
 #define STEP_LIMIT 500000
 
 #include "markdown_autolinks.h"
+#ifdef _WIN32
+static INIT_ONCE initialized = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK initialize(PINIT_ONCE once, PVOID parameter, PVOID *context) {
+  (void)once;
+  (void)parameter;
+  (void)context;
+  cmark_gfm_core_extensions_ensure_registered();
+  return TRUE;
+}
+#else
 static pthread_once_t initialized=PTHREAD_ONCE_INIT;
 static void initialize(void) { cmark_gfm_core_extensions_ensure_registered(); }
+#endif
 void fastra_plan_free(fastra_plan *plan) {
   for(size_t i=0;i<plan->count;i++){free(plan->atoms[i].url);free(plan->atoms[i].text);free(plan->atoms[i].spans);}
   free(plan->atoms);plan->atoms=NULL;plan->count=0;
@@ -24,7 +39,11 @@ int fastra_plan_parse(const unsigned char *source,size_t length,int (*cancelled)
   if(length>SOURCE_LIMIT)return 2;
   if(memchr(source,0,length)||memchr(source,'\r',length))return 3;
   if(cancelled && cancelled(context))return 1;
+#ifdef _WIN32
+  if (!InitOnceExecuteOnce(&initialized, initialize, NULL, NULL)) return 3;
+#else
   pthread_once(&initialized,initialize);
+#endif
   cmark_parser *parser=cmark_parser_new(CMARK_OPT_FOOTNOTES);
   fastra_control control={.cancelled=cancelled,.context=context,.max_steps=STEP_LIMIT,.preserve_footnote_definitions=1};parser->fastra_control=&control;
   const char *extensions[]={"autolink","strikethrough","tagfilter","tasklist","table"};

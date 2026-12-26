@@ -6,11 +6,21 @@ use fastra_diff::{
 use gtk::{gio, prelude::*};
 use std::{
     cell::{Cell, RefCell},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::{Rc, Weak},
     sync::Arc,
 };
 const PAGE: usize = 100;
+fn pair_path_inside(path: &Path, root: &Path) -> Result<bool, String> {
+    #[cfg(windows)]
+    fastra_io::check_runtime_path(path).map_err(|e| e.to_string())?;
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    Ok(metadata.is_file()
+        && fastra_io::canonicalize_local(path)
+            .map_err(|e| e.to_string())?
+            .starts_with(root))
+}
+
 pub(super) struct View {
     window: gtk::Window,
     ui: Weak<Ui>,
@@ -309,7 +319,7 @@ impl View {
         let row = model.rows.get(self.selected.get()?)?;
         Some((
             model.left_root.join(&row.relative_path),
-            model.right_root.join(&row.relative_path),
+            model.right_root.join(row.right_path()),
         ))
     }
     fn open_one(self: &Rc<Self>, index: usize) {
@@ -356,12 +366,7 @@ impl View {
         support::background(
             move || {
                 for (path, root) in [(&left, &model.left_root), (&right, &model.right_root)] {
-                    let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-                    if !metadata.is_file()
-                        || !std::fs::canonicalize(path)
-                            .map_err(|e| e.to_string())?
-                            .starts_with(root)
-                    {
+                    if !pair_path_inside(path, root)? {
                         return Err(lang
                             .text(
                                 "Dateipaar ist nicht mehr regulär innerhalb der gewählten Ordner.",
@@ -371,11 +376,13 @@ impl View {
                     }
                 }
                 cancel.check().map_err(|e| e.to_string())?;
-                let left_document = fastra_document::ReadOnlyTextDocument::open(&left, None, &cancel)
-                    .map_err(|error| super::loader::document_error(lang, &error))?;
+                let left_document =
+                    fastra_document::ReadOnlyTextDocument::open(&left, None, &cancel)
+                        .map_err(|error| super::loader::document_error(lang, &error))?;
                 super::text_limits::validate(left_document.text(), lang)?;
-                let right_document = fastra_document::ReadOnlyTextDocument::open(&right, None, &cancel)
-                    .map_err(|error| super::loader::document_error(lang, &error))?;
+                let right_document =
+                    fastra_document::ReadOnlyTextDocument::open(&right, None, &cancel)
+                        .map_err(|error| super::loader::document_error(lang, &error))?;
                 super::text_limits::validate(right_document.text(), lang)?;
                 if left_document.text().len() + right_document.text().len() > 4 * 1024 * 1024 {
                     return Err(lang
@@ -388,7 +395,9 @@ impl View {
                 right_document
                     .verify_current(&cancel)
                     .map_err(|e| e.to_string())?;
-                left_document.verify_current(&cancel).map_err(|e| e.to_string())?;
+                left_document
+                    .verify_current(&cancel)
+                    .map_err(|e| e.to_string())?;
                 Ok((left, right))
             },
             move |result| {
@@ -649,9 +658,45 @@ pub(super) fn open(ui: &Rc<Ui>) -> Rc<View> {
     state
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn run_selftest(ui: Rc<Ui>) {
     gui_test::run(ui);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn pair_open_keeps_right_casing_and_checks_canonical_containment() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let left = dir.path().join("left");
+    let right = dir.path().join("right");
+    let outside = dir.path().join("right-extra");
+    for folder in [&left, &right, &outside] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    std::fs::write(left.join("Example.TXT"), "left").unwrap();
+    std::fs::write(right.join("example.txt"), "right").unwrap();
+    let other = outside.join("example.txt");
+    std::fs::write(&other, "outside").unwrap();
+    let result = fastra_diff::folder::compare_folders(
+        &left,
+        &right,
+        FolderLimits::default(),
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let row = &result.rows[0];
+    assert_eq!(row.right_path(), Path::new("example.txt"));
+    assert!(pair_path_inside(
+        &result.left_root.join(&row.relative_path),
+        &result.left_root
+    )
+    .unwrap());
+    assert!(pair_path_inside(
+        &result.right_root.join(row.right_path()),
+        &result.right_root
+    )
+    .unwrap());
+    assert!(!pair_path_inside(&std::fs::canonicalize(other).unwrap(), &result.right_root).unwrap());
 }

@@ -12,6 +12,8 @@ final class SelfTestGitChanges {
         let enclosingScrollView: (NSView) -> NSScrollView?
         let scrollChangesList: (NSScrollView, CGFloat) -> Void
         let sendMouseClick: (NSPoint, NSWindow, NSEvent.ModifierFlags, Bool, Int) -> Bool
+        let postKey: (String, UInt16, Int, NSEvent.ModifierFlags) -> Void
+        let capture: (NSWindow, @escaping (Data?) -> Void) -> Void
         let waitFor: (TimeInterval, TimeInterval, @escaping () -> Bool,
                       @escaping (SelfTestPollBudget) -> Void, @escaping () -> Void) -> Void
         let waitForAsync: (TimeInterval, TimeInterval, @escaping (@escaping (Bool) -> Void) -> Void,
@@ -329,12 +331,92 @@ final class SelfTestGitChanges {
                     + "(Index: \(names), git: \(gitError)) — \(book.summary)")
             },
             then: {
-                try? FileManager.default.removeItem(at: base)
-                self.finish(true, "Verwerfen und Plus liegen getrennt nebeneinander; "
-                    + "echter Plus-Klick staged die zusammengefasste Ordnerzeile "
-                    + "material/ vollständig, ohne sie als Datei zu öffnen")
+                self.checkMissingCommitMessage(ws, base: base)
             }
         )
+    }
+
+    /// Im echten Änderungen-Tab nach dem Bereitstellen beide Eingabewege
+    /// prüfen. Ein gültiger Text wird nur eingetippt, nicht abgeschickt.
+    private func checkMissingCommitMessage(_ ws: Workspace, base: URL) {
+        var step = 0
+        var captured = false
+        var captureFailure: String?
+        self.waitFor(budget: 8, pause: 0.05, condition: {
+            if let failure = captureFailure {
+                try? FileManager.default.removeItem(at: base)
+                self.finish(.environment, failure)
+            }
+            guard NSApp.isActive, let window = self.mainWindowForAXChecks(), window.isKeyWindow,
+                  let content = window.contentView,
+                  ws.gitStatus?.stagedChanges.count == 2,
+                  let button = self.markerView(id: "gitPrimaryCommit", in: content) else { return false }
+            let hint = self.markerView(id: "gitMissingCommitMessage", in: content)
+            switch step {
+            case 0:
+                let point = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+                guard self.sendMouseClick(at: point, in: window, modifiers: []) else { return false }
+                step = 1
+            case 1:
+                guard hint != nil, window.firstResponder is NSTextView else { return false }
+                step = 2
+                if let path = ProcessInfo.processInfo.environment["FASTRA_GIT_COMMIT_DIR"] {
+                    let directory = URL(fileURLWithPath: path)
+                    do {
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    } catch {
+                        captureFailure = "Commit-Snapshot-Ordner konnte nicht angelegt werden: \(error.localizedDescription)"
+                        return false
+                    }
+                    self.runtime.capture(window) { data in
+                        guard let data else {
+                            captureFailure = "Commit-Snapshot lieferte keine Bilddaten"
+                            return
+                        }
+                        let url = directory.appendingPathComponent("commit-message.png")
+                        do {
+                            try data.write(to: url, options: .atomic)
+                            captured = true
+                        } catch {
+                            captureFailure = "Commit-Snapshot konnte nicht geschrieben werden: \(error.localizedDescription)"
+                        }
+                    }
+                } else { captured = true }
+            case 2:
+                guard captured else { return false }
+                self.runtime.postKey("x", 7, window.windowNumber, [])
+                step = 3
+            case 3:
+                guard ws.commitMessage == "x", hint == nil else { return false }
+                ws.commitMessage = "   "
+                // Fokus vor ⌘Enter explizit vom Commit-Feld lösen, damit Schritt 5 die echte Fokus-Rückkehr belegt.
+                window.makeFirstResponder(nil)
+                step = 4
+            case 4:
+                guard !(window.firstResponder is NSTextView) else { return false }
+                self.runtime.postKey("\r", 36, window.windowNumber, .command)
+                step = 5
+            case 5:
+                guard hint != nil, window.firstResponder is NSTextView, !ws.gitOperationsAreBusy else { return false }
+                ws.commitMessage = ""
+                self.runtime.postKey("y", 16, window.windowNumber, [])
+                step = 6
+            default:
+                return ws.commitMessage == "y" && !ws.gitOperationsAreBusy
+            }
+            return false
+        }, onTimeout: { book in
+            try? FileManager.default.removeItem(at: base)
+            if !NSApp.isActive {
+                self.finish(.environment, "Fastra verlor Vordergrundfokus in Schritt \(step) — \(book.summary)")
+            }
+            let key = NSApp.keyWindow
+            let focus = "Key=\(key?.windowNumber ?? -1), Dokument=\(self.mainWindowForAXChecks()?.windowNumber ?? -1), Modal=\(NSApp.modalWindow != nil), Sheet=\(key?.sheetParent != nil)"
+            self.finish(false, "Commit-Hinweis oder Fokus fehlt in Schritt \(step) — \(focus) — \(book.summary)")
+        }, then: {
+            try? FileManager.default.removeItem(at: base)
+            self.finish(true, "Ordner vollständig bereitgestellt. Leere Commit-Nachricht bei Klick und ⌘Enter erklärt, Fokus und Eingabe geprüft.")
+        })
     }
 
     /// Der Abschnittskopf „ÄNDERUNGEN“ mit Sammelknöpfen bleibt beim Scrollen
@@ -356,7 +438,7 @@ final class SelfTestGitChanges {
         let repo = base.appendingPathComponent("working-copy")
         do {
             try fm.createDirectory(at: repo, withIntermediateDirectories: true)
-            // 60 Dateien: sicher mehr, als in die Seitenleiste passen.
+            // Die feste Anzahl prüft zugleich die Zahl im Tab-Badge.
             for index in 1...60 {
                 try "Basis \(index)\n".write(
                     to: repo.appendingPathComponent(String(format: "datei-%02d.txt", index)),
@@ -388,6 +470,14 @@ final class SelfTestGitChanges {
                 self.finish(false, "(working tree) \(error.localizedDescription)")
             }
             DispatchQueue.main.async {
+                // Ein geerbtes hohes Fenster kann alle 60 Zeilen auf einmal
+                // zeigen. Vor dem Laden Platz für den echten Scrollweg lassen.
+                if let window = self.mainWindowForAXChecks(), window.frame.height > 900 {
+                    var frame = window.frame
+                    frame.origin.y = frame.maxY - 900
+                    frame.size.height = 900
+                    window.setFrame(frame, display: true, animate: false)
+                }
                 ws.openProject(at: repo)
                 self.pollGitStickyHeader(ws, base: base)
             }

@@ -1,7 +1,14 @@
 use fastra_core::{code_explanation::Manifest, local_control::*};
+
+#[cfg(windows)]
+const SOURCE: &str = r"C:\source";
+#[cfg(not(windows))]
+const SOURCE: &str = "/source";
+
 fn request(version: &str, location: &str, length: &str) -> String {
     format!(
-        r#"{{"version":{version},"id":"11111111-1111-4111-8111-111111111111","deadline":110,"operation":"snapshot","path":"/source","sha256":"{}","location":{location},"length":{length}}}"#,
+        r#"{{"version":{version},"id":"11111111-1111-4111-8111-111111111111","deadline":110,"operation":"snapshot","path":{},"sha256":"{}","location":{location},"length":{length}}}"#,
+        serde_json::to_string(SOURCE).unwrap(),
         "a".repeat(64)
     )
 }
@@ -58,14 +65,15 @@ fn large_supported_int64_protocol_versions_reach_unsupported() {
     }
 }
 fn provenance() -> String {
-    r#"{"schemaVersion":1.0,"runID":"22222222-2222-4222-8222-222222222222","kind":"original","hitIdentity":{"filesystemPath":"/source","archiveMembers":[],"archiveMemberBytes":[]},"sourceGeneration":{"device":9007199254740993.0,"inode":18446744073709550591.0,"size":0e999999,"modificationSeconds":-9223372036854775807.0,"modificationNanoseconds":10e-1,"changeSeconds":0.0,"changeNanoseconds":0e0},"archiveBinding":"notApplicable","positionBinding":"exactUTF16"}"#.into()
+    r#"{"schemaVersion":1.0,"runID":"22222222-2222-4222-8222-222222222222","kind":"original","hitIdentity":{"filesystemPath":SOURCE_PATH,"archiveMembers":[],"archiveMemberBytes":[]},"sourceGeneration":{"device":9007199254740993.0,"inode":18446744073709550591.0,"size":0e999999,"modificationSeconds":-9223372036854775807.0,"modificationNanoseconds":10e-1,"changeSeconds":0.0,"changeNanoseconds":0e0},"archiveBinding":"notApplicable","positionBinding":"exactUTF16"}"#
+        .replace("SOURCE_PATH", &serde_json::to_string(SOURCE).unwrap())
 }
 #[test]
 fn provenance_preserves_u64_and_signed_generation_without_float_rounding() {
     let raw = provenance();
     let p: Provenance = serde_json::from_str(&raw).unwrap();
     assert_eq!(p.schema_version, 1);
-    assert_eq!(p.hit_identity.filesystem_path, "/source");
+    assert_eq!(p.hit_identity.filesystem_path, SOURCE);
     assert_eq!(p.source_generation.device, 9_007_199_254_740_993);
     assert_eq!(p.source_generation.inode, 18_446_744_073_709_550_591);
     assert_eq!(
@@ -75,7 +83,7 @@ fn provenance_preserves_u64_and_signed_generation_without_float_rounding() {
     assert_eq!(p.source_generation.size, 0);
     assert!(p
         .validate(
-            "/source",
+            SOURCE,
             &Selection {
                 location: 0,
                 length: 0
@@ -97,7 +105,7 @@ fn provenance_preserves_u64_and_signed_generation_without_float_rounding() {
     assert_eq!(p.schema_version, 4_294_967_296);
     assert!(p
         .validate(
-            "/source",
+            SOURCE,
             &Selection {
                 location: 0,
                 length: 0

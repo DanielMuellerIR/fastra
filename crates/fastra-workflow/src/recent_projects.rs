@@ -1,9 +1,9 @@
 //! Zuletzt ausdrücklich gewählte Projekte; nur Pfade, keine Dokumentinhalte oder Autostarts.
+use crate::path_storage::{decode_path, encode_path, valid_absolute};
 use crate::{store_file::PrivateStore, Error};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
 };
 
@@ -23,9 +23,6 @@ impl Default for List {
         }
     }
 }
-fn valid(path: &[u8]) -> bool {
-    path.first() == Some(&b'/') && path.len() <= 4096 && !path.contains(&0)
-}
 impl List {
     fn decode(bytes: Option<&[u8]>) -> Result<Self, Error> {
         let list: Self = match bytes {
@@ -35,17 +32,17 @@ impl List {
         let mut seen = HashSet::new();
         if list.version != 1
             || list.paths.len() > MAX_PROJECTS
-            || list.paths.iter().any(|p| !valid(p) || !seen.insert(p))
+            || list
+                .paths
+                .iter()
+                .any(|p| !valid_absolute(p) || !seen.insert(p))
         {
             return Err(Error::Invalid("recent projects".into()));
         }
         Ok(list)
     }
     fn paths(self) -> Vec<PathBuf> {
-        self.paths
-            .into_iter()
-            .map(|p| std::ffi::OsString::from_vec(p).into())
-            .collect()
+        self.paths.into_iter().map(|p| decode_path(&p)).collect()
     }
 }
 #[derive(Clone)]
@@ -79,7 +76,7 @@ impl Store {
         mut observed: impl FnMut(),
     ) -> Result<Vec<PathBuf>, Error> {
         if let Change::Remember(path) | Change::Remove(path) = change {
-            if !valid(path.as_os_str().as_bytes()) {
+            if !valid_absolute(encode_path(path).as_ref()) {
                 return Err(Error::Invalid("project path".into()));
             }
         }
@@ -89,12 +86,12 @@ impl Store {
             observed();
             match change {
                 Change::Remember(path) => {
-                    let path = path.as_os_str().as_bytes();
-                    list.paths.retain(|p| p != path);
+                    let path = encode_path(path);
+                    list.paths.retain(|p| p.as_slice() != path.as_ref());
                     list.paths.insert(0, path.to_vec());
                     list.paths.truncate(MAX_PROJECTS);
                 }
-                Change::Remove(path) => list.paths.retain(|p| p != path.as_os_str().as_bytes()),
+                Change::Remove(path) => list.paths.retain(|p| p != encode_path(path).as_ref()),
                 Change::Clear => list.paths.clear(),
             }
             let bytes = serde_json::to_vec(&list)?;
@@ -110,7 +107,7 @@ impl Store {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};

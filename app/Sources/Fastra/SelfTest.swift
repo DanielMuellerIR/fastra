@@ -177,6 +177,10 @@ enum SelfTest {
         enclosingScrollView: { enclosingScrollView(of: $0) },
         scrollChangesList: { scrollGitChangesList($0, by: $1) },
         sendMouseClick: { sendMouseClick(at: $0, in: $1, modifiers: $2, viaApp: $3, clickCount: $4) },
+        postKey: { postKey($0, keyCode: $1, windowNumber: $2, modifiers: $3) },
+        capture: { window, completion in
+            typeScrollCapture(window: window) { completion($0?.data) }
+        },
         waitFor: { waitFor(budget: $0, pause: $1, condition: $2, onTimeout: $3, then: $4) },
         waitForAsync: { waitForAsync(budget: $0, pause: $1, check: $2, onTimeout: $3, then: $4) },
         finish: { finish($0, $1) },
@@ -365,6 +369,7 @@ enum SelfTest {
             .init(name: "snippetfiles", route: .mainWindow { runTextSnippetFilesTest() }),
             .init(name: "mdvisualfind", route: .mainWindow { runMarkdownVisualFindTest() }),
             .init(name: "mdtable", route: .mainWindow { runMarkdownTableTest() }),
+            .init(name: "mdtablenarrow", route: .mainWindow { runMarkdownTableTest(narrowOnly: true) }),
             .init(name: "mdtableinteraction", route: .mainWindow { runMarkdownTableTest(interactionOnly: true) }),
             .init(name: "mdtableinput", route: .mainWindow { runMarkdownTableTest(inputOnly: true) }),
             .init(name: "mdcomfort", route: .mainWindow { runMarkdownComfortTest() }),
@@ -2312,16 +2317,27 @@ enum SelfTest {
             }
             let (label, name, expectedScope) = steps[index]
             index += 1
-            // Vor Schritt 3 und 4 „Ausschlüsse“ fokussieren und den Fokus bestätigen.
-            // Schritt 4 holt die bereits offene Maske nur vor; ohne diesen Vorzustand
-            // könnte der Test mit dem Suchfokus aus Schritt 3 unverdient bestehen.
-            if index >= 3 {
-                guard let exclusions = editableTextField(id: "fastra.projectExclusions", in: root),
-                      searchWindow.makeFirstResponder(exclusions),
-                      !focusIsFindField() else {
+            // Der Bereichswechsel ist animiert. Das Suchfeld kann schon
+            // fokussiert sein, bevor SwiftUI die Ausschlüsse eingebaut hat.
+            guard index >= 3 else {
+                openSearch(label: label, name: name, expectedScope: expectedScope)
+                return
+            }
+            pollProjectExclusionsField(root: root) { field in
+                guard let field, field.window === searchWindow else {
+                    finish(false, "\(label): Ausschlussfeld fehlt im Suchfenster")
+                }
+                // Schritt 4 holt die offene Maske nur vor. Ein beliebiger
+                // Fokusverlust des Suchfelds wäre kein gültiger Ausgangszustand.
+                guard searchWindow.makeFirstResponder(field),
+                      let editor = field.currentEditor(),
+                      searchWindow.firstResponder === editor else {
                     finish(false, "\(label): Fokus ließ sich nicht auf „Ausschlüsse“ legen")
                 }
+                openSearch(label: label, name: name, expectedScope: expectedScope)
             }
+        }
+        func openSearch(label: String, name: Notification.Name, expectedScope: Workspace.SearchScope) {
             // Bei den ersten drei Schritten die Maske vorher schließen; der
             // letzte Schritt holt die offene Maske nur nach vorn.
             guard index < 4 else {
@@ -3294,7 +3310,8 @@ enum SelfTest {
         waitFor(budget: 2, pause: 0.1,
                 condition: {
                     field = editableTextField(id: "fastra.projectExclusions", in: root)
-                    return field != nil
+                    guard let field else { return false }
+                    return field.window != nil && !field.isHiddenOrHasHiddenAncestor && !field.visibleRect.isEmpty
                 },
                 onTimeout: { _ in completion(nil) },
                 then: { completion(field) })
@@ -10587,7 +10604,10 @@ enum SelfTest {
                 guard ok, let id = ws.activeTabID else { done(false, "Fixture lädt nicht") }
                 ids.append(id)
                 pollForJumpEditor(root: root, expectedContent: contents[index], label: "Tab \(index)") { tv in
-                    _ = window.makeFirstResponder(tv)
+                    guard tv.window === window, window.makeFirstResponder(tv),
+                          window.firstResponder === tv else {
+                        done(false, "Tab \(index): Editor hat keinen Tastaturfokus im Testfenster")
+                    }
                     let result = BufferSearch.find(in: contents[index], options: SearchOptions(
                         find: needle, replace: "", isRegex: false, caseSensitive: true))
                     guard let match = result.matches.first else { done(false, "Suchtreffer fehlt") }
@@ -10598,7 +10618,7 @@ enum SelfTest {
                               current.string == contents[index] else { return false }
                         return !current.selectionManager.textSelections.isEmpty
                     }, onTimeout: { book in
-                        done(false, "Editor ohne initialen Cursor — \(book.summary)")
+                        done(false, "Tab \(index): Editor ohne initialen Cursor — \(book.summary)")
                     }, then: {
                         NotificationCenter.default.postMatchJump(match, for: ws)
                         let expected = (contents[index] as NSString).range(of: needle)
@@ -11961,6 +11981,22 @@ enum SelfTest {
                 let rect = marker.convert(marker.bounds, to: nil)
                 try require(sendMouseClick(at: NSPoint(x: rect.midX, y: rect.midY), in: target, modifiers: [], viaApp: true), "Klick fehlgeschlagen: " + id)
             }
+            @MainActor func clickInput(_ entryID: String, in sheet: NSWindow) async throws {
+                // Die Vorschau kann fertig sein, bevor der LazyVStack die
+                // zugehörige Zeile im sichtbaren Bereich angelegt hat.
+                let id = "textWorkflowInput-" + entryID
+                try await wait {
+                    guard sheet.isKeyWindow, let root = sheet.contentView,
+                          let marker = markerView(id: id, in: root),
+                          marker.window === sheet, !marker.isHiddenOrHasHiddenAncestor else { return false }
+                    let center = NSPoint(x: marker.bounds.midX, y: marker.bounds.midY)
+                    if let clip = marker.enclosingScrollView?.contentView {
+                        return clip.bounds.contains(marker.convert(center, to: clip))
+                    }
+                    return root.visibleRect.contains(marker.convert(center, to: root))
+                }
+                try click(id, in: sheet)
+            }
             @MainActor func capture(_ name: String, in target: NSWindow) async throws {
                 guard let directory = ProcessInfo.processInfo.environment["FASTRA_TEXT_WORKFLOW_DIR"] else { return }
                 let url = URL(fileURLWithPath: directory).appendingPathComponent(name + ".png")
@@ -12086,7 +12122,7 @@ enum SelfTest {
                 guard let firstID = session.batch?.entries.first(where: { $0.title == "one.txt" })?.id else { throw NSError(domain: "WorkflowMultiSelfTest", code: 2) }
                 stage = "Offene Dokumente: Änderungsdatei wählen"
                 try await capture("diagnose-before-input-selection", in: sheet)
-                try click("textWorkflowInput-" + firstID, in: sheet)
+                try await clickInput(firstID, in: sheet)
                 try await wait { session.selectedInputID == firstID && session.canApply }
                 try await matrix("open", in: sheet)
                 try await select("textWorkflowPreviewChoice", delta: 1, in: sheet)
@@ -12153,8 +12189,16 @@ enum SelfTest {
                 try click("textWorkflowPreview", in: sheet)
                 try await wait { !session.isBusy && session.batch?.entries.count == 3 }
                 try require(!session.canApply && session.batch?.entries.contains(where: { $0.issue != nil }) == true, "Fehlerhafte Vorschau gibt Apply frei")
-                let errorID = session.batch!.entries.first(where: { $0.issue != nil })!.id
-                try click("textWorkflowInput-" + errorID, in: sheet)
+                // Die Fehlerzeile kann schon automatisch ausgewählt sein.
+                guard let entries = session.batch?.entries,
+                      let validID = entries.first(where: { $0.issue == nil })?.id,
+                      let errorID = entries.first(where: { $0.issue != nil })?.id else {
+                    throw NSError(domain: "WorkflowMultiSelfTest", code: 3)
+                }
+                try await clickInput(validID, in: sheet)
+                try await wait { session.selectedInputID == validID }
+                try await clickInput(errorID, in: sheet)
+                try await wait { session.selectedInputID == errorID }
                 try await matrix("project-error", in: sheet, requiresDiff: false)
                 session.calculate(); session.abortCalculation()
                 try await Task.sleep(for: .milliseconds(300))
@@ -21467,8 +21511,8 @@ enum SelfTest {
         window.setContentSize(NSSize(width: 1100, height: 650))
     }
 
-    private static func runMarkdownTableTest(inputOnly: Bool = false, interactionOnly: Bool = false) {
-        testLabel = inputOnly ? "mdtableinput" : interactionOnly ? "mdtableinteraction" : "mdtable"
+    private static func runMarkdownTableTest(inputOnly: Bool = false, interactionOnly: Bool = false, narrowOnly: Bool = false) {
+        testLabel = inputOnly ? "mdtableinput" : interactionOnly ? "mdtableinteraction" : narrowOnly ? "mdtablenarrow" : "mdtable"
         Task { @MainActor in
             guard let ws = Workspace.shared, let window = CommandTargeting.registeredWindow(for: ws) else { finish(false, "Dokumentfenster fehlt") }
             let source = "# Tabellen bearbeiten\n\nVorher **unverändert** 😀.\n\n| Name | Anzahl | Notiz |\n| :--- | ---: | :---: |\n| Alpha | 12 | **Fett** |\n| Beta | 34 | `Code` |\n\nNachher unverändert.\n"
@@ -21613,6 +21657,60 @@ enum SelfTest {
                 try require(click("markdownTableToggle"), "Schalter für Tabellenwerkzeuge fehlt")
                 try await wait { markerView(id: "markdownTableBar", in: contentView) != nil }
                 try require(web.convert(web.bounds, to: nil) == initialFrame, "Tabellenwerkzeuge verschieben den Text")
+                if narrowOnly {
+                    stage = "Tabellenschalter bei Mindestbreite"
+                    ws.showSidebar = false
+                    window.setContentSize(NSSize(width: MainWindowSizing.minimumWidth, height: MainWindowSizing.minimumHeight))
+                    try await Task.sleep(for: .milliseconds(300))
+                    try require(abs(contentView.bounds.width - MainWindowSizing.minimumWidth) <= 1, "Mindestbreite nicht erreicht")
+                    try await wait { ws.markdownTable.context != nil }
+                    guard let toggle = markerView(id: "markdownTableToggle", in: contentView) else { throw NSError(domain: "TableSelfTest", code: 4) }
+                    try require(toggle.bounds.width > 0 && toggle.visibleRect.contains(toggle.bounds.insetBy(dx: 1, dy: 1)), "Tabellenschalter abgeschnitten")
+                    await capture("table-toggle-narrow")
+                    for enabled in [false, true] {
+                        try require(click("markdownTableToggle"), "Tabellenschalter nicht anklickbar")
+                        try await wait { (markerView(id: "markdownTableBar", in: contentView) != nil) == enabled }
+                    }
+                    // Jedes Menü muss sich vollständig in seinen eigenen Scrollbereich holen lassen.
+                    for id in ["lineEndingMenu", "languageMenu", "encodingMenu"] {
+                        stage = "Fußzeile: " + id
+                        guard let marker = markerView(id: id, in: contentView) else { throw NSError(domain: "TableSelfTest", code: 4) }
+                        marker.scrollToVisible(marker.bounds)
+                        try await wait {
+                            marker.bounds.width > 0 && marker.visibleRect.contains(marker.bounds.insetBy(dx: 1, dy: 1))
+                        }
+                    }
+                    stage = "Quelltext mit Projekt und eingeschalteter Vorschau"
+                    ws.projectURL = base
+                    ws.showSidebar = true
+                    workspaceDefaults().set(true, forKey: "markdown.integratedPreview")
+                    try require(click("markdownEditingModeButton"), "Quelltext-Umschalter fehlt")
+                    try await wait { !ws.activeMarkdownIsVisual && CommandTargeting.editorTextView(for: ws)?.string == source }
+                    try await Task.sleep(for: .milliseconds(300))
+                    try await wait {
+                        guard let editor = CommandTargeting.editorTextView(for: ws) else { return false }
+                        return editor.visibleRect.width >= 180 && abs(contentView.bounds.width - MainWindowSizing.minimumWidth) <= 1
+                            && markerView(id: "sidebarVisibleMarker", in: contentView) == nil
+                    }
+                    await capture("table-source-narrow")
+                    window.setContentSize(NSSize(width: 1100, height: 650))
+                    try await wait { markerView(id: "sidebarVisibleMarker", in: contentView) != nil && firstWebView(in: contentView) != nil }
+                    stage = "Vorschau nach dem Vergrößern"
+                    guard let preview = markdownWebView(in: contentView) else { throw NSError(domain: "TableSelfTest", code: 5) }
+                    var rendered = false
+                    for _ in 0..<100 {
+                        if (try? await preview.evaluateJavaScript("document.querySelector('table')?.innerText.includes('Alpha')")) as? Bool == true {
+                            rendered = true
+                            break
+                        }
+                        try await Task.sleep(for: .milliseconds(50))
+                    }
+                    try require(rendered && preview.visibleRect.width >= 250, "Vorschau zeigt die Tabelle nicht")
+                    await capture("table-source-wide")
+                    removeDiagnostics()
+                    try? FileManager.default.removeItem(at: base)
+                    finish(true, "Tabellenschalter, Fußleistenmenüs und Projekt mit Vorschau bei Mindestbreite und nach Vergrößerung geprüft")
+                }
                 ws.markdownVisualDiagnostics.recordLiveCheck(outcome: .breaks, revision: 1, eventCount: 0, redactedReport: nil, fullReport: nil)
                 try await wait { markerView(id: "markdownVisualDiagnosticBanner", in: contentView) != nil }
                 try require(web.convert(web.bounds, to: nil) == initialFrame, "Warnung verschiebt den Text")
@@ -21713,7 +21811,10 @@ enum SelfTest {
                     try? FileManager.default.removeItem(at: base)
                     finish(failures.isEmpty, "TSV: 12 Eingabe-/Pastefälle und 2 Systemtastenfälle zur Textsuche; " + failures.joined(separator: "; "))
                 }
+                // Ohne Projektbaum muss der Editor bis an beide Fensterränder reichen.
+                ws.showSidebar = false
                 for (name, appearance, width) in [
+                    ("table-light-compact", NSAppearance.Name.aqua, CGFloat(471)),
                     ("table-light-narrow", NSAppearance.Name.aqua, MainWindowSizing.minimumWidth),
                     ("table-dark-wide", NSAppearance.Name.darkAqua, CGFloat(1100)),
                     ("table-dark-narrow-original", NSAppearance.Name.darkAqua, MainWindowSizing.minimumWidth)
@@ -21721,6 +21822,10 @@ enum SelfTest {
                     NSApp.appearance = NSAppearance(named: appearance)
                     window.setContentSize(NSSize(width: width, height: width == MainWindowSizing.minimumWidth ? MainWindowSizing.minimumHeight : 650))
                     try await Task.sleep(for: .milliseconds(300))
+                    let editor = web.convert(web.bounds, to: contentView)
+                    try require(abs(contentView.bounds.width - width) <= 1 &&
+                                abs(editor.minX) <= 1 && abs(editor.maxX - width) <= 1,
+                                "Editor außerhalb des Fensters bei \(width) pt: \(editor)")
                     await capture(name)
                 }
                 NSApp.appearance = NSAppearance(named: .aqua)
@@ -21811,9 +21916,6 @@ enum SelfTest {
                 window.setContentSize(NSSize(width: MainWindowSizing.minimumWidth, height: MainWindowSizing.minimumHeight))
                 NSApp.appearance = NSAppearance(named: .darkAqua)
                 try await Task.sleep(for: .milliseconds(300))
-                guard let content = window.contentView, let bar = markerView(id: "markdownTableBar", in: content) else { throw NSError(domain: "TableSelfTest", code: 4) }
-                let rect = bar.convert(bar.bounds, to: content)
-                try require(rect.minX >= -1 && rect.maxX <= content.bounds.maxX+1, "Tabellenleiste ragt über das Fenster")
                 await capture("table-dark-narrow")
                 stage = "Speichern und erneut öffnen"
                 let saved = ws.activeTab!.content

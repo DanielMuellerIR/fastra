@@ -8,9 +8,18 @@ license.workspace = true
 [dependencies]
 unicode-normalization = "=0.1.25"
 sha2 = "=0.10.9"
-libc = "=0.2.176"
 
 [dev-dependencies]
 serde.workspace = true
 serde_json.workspace = true
 tempfile = "=3.23.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.176"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Storage_FileSystem",
+] }

@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use fastra_core::local_control::{Reply, Request, UUID};
 use fastra_io::local_control::{self as control, transport};
 use std::{
@@ -77,7 +79,11 @@ fn native_driver() {
             UUID::parse(if native { NATIVE } else { SYSTEM }).unwrap(),
         )))
         .unwrap();
-    let received = root.join(if native { "native-received" } else { "system-received" });
+    let received = root.join(if native {
+        "native-received"
+    } else {
+        "system-received"
+    });
     // Erst die CLI bestätigt, dass der Transport die Antwort geschrieben hat.
     wait_for(Duration::from_secs(15), || received.exists());
     fs::write(
@@ -195,7 +201,8 @@ fn parallel_targets_loader_anchor_manifest_and_native_coldstart() {
             c.env_remove("FASTRA_NATIVE_RUNTIME")
                 .env_remove("FASTRA_NATIVE_SHADOW_MANIFEST");
         }
-        let child = c.stdout(Stdio::piped())
+        let child = c
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();

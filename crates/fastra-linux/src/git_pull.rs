@@ -796,9 +796,9 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, path: PathBuf) -> Rc<State> {
     s.load();
     s
 }
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>) {
     gui_test::run(ui);
 }

@@ -74,6 +74,22 @@ Fastra does not save or modify 4D project files. If tool4d or the project
 association is unavailable, the explicitly heuristic structure hints remain
 available; they are not a compiler replacement.
 
+### Windows 11
+
+Run Fastra with standard user privileges. The language server runs on a
+private, non-interactive desktop. If another application already uses the
+logon session’s window station, Fastra creates a separate station and leaves
+the existing one unchanged.
+
+tool4d 20.9 and 21.3 require the `%APPDATA%\tool4d` folder at startup.
+The Windows roaming application data folder must be on a local fixed NTFS
+drive. If Fastra is running with elevated privileges or the folder is on a
+network share or mapped network drive, Fastra stops before opening or
+creating the folder. If it is missing locally, Fastra creates it with the
+usual profile permissions. Fastra grants the language server no additional
+write access there. The temporary project copy lives in a separate working
+directory.
+
 ## License and terms of use (as of 2026-07-18)
 
 According to official 4D sources, tool4d is free and requires no license:

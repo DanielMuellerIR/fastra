@@ -1,7 +1,9 @@
 //! Dünner, synchroner Git-CLI-Adapter. Der Host ruft ihn auf einer Worker-Queue auf.
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 mod commit;
 mod commit_hook;
+#[cfg(windows)]
+mod windows;
 pub use commit::{CommitPreview, CommitReport};
 pub use commit_hook::entry as commit_hook_entry;
 mod push;
@@ -9,7 +11,7 @@ pub use push::{PushPreview, PushTarget};
 mod pull;
 pub use pull::{PullPreview, PullReport, PullState, PullStrategy};
 mod switch;
-pub use switch::{SwitchPreview, SwitchState, SwitchReport};
+pub use switch::{SwitchPreview, SwitchReport, SwitchState};
 mod branches;
 pub use branches::{BranchCreationPreview, LocalBranches};
 mod fetch;
@@ -27,15 +29,206 @@ pub use mutation::{
     MAX_EXTERNAL_INDEX_FILES,
 };
 pub use status::{parse_status, Change, ChangeKind, Status};
-pub use tree_status::{is_git_metadata_path, TreeGitIndex, TreeGitRowStyle, TreeGitState};
 use std::{
     collections::HashSet,
     ffi::OsString,
     fs,
-    os::unix::{ffi::OsStringExt, fs::MetadataExt},
     path::{Path, PathBuf},
     time::Instant,
 };
+pub use tree_status::{is_git_metadata_path, TreeGitIndex, TreeGitRowStyle, TreeGitState};
+
+#[cfg(windows)]
+use std::ffi::OsStr;
+#[cfg(unix)]
+use std::os::unix::{ffi::OsStringExt, fs::MetadataExt};
+
+#[cfg(unix)]
+const DISABLED_PROGRAM: &str = "/usr/bin/false";
+#[cfg(windows)]
+const DISABLED_PROGRAM: &str = "NUL";
+#[cfg(unix)]
+const NULL_DEVICE: &str = "/dev/null";
+#[cfg(windows)]
+const NULL_DEVICE: &str = "NUL";
+
+fn git_arg(bytes: Vec<u8>) -> Result<OsString, Error> {
+    #[cfg(unix)]
+    return Ok(OsString::from_vec(bytes));
+    #[cfg(windows)]
+    String::from_utf8(bytes)
+        .map(OsString::from)
+        .map_err(|_| Error::InvalidInput("Git argument is not UTF-8"))
+}
+
+#[cfg(unix)]
+fn hook_exists(path: &Path) -> std::io::Result<bool> {
+    fs::metadata(path).map(|metadata| metadata.mode() & 0o111 != 0)
+}
+#[cfg(windows)]
+fn normalize_hook_name(name: &[u8]) -> Vec<u8> {
+    let mut name = name.to_ascii_lowercase();
+    if name.len() > 4 && name.ends_with(b".exe") {
+        name.truncate(name.len() - 4);
+    }
+    // Der private Referenz-Validator braucht immer den kanonischen Git-Namen.
+    const REFERENCE: &[u8] = b"reference-transaction";
+    if hook_name_order(&name, REFERENCE).is_eq() {
+        REFERENCE.to_vec()
+    } else {
+        name
+    }
+}
+
+#[cfg(windows)]
+fn hook_name_order(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    use windows_sys::Win32::Globalization::CompareStringOrdinal;
+    if left.is_empty() || right.is_empty() {
+        return left.len().cmp(&right.len());
+    }
+    let lhs: Vec<_> = String::from_utf8_lossy(left).encode_utf16().collect();
+    let rhs: Vec<_> = String::from_utf8_lossy(right).encode_utf16().collect();
+    match unsafe {
+        CompareStringOrdinal(
+            lhs.as_ptr(),
+            lhs.len() as i32,
+            rhs.as_ptr(),
+            rhs.len() as i32,
+            1,
+        )
+    } {
+        1 => Ordering::Less,
+        2 => Ordering::Equal,
+        3 => Ordering::Greater,
+        _ => left.cmp(right),
+    }
+}
+
+#[cfg(windows)]
+fn hook_exists(path: &Path) -> std::io::Result<bool> {
+    Ok(windows_hook_name(path)?.is_some())
+}
+
+#[cfg(windows)]
+fn windows_hook_name(path: &Path) -> std::io::Result<Option<OsString>> {
+    // Git für Windows versucht bei fehlendem Hook zusätzlich den Namen mit .exe.
+    let mut executable = path.as_os_str().to_owned();
+    executable.push(".exe");
+    for candidate in [path.to_owned(), PathBuf::from(executable)] {
+        match fs::metadata(&candidate) {
+            Ok(metadata) if metadata.is_file() => {
+                return Ok(candidate.file_name().map(OsStr::to_owned));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name().and_then(OsStr::to_str))
+    else {
+        return Ok(None);
+    };
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let wanted = normalize_hook_name(name.as_bytes());
+    let mut names = Vec::new();
+    for (index, entry) in entries.enumerate() {
+        if index == 4096 {
+            return Err(std::io::Error::other("hook directory limit: 4096"));
+        }
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|name| {
+            hook_name_order(&normalize_hook_name(name.as_bytes()), &wanted).is_eq()
+        }) && fs::metadata(entry.path())?.is_file()
+        {
+            names.push(name);
+        }
+    }
+    Ok(names.into_iter().min())
+}
+
+// Für einzelne Metadatenzeilen. Inhalt und Binärausgaben behalten ihre Bytes.
+fn strip_line_ending(bytes: &[u8]) -> Option<&[u8]> {
+    let line = bytes.strip_suffix(b"\n")?;
+    Some(line.strip_suffix(b"\r").unwrap_or(line))
+}
+
+fn metadata_lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .map(|line| strip_line_ending(line).unwrap_or(line))
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+
+    #[test]
+    fn git_metadata_removes_exactly_one_line_ending() {
+        assert_eq!(
+            strip_line_ending(b"ref: refs/heads/main\r\n"),
+            Some(b"ref: refs/heads/main".as_slice())
+        );
+        assert_eq!(strip_line_ending(b"x\n\n"), Some(b"x\n".as_slice()));
+        assert_eq!(strip_line_ending(b"x\r\r\n"), Some(b"x\r".as_slice()));
+        assert_eq!(strip_line_ending(b"x\r"), None);
+    }
+
+    #[test]
+    fn git_merge_heads_and_branch_records_accept_crlf() {
+        let oid = "0123456789012345678901234567890123456789";
+        let heads = format!("{oid}\r\n{oid}\n{oid}");
+        assert_eq!(
+            metadata_lines(heads.as_bytes()).collect::<Vec<_>>(),
+            vec![oid.as_bytes(); 3]
+        );
+        let records =
+            format!("refs/heads/main\0{oid}\0*\0C:/work\0\r\nrefs/heads/next\0{oid}\0 \0\0\n");
+        let branches = parse_branches(records.as_bytes()).unwrap();
+        assert_eq!(branches.len(), 2);
+        assert!(branches[0].current);
+        assert_eq!(branches[0].worktree_path, b"C:/work");
+        assert_eq!(branches[1].full_name, b"refs/heads/next");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_executable_hook_aliases_share_the_required_name() {
+        for name in [
+            b"Reference-Transaction".as_slice(),
+            b"REFERENCE-TRANSACTION.ExE",
+        ] {
+            assert_eq!(normalize_hook_name(name), b"reference-transaction");
+        }
+        assert!(hook_name_order("Ä-hook".as_bytes(), "ä-hook".as_bytes()).is_eq());
+    }
+}
+
+// Git für Windows liefert Pfade als UTF-8. Die eigentlichen Ausgabebytes,
+// etwa von cat-file, bleiben auch unter Windows unverändert.
+#[cfg(windows)]
+fn finish_command(args: &mut Vec<OsString>, environment: &mut fastra_process::Environment) {
+    args.splice(
+        0..0,
+        [
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "credential.interactive=false",
+        ]
+        .map(OsString::from),
+    );
+    environment
+        .set
+        .push(("GCM_INTERACTIVE".into(), "never".into()));
+}
+#[cfg(unix)]
+fn finish_command(_: &mut Vec<OsString>, _: &mut fastra_process::Environment) {}
 
 pub use fastra_process::{Cancellation, Output as GitOutput, Policy};
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,8 +237,15 @@ pub enum Error {
     Launch(String),
     InvalidPolicy,
     InvalidInput(&'static str),
-    HistoricalBlobTooLarge { actual_bytes: usize, maximum_bytes: usize },
-    ExternalIndexBlobTooLarge { path: RepoPath, actual_bytes: usize, maximum_bytes: usize },
+    HistoricalBlobTooLarge {
+        actual_bytes: usize,
+        maximum_bytes: usize,
+    },
+    ExternalIndexBlobTooLarge {
+        path: RepoPath,
+        actual_bytes: usize,
+        maximum_bytes: usize,
+    },
     ExternalIndexProjection(String),
     StaleRepository,
     StalePreview,
@@ -58,13 +258,19 @@ pub enum Error {
     Cancelled(GitOutput),
     TimedOut(GitOutput),
     OutputLimit(GitOutput),
-    Capture { message: String, output: GitOutput },
+    Capture {
+        message: String,
+        output: GitOutput,
+    },
 }
 // Configwerte können Zugangsdaten außerhalb von URLs enthalten.
 fn clear_config_stdout(mut error: Error) -> Error {
     match &mut error {
-        Error::GitFailed(out) | Error::Cancelled(out) | Error::TimedOut(out)
-        | Error::OutputLimit(out) | Error::Capture { output: out, .. } => out.stdout.clear(),
+        Error::GitFailed(out)
+        | Error::Cancelled(out)
+        | Error::TimedOut(out)
+        | Error::OutputLimit(out)
+        | Error::Capture { output: out, .. } => out.stdout.clear(),
         _ => {}
     }
     error
@@ -102,13 +308,18 @@ impl RepoPath {
         {
             return Err(Error::InvalidInput("invalid repository-relative path"));
         }
+        #[cfg(windows)]
+        windows::validate_repo_path(&bytes)?;
         Ok(Self(bytes))
     }
     pub fn bytes(&self) -> &[u8] {
         &self.0
     }
     fn argument(&self) -> OsString {
-        OsString::from_vec(self.0.clone())
+        #[cfg(unix)]
+        return OsString::from_vec(self.0.clone());
+        #[cfg(windows)]
+        OsString::from(std::str::from_utf8(&self.0).expect("validated Windows RepoPath"))
     }
 }
 /// Auch erfolgreich geparste Antworten behalten Warnungen und die Rohantwort.
@@ -132,16 +343,55 @@ impl Git {
         if !executable.is_absolute() {
             return Err(Error::InvalidInput("Git executable must be absolute"));
         }
-        Ok(Self { executable, terminate_on_parent_loss: false })
+        #[cfg(windows)]
+        let executable = fastra_process::host::resolve_program(executable.as_os_str())?
+            .ok_or(Error::Unavailable)?;
+        Ok(Self {
+            executable,
+            terminate_on_parent_loss: false,
+        })
     }
+    /// Absoluter Pfad zum ausgewählten Git-Programm.
+    #[cfg(windows)]
+    pub fn executable(&self) -> &Path {
+        &self.executable
+    }
+
+    /// Sucht Git zuerst im absoluten PATH und anschließend an üblichen Installationsorten.
+    #[cfg(windows)]
+    pub fn from_system() -> Result<Self, Error> {
+        use std::{env, ffi::OsStr};
+        if let Some(executable) = fastra_process::host::resolve_program(OsStr::new("git.exe"))? {
+            return Self::new(executable);
+        }
+        for variable in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+            let Some(base) = env::var_os(variable).map(PathBuf::from) else {
+                continue;
+            };
+            if !base.is_absolute() {
+                continue;
+            }
+            let base = if variable == "LOCALAPPDATA" {
+                base.join("Programs")
+            } else {
+                base
+            };
+            let candidate = base.join("Git").join("cmd").join("git.exe");
+            if let Some(executable) = fastra_process::host::resolve_program(candidate.as_os_str())?
+            {
+                return Self::new(executable);
+            }
+        }
+        Err(Error::Unavailable)
+    }
+
     pub fn discover(
         &self,
         directory: &Path,
         policy: Policy,
         cancellation: &Cancellation,
     ) -> Result<Repository, Error> {
-        let directory =
-            fs::canonicalize(directory).map_err(|error| Error::Io(error.to_string()))?;
+        let directory = canonical_directory(directory)?;
         // Git verwendet Exit 128 auch für andere Fehler. Nur die eindeutige
         // Diagnose dieser Abfrage kennzeichnet einen Ordner ohne Repository.
         let root = self
@@ -204,19 +454,20 @@ impl Git {
                 ("GIT_TERMINAL_PROMPT", "0"),
                 ("GIT_NO_LAZY_FETCH", "1"),
                 ("GIT_ALLOW_PROTOCOL", ""),
-                ("GIT_ASKPASS", "/usr/bin/false"),
-                ("SSH_ASKPASS", "/usr/bin/false"),
+                ("GIT_ASKPASS", DISABLED_PROGRAM),
+                ("SSH_ASKPASS", DISABLED_PROGRAM),
                 ("SSH_ASKPASS_REQUIRE", "never"),
                 ("GIT_LITERAL_PATHSPECS", "1"),
                 ("GIT_OPTIONAL_LOCKS", "0"),
-                ("GIT_EDITOR", "/usr/bin/false"),
-                ("GIT_SEQUENCE_EDITOR", "/usr/bin/false"),
+                ("GIT_EDITOR", DISABLED_PROGRAM),
+                ("GIT_SEQUENCE_EDITOR", DISABLED_PROGRAM),
             ]
             .into_iter()
             .map(|(key, value)| (key.into(), value.into()))
             .collect(),
         };
         environment.set.extend_from_slice(extra);
+        finish_command(&mut all, &mut environment);
         (all, environment)
     }
     fn checked_env(
@@ -229,9 +480,25 @@ impl Git {
     ) -> Result<GitOutput, Error> {
         let (all, environment) = Self::standard_command(arguments, extra);
         let result = if self.terminate_on_parent_loss {
-            fastra_process::run_with_stderr(&self.executable,directory,&all,policy,cancellation,&environment,fastra_process::ParentLoss::Terminate,&mut |_|{})?
+            fastra_process::run_with_stderr(
+                &self.executable,
+                directory,
+                &all,
+                policy,
+                cancellation,
+                &environment,
+                fastra_process::ParentLoss::Terminate,
+                &mut |_| {},
+            )?
         } else {
-            fastra_process::run(&self.executable,directory,&all,policy,cancellation,&environment)?
+            fastra_process::run(
+                &self.executable,
+                directory,
+                &all,
+                policy,
+                cancellation,
+                &environment,
+            )?
         };
         if result.success() {
             Ok(result)
@@ -265,19 +532,28 @@ fn is_check_ignore_path_error(output: &GitOutput) -> bool {
         return false;
     }
     let stderr = &output.stderr;
-    stderr.windows(b"beyond a symbolic link".len()).any(|w| w == b"beyond a symbolic link")
-        || stderr.windows(b"outside repository".len()).any(|w| w == b"outside repository")
-        || stderr.windows(b"is in submodule".len()).any(|w| w == b"is in submodule")
-        || stderr.windows(b"Invalid path".len()).any(|w| w == b"Invalid path")
-        || stderr.windows(b"invalid path".len()).any(|w| w == b"invalid path")
+    stderr
+        .windows(b"beyond a symbolic link".len())
+        .any(|w| w == b"beyond a symbolic link")
+        || stderr
+            .windows(b"outside repository".len())
+            .any(|w| w == b"outside repository")
+        || stderr
+            .windows(b"is in submodule".len())
+            .any(|w| w == b"is in submodule")
+        || stderr
+            .windows(b"Invalid path".len())
+            .any(|w| w == b"Invalid path")
+        || stderr
+            .windows(b"invalid path".len())
+            .any(|w| w == b"invalid path")
 }
 
 fn is_splittable_check_ignore_error(error: &Error) -> bool {
     match error {
         Error::GitFailed(output) => is_check_ignore_path_error(output),
         Error::Capture { message, output } => {
-            (message.starts_with("child stdin:")
-                || message == "child exited before complete stdin")
+            (message.starts_with("child stdin:") || message == "child exited before complete stdin")
                 && is_check_ignore_path_error(output)
         }
         _ => false,
@@ -288,7 +564,8 @@ fn not_repository(output: &GitOutput) -> bool {
     let diagnostic = &output.stderr;
     let outside = b"fatal: not a git repository (or any of the parent directories): .git\n";
     let boundary_start = b"fatal: not a git repository (or any parent up to mount point ";
-    let boundary_end = b")\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n";
+    let boundary_end =
+        b")\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n";
     output.exit_code == Some(128)
         && output.stdout.is_empty()
         && !output.stderr_truncated
@@ -296,18 +573,57 @@ fn not_repository(output: &GitOutput) -> bool {
             || (diagnostic.starts_with(boundary_start) && diagnostic.ends_with(boundary_end)))
 }
 fn output_path(bytes: &[u8]) -> Result<PathBuf, Error> {
-    let path = bytes
-        .strip_suffix(b"\n")
-        .ok_or(Error::MalformedOutput("unterminated Git path"))?;
+    #[cfg(unix)]
+    let path = bytes.strip_suffix(b"\n");
+    #[cfg(windows)]
+    let path = strip_line_ending(bytes);
+    let path = path.ok_or(Error::MalformedOutput("unterminated Git path"))?;
     if path.is_empty() || path.contains(&0) {
         return Err(Error::MalformedOutput("invalid Git path"));
     }
-    let path = PathBuf::from(OsString::from_vec(path.to_vec()));
+    #[cfg(windows)]
+    let path = {
+        let mut path = path.to_vec();
+        // Git schreibt Schrägstriche auch für UNC. Das Präfix bleibt erhalten.
+        for byte in &mut path {
+            if *byte == b'/' {
+                *byte = b'\\';
+            }
+        }
+        if let [drive, b':', b'\\', ..] = path.as_mut_slice() {
+            drive.make_ascii_uppercase();
+        }
+        PathBuf::from(git_arg(path)?)
+    };
+    #[cfg(unix)]
+    let path = PathBuf::from(git_arg(path.to_vec())?);
     if !path.is_absolute() {
         return Err(Error::MalformedOutput("nonabsolute Git path"));
     }
     Ok(path)
 }
+fn canonical_directory(path: &Path) -> Result<PathBuf, Error> {
+    let path = fs::canonicalize(path).map_err(|error| Error::Io(error.to_string()))?;
+    #[cfg(windows)]
+    return match path.components().next() {
+        Some(std::path::Component::Prefix(prefix))
+            if matches!(prefix.kind(), std::path::Prefix::VerbatimUNC(..)) =>
+        {
+            Ok(path)
+        }
+        _ => windows::git_path(&path),
+    };
+    #[cfg(unix)]
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn identity(path: &Path) -> Result<(u64, u64), Error> {
+    let directory = windows::directory_following_links(path).map_err(commit::io)?;
+    windows::file_identity(&directory).map_err(commit::io)
+}
+
+#[cfg(unix)]
 fn identity(path: &Path) -> Result<(u64, u64), Error> {
     let metadata = fs::metadata(path).map_err(|error| Error::Io(error.to_string()))?;
     if !metadata.is_dir() {
@@ -354,7 +670,12 @@ impl Repository {
             policy,
             cancellation,
         )?;
-        if output_path(&actual.stdout)? != self.git_dir {
+        let actual = output_path(&actual.stdout)?;
+        #[cfg(unix)]
+        let matches = actual == self.git_dir;
+        #[cfg(windows)]
+        let matches = identity(&actual)? == self.git_identity;
+        if !matches {
             return Err(Error::StaleRepository);
         }
         Ok(())
@@ -634,10 +955,15 @@ fn parse_branches(output: &[u8]) -> Result<Vec<Branch>, Error> {
             fields.push(&remaining[..end]);
             remaining = &remaining[end + 1..];
         }
-        if !remaining.starts_with(b"\n") {
-            return Err(Error::MalformedOutput("missing branch terminator"));
+        let end = remaining
+            .iter()
+            .take(2)
+            .position(|byte| *byte == b'\n')
+            .ok_or(Error::MalformedOutput("missing branch terminator"))?;
+        if strip_line_ending(&remaining[..=end]) != Some(b"".as_slice()) {
+            return Err(Error::MalformedOutput("invalid branch terminator"));
         }
-        remaining = &remaining[1..];
+        remaining = &remaining[end + 1..];
         if !(fields[0].starts_with(b"refs/heads/") || fields[0].starts_with(b"refs/remotes/"))
             || fields[0].contains(&b'\n')
         {
@@ -655,4 +981,20 @@ fn parse_branches(output: &[u8]) -> Result<Vec<Branch>, Error> {
         });
     }
     Ok(branches)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn git_output_keeps_local_drive_and_unc_prefixes() {
+    for (output, expected) in [
+        ("c:/repo with spaces\r\n", r"C:\repo with spaces"),
+        ("//server/share/repo\n", r"\\server\share\repo"),
+        ("//?/UNC/server/share/repo\n", r"\\?\UNC\server\share\repo"),
+    ] {
+        assert_eq!(
+            output_path(output.as_bytes()).unwrap().as_os_str(),
+            std::ffi::OsStr::new(expected)
+        );
+    }
+    assert!(output_path(b"c:relative\n").is_err());
 }

@@ -4,21 +4,18 @@ use fastra_core::{
     Cancellation,
 };
 use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
+#[cfg(target_os = "linux")]
 use std::{
-    collections::BTreeMap,
     ffi::CString,
-    fs::{File, OpenOptions},
-    io::Read,
+    fs::OpenOptions,
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
-        },
+        unix::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}},
     },
-    path::Path,
-    sync::Arc,
 };
+#[cfg(windows)]
+use crate::windows::{fs::{Directory, Stamp}, Error as FileError};
 
 #[derive(Debug)]
 pub enum Error {
@@ -62,6 +59,7 @@ pub struct Package {
     pub manifest: Manifest,
     pub sources: BTreeMap<Id, Source>,
 }
+#[cfg(target_os = "linux")]
 fn identity(info: &std::fs::Metadata) -> (u64, u64, u64, i64, i64, i64, i64) {
     (
         info.dev(),
@@ -77,6 +75,8 @@ fn bounded_read(mut file: File, limit: usize, cancel: &Cancellation) -> Result<V
     check(cancel)?;
     crate::check_runtime_file(&file)?;
     let before = file.metadata()?;
+    #[cfg(windows)]
+    let stamp = Stamp::capture(&file).map_err(windows_error)?;
     if !before.is_file() {
         return Err(Error::Invalid("non-regular file"));
     }
@@ -97,11 +97,17 @@ fn bounded_read(mut file: File, limit: usize, cancel: &Cancellation) -> Result<V
             return Err(Error::Limit);
         }
     }
+    #[cfg(target_os = "linux")]
     if identity(&before) != identity(&file.metadata()?) {
+        return Err(Error::Changed);
+    }
+    #[cfg(windows)]
+    if Stamp::capture(&file).map_err(windows_error)? != stamp || bytes.len() as u64 != stamp.size {
         return Err(Error::Changed);
     }
     Ok(bytes)
 }
+#[cfg(target_os = "linux")]
 fn relative_file(root: &File, path: &str, cancel: &Cancellation) -> Result<File, Error> {
     crate::check_runtime_path(
         &std::path::PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd())).join(path),
@@ -136,6 +142,7 @@ fn relative_file(root: &File, path: &str, cancel: &Cancellation) -> Result<File,
     }
     Err(Error::Invalid("empty source path"))
 }
+#[cfg(target_os = "linux")]
 fn package_root(path: &Path, cancel: &Cancellation) -> Result<(File, String), Error> {
     check(cancel)?;
     crate::check_runtime_path(path)?;
@@ -153,6 +160,45 @@ fn package_root(path: &Path, cancel: &Cancellation) -> Result<(File, String), Er
         .open(parent)?;
     crate::check_runtime_file(&root)?;
     Ok((root, name.to_owned()))
+}
+
+#[cfg(windows)]
+fn windows_error(error: FileError) -> Error {
+    match error {
+        FileError::Io(error) => Error::Io(error),
+        FileError::Stale => Error::Changed,
+        FileError::Limit => Error::Limit,
+        other => Error::Io(std::io::Error::other(other)),
+    }
+}
+
+#[cfg(windows)]
+fn package_root(path: &Path, cancel: &Cancellation) -> Result<(Arc<Directory>, String), Error> {
+    check(cancel)?;
+    let (parent, name) = Directory::split(path).map_err(|error| match error {
+        FileError::InvalidPath | FileError::UnsafePath => Error::Invalid("manifest path"),
+        other => windows_error(other),
+    })?;
+    let name = name.into_string().map_err(|_| Error::Invalid("manifest name"))?;
+    Ok((Arc::new(parent), name))
+}
+
+#[cfg(windows)]
+fn relative_file(root: &Arc<Directory>, path: &str, cancel: &Cancellation) -> Result<File, Error> {
+    if !model::valid_relative_path(path) {
+        return Err(Error::Invalid("source path"));
+    }
+    let mut directory = root.clone();
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        check(cancel)?;
+        let name = std::ffi::OsStr::new(part);
+        if parts.peek().is_none() {
+            return directory.regular(name).map_err(windows_error);
+        }
+        directory = Arc::new(directory.subdir(name).map_err(windows_error)?);
+    }
+    Err(Error::Invalid("empty source path"))
 }
 
 pub fn read_package_manifest(

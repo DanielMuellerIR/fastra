@@ -51,6 +51,7 @@ impl FetchReport {
 }
 impl Repository {
     /// Dateisystemzugriff: wie alle Repository-Operationen ausschließlich auf einem Worker.
+    #[cfg(unix)]
     pub fn operation_identity(&self) -> Result<(u64, u64), Error> {
         use std::{
             io::Read,
@@ -124,6 +125,46 @@ impl Repository {
         }
         Ok((metadata.dev(), metadata.ino()))
     }
+    #[cfg(windows)]
+    pub fn operation_identity(&self) -> Result<(u64, u64), Error> {
+        use std::{ffi::OsStr, io::Read};
+        let stale = |_| Error::StaleRepository;
+        let directory = windows::directory(&self.git_dir).map_err(stale)?;
+        if windows::file_identity(&directory).map_err(stale)? != self.git_identity {
+            return Err(Error::StaleRepository);
+        }
+        let Some(common) =
+            windows::read_at(&directory, OsStr::new("commondir"), false).map_err(stale)?
+        else {
+            return Ok(self.git_identity);
+        };
+        let mut bytes = Vec::new();
+        common.take(4097).read_to_end(&mut bytes).map_err(stale)?;
+        if bytes.len() > 4096 {
+            return Err(Error::InvalidInput("Git common-directory path limit"));
+        }
+        let bytes = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+        let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+        if bytes.is_empty() || bytes.contains(&0) {
+            return Err(Error::StaleRepository);
+        }
+        let path = PathBuf::from(git_arg(bytes.to_vec())?);
+        if !path.is_absolute()
+            && (path.has_root()
+                || matches!(
+                    path.components().next(),
+                    Some(std::path::Component::Prefix(_))
+                ))
+        {
+            return Err(Error::StaleRepository);
+        }
+        let common = windows::directory_following_links(&self.git_dir.join(path)).map_err(stale)?;
+        if identity(&self.git_dir)? != self.git_identity {
+            return Err(Error::StaleRepository);
+        }
+        windows::file_identity(&common).map_err(stale)
+    }
+
     pub fn try_operation(&self) -> Result<OperationLease, Error> {
         let key = self.operation_identity()?;
         let mut active = operations().lock().unwrap_or_else(|e| e.into_inner());
@@ -296,26 +337,37 @@ impl FetchPlan {
             .collect();
             arguments.push(if self.prune { "--prune" } else { "--no-prune" }.into());
             arguments.push("--".into());
-            arguments.push(OsString::from_vec(remote.clone()));
-            let environment = fastra_process::Environment {
+            match git_arg(remote.clone()) {
+                Ok(argument) => arguments.push(argument),
+                Err(error) => {
+                    report.remaining.remove(0);
+                    report.attempts.push(RemoteFetch {
+                        remote: remote.clone(),
+                        result: Err(error),
+                    });
+                    break;
+                }
+            }
+            let mut environment = fastra_process::Environment {
                 remove_prefixes: vec!["GIT_".into()],
                 set: [
                     ("GIT_TERMINAL_PROMPT", "0"),
                     ("GIT_NO_LAZY_FETCH", "1"),
                     ("GIT_ALLOW_PROTOCOL", "file:ssh:https:http:git"),
-                    ("GIT_ASKPASS", "/usr/bin/false"),
-                    ("SSH_ASKPASS", "/usr/bin/false"),
+                    ("GIT_ASKPASS", DISABLED_PROGRAM),
+                    ("SSH_ASKPASS", DISABLED_PROGRAM),
                     ("SSH_ASKPASS_REQUIRE", "never"),
                     (
                         "GIT_SSH_COMMAND",
                         "ssh -oBatchMode=yes -oStrictHostKeyChecking=yes",
                     ),
-                    ("GIT_EDITOR", "/usr/bin/false"),
+                    ("GIT_EDITOR", DISABLED_PROGRAM),
                 ]
                 .into_iter()
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
             };
+            finish_command(&mut arguments, &mut environment);
             let result = fastra_process::run_with_stderr(
                 &repo.git.executable,
                 &repo.root,
@@ -371,5 +423,5 @@ impl FetchPlan {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

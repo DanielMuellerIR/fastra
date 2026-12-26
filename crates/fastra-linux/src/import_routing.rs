@@ -9,6 +9,13 @@ struct Choice {
     tool: Option<PathBuf>,
     problem: Option<String>,
 }
+// Reiner Text braucht keinen externen Formatkatalog. Die Prüfung gilt nur
+// für Dateien, damit Dokumentpakete weiterhin als Ordner erkannt werden.
+pub(crate) fn plain_text(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_none_or(|ext| ext.eq_ignore_ascii_case("txt"))
+}
+
 fn inspect(
     path: &std::path::Path,
     tool: Option<PathBuf>,
@@ -25,16 +32,24 @@ fn inspect(
             .into());
     }
     let directory = metadata.is_dir();
-    let Some(tool) = tool else {
+    if !directory && plain_text(path) {
         return Ok(Choice {
             directory,
             format: None,
             tool: None,
             problem: None,
         });
-    };
-    let importer = match fastra_import::Importer::new(tool.clone()) {
-        Ok(importer) => importer,
+    }
+    let importer = match importer(tool.clone()) {
+        Ok(Some(importer)) => importer,
+        Ok(None) => {
+            return Ok(Choice {
+                directory,
+                format: None,
+                tool: None,
+                problem: None,
+            })
+        }
         Err(error) => {
             return Ok(Choice {
                 directory,
@@ -55,7 +70,7 @@ fn inspect(
             Ok(Choice {
                 directory,
                 format,
-                tool: Some(tool),
+                tool,
                 problem: None,
             })
         }
@@ -67,6 +82,26 @@ fn inspect(
         }),
     }
 }
+pub(super) fn importer(
+    program: Option<PathBuf>,
+) -> Result<Option<fastra_import::Importer>, fastra_import::Error> {
+    if let Some(program) = program {
+        return fastra_import::Importer::new(program).map(Some);
+    }
+    #[cfg(windows)]
+    return fastra_import::Importer::discover();
+    #[cfg(unix)]
+    Ok(None)
+}
+
+#[cfg(windows)]
+pub(super) fn discover_tool() -> Option<PathBuf> {
+    // Der Backend-Entdecker hält den gewählten Pfad intern.
+    // Ein leeres Feld verwendet ihn auch beim manuellen Import.
+    None
+}
+
+#[cfg(unix)]
 pub(super) fn discover_tool() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("FASTRA_POORMANS_TEXT") {
         if fastra_process::host::is_active().unwrap_or(true) {
@@ -206,7 +241,9 @@ pub(crate) fn route_open_completed(
                     .upgrade()
                     .filter(|ui| ui.window.is_visible() && import_guard() && owner(ui) == expected)
                 else {
-                    if let Some(window) = import_window.upgrade() { window.close(); }
+                    if let Some(window) = import_window.upgrade() {
+                        window.close();
+                    }
                     return;
                 };
                 let state = super::open(&ui);
@@ -217,7 +254,9 @@ pub(crate) fn route_open_completed(
                 if let Some(parent) = import_path.parent() {
                     set_path(&state.destination, parent, &state.status, lang);
                 }
-                if let Some(window) = import_window.upgrade() { window.close(); }
+                if let Some(window) = import_window.upgrade() {
+                    window.close();
+                }
             });
             let source_ui = Rc::downgrade(&ui);
             let source_window = window.downgrade();
@@ -228,7 +267,9 @@ pub(crate) fn route_open_completed(
                     .upgrade()
                     .filter(|ui| ui.window.is_visible() && guard())
                 else {
-                    if let Some(window) = source_window.upgrade() { window.close(); }
+                    if let Some(window) = source_window.upgrade() {
+                        window.close();
+                    }
                     return;
                 };
                 if choice.directory {
@@ -242,11 +283,15 @@ pub(crate) fn route_open_completed(
                         completed.borrow_mut().take(),
                     );
                 }
-                if let Some(window) = source_window.upgrade() { window.close(); }
+                if let Some(window) = source_window.upgrade() {
+                    window.close();
+                }
             });
             let close = window.downgrade();
             cancel.connect_clicked(move |_| {
-                if let Some(window) = close.upgrade() { window.close(); }
+                if let Some(window) = close.upgrade() {
+                    window.close();
+                }
             });
             window.present();
         },
@@ -255,6 +300,26 @@ pub(crate) fn route_open_completed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_text_opens_without_a_working_converter() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-converter");
+        for name in ["Grüße 1.TXT", "notes.txt", "README", "letter.rtf"] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, "Grüße").unwrap();
+            let choice = inspect(
+                &path,
+                Some(missing.clone()),
+                Language(false),
+                &Default::default(),
+            )
+            .unwrap();
+            assert_eq!(choice.problem.is_some(), name == "letter.rtf", "{name}");
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn absent_tool_preserves_regular_files_packages_and_normal_folders() {
         use std::os::unix::ffi::OsStringExt;

@@ -243,7 +243,9 @@ fn local_images_reuse_raster_registry_and_forgeries_cannot_steal_annotations() {
         .contains(&dir.path().to_string_lossy().to_string()));
     assert!(
         result.html.contains("connect-src 'none'")
-            && result.html.contains("img-src fastra-preview:")
+            && result
+                .html
+                .contains(&format!("img-src {}", MODE.csp_source()))
     );
     let headings =
         super::super::markdown_navigation::headings(source, &Cancellation::default()).unwrap();
@@ -251,14 +253,11 @@ fn local_images_reuse_raster_registry_and_forgeries_cannot_steal_annotations() {
     assert!(result
         .html
         .contains(&format!("data-fastra-offset=\"{}\"", headings[0].offset)));
-    let blocked=render("<img src=\"https://example.invalid/beacon.png\"><img src=\"fastra-preview://image/forged\">",Some(&path),false,false,&Cancellation::default()).unwrap();
+    let forged = format!("{IMAGES}forged");
+    let source = format!("<img src=\"https://example.invalid/beacon.png\"><img src=\"{forged}\">");
+    let blocked = render(&source, Some(&path), false, false, &Cancellation::default()).unwrap();
     assert!(blocked.images.is_empty());
-    assert!(
-        !blocked.html.contains("example.invalid")
-            && !blocked
-                .html
-                .contains("src=\"fastra-preview://image/forged\"")
-    );
+    assert!(!blocked.html.contains("example.invalid") && !blocked.html.contains(&forged));
 }
 #[test]
 fn attribute_limit_counts_extended_graphemes_and_cancellation_fails_closed() {

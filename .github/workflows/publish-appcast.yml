@@ -26,7 +26,7 @@ concurrency:
 
 jobs:
   appcast:
-    if: github.event_name == 'workflow_dispatch' || github.event.release.tag_name != 'linux-stable'
+    if: github.event_name == 'workflow_dispatch' || (github.event.release.tag_name != 'linux-stable' && github.event.release.tag_name != 'windows-stable')
     runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     permissions:
       contents: read
@@ -94,6 +94,18 @@ jobs:
           checksums(Path(sys.argv[1]), selected=sys.argv[2])
           PY
           echo "LINUX_UPDATE_PACKAGE=$linux_dir/$package" >> "$GITHUB_ENV"
+
+      - name: Windows-Installer vor dem Signieren prüfen
+        if: hashFiles('windows/release-feed.py') != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          windows_dir="$RUNNER_TEMP/fastra-windows-release"
+          gh release download "$RELEASE_TAG" --dir "$windows_dir" --pattern SHA256SUMS.txt \
+            --pattern "Fastra-${RELEASE_TAG#v}-windows-arm64-setup.zip" \
+            --pattern "Fastra-${RELEASE_TAG#v}-windows-x64-setup.zip"
+          python3 -B windows/release-feed.py "$windows_dir" "${RELEASE_TAG#v}"
+          echo "WINDOWS_UPDATE_DIR=$windows_dir" >> "$GITHUB_ENV"
 
       # Der Sparkle-Schlüssel darf nur ein Release autorisieren, dessen von
       # Apple bestätigtes DMG tatsächlich die erwartete Fastra-Version enthält.
@@ -226,6 +238,12 @@ jobs:
             printf '%s' "$SPARKLE_PRIVATE_KEY" | python3 -B tools/linux-package/feed.py \
               "$LINUX_UPDATE_PACKAGE" "${RELEASE_TAG#v}" site/linux-feed.json \
               --signer "$(dirname "$tool")/sign_update" --key-stdin
+          fi
+
+          if [[ -n "${WINDOWS_UPDATE_DIR:-}" ]]; then
+            printf '%s' "$SPARKLE_PRIVATE_KEY" | python3 -B windows/release-feed.py \
+              "$WINDOWS_UPDATE_DIR" "${RELEASE_TAG#v}" --output site/windows-feed.json \
+              --signer "$(dirname "$tool")/sign_update"
           fi
 
       # Ein neuer Signierlauf erhält einen eigenen Namen. Wird nur das Deployment

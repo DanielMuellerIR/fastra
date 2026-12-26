@@ -51,7 +51,7 @@ pub(super) fn save(root: &Path, levels: Levels) -> Result<(), String> {
         &lock,
     )
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;

@@ -6,7 +6,9 @@ use std::{
     rc::Rc,
 };
 
+#[cfg(unix)]
 const SERVICE: &str = "org.freedesktop.FileManager1";
+#[cfg(unix)]
 const OBJECT: &str = "/org/freedesktop/FileManager1";
 
 #[derive(Debug)]
@@ -14,6 +16,8 @@ pub(super) enum Error {
     NoSession,
     InvalidPath,
     Transport(glib::Error),
+    #[cfg(windows)]
+    Windows(String),
 }
 impl Error {
     pub(super) fn message(&self, lang: super::Language) -> String {
@@ -31,6 +35,8 @@ impl Error {
                 )
                 .into(),
             Self::Transport(error) => error.to_string(),
+            #[cfg(windows)]
+            Self::Windows(error) => error.clone(),
         }
     }
 }
@@ -52,6 +58,42 @@ impl Request {
         }
     }
 
+    #[cfg(windows)]
+    pub(super) fn show(
+        self: &Rc<Self>,
+        _parent: &gtk::ApplicationWindow,
+        path: &Path,
+        done: impl FnOnce(Result<(), Error>) + 'static,
+    ) {
+        if self.pending() {
+            return;
+        }
+        if !path.is_absolute() {
+            done(Err(Error::InvalidPath));
+            return;
+        }
+        let cancel = gio::Cancellable::new();
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        *self.pending.borrow_mut() = Some(cancel.clone());
+        let path = path.to_owned();
+        let weak = Rc::downgrade(self);
+        super::git_view::background(
+            move || show_explorer(&path),
+            move |result| {
+                let Some(request) = weak
+                    .upgrade()
+                    .filter(|request| request.generation.get() == generation)
+                else {
+                    return;
+                };
+                request.pending.borrow_mut().take();
+                done(result.map_err(Error::Windows));
+            },
+        );
+    }
+
+    #[cfg(unix)]
     pub(super) fn show(
         self: &Rc<Self>,
         parent: &gtk::ApplicationWindow,
@@ -68,6 +110,7 @@ impl Request {
         self.show_on(&connection, path, done);
     }
 
+    #[cfg(unix)]
     fn show_on(
         self: &Rc<Self>,
         connection: &gio::DBusConnection,
@@ -119,7 +162,91 @@ impl Drop for Request {
     }
 }
 
-#[cfg(test)]
+#[cfg(windows)]
+fn show_explorer(path: &Path) -> Result<(), String> {
+    use crate::windows_native::files::shell_path;
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        ILClone, ILFindLastID, ILFree, ILRemoveLastID, SHOpenFolderAndSelectItems,
+        SHParseDisplayName,
+    };
+    fastra_io::check_runtime_path(path).map_err(|error| error.to_string())?;
+    let result = unsafe {
+        let status = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        if status < 0 {
+            return Err(format!("COM HRESULT {status:#010x}"));
+        }
+        let mut item = null_mut();
+        let mut status = SHParseDisplayName(
+            shell_path(path).as_ptr(),
+            null_mut(),
+            &mut item,
+            0,
+            null_mut(),
+        );
+        if status >= 0 && !item.is_null() {
+            let parent = ILClone(item);
+            let child = ILFindLastID(item).cast_const();
+            if !parent.is_null() && ILRemoveLastID(parent) != 0 {
+                status = SHOpenFolderAndSelectItems(parent, 1, &child, 0);
+            } else {
+                status = SHOpenFolderAndSelectItems(item, 0, null(), 0);
+            }
+            ILFree(parent);
+        }
+        CoTaskMemFree(item.cast());
+        CoUninitialize();
+        status
+    };
+    if result < 0 {
+        Err(format!("Explorer HRESULT {result:#010x}"))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn terminal(path: &Path) -> Result<(), String> {
+    use std::process::Command;
+    let directory = if path.is_dir() {
+        path
+    } else {
+        path.parent().ok_or("Missing terminal directory")?
+    };
+    let _safe =
+        crate::windows_native::files::open(directory, true).map_err(|error| error.to_string())?;
+    for name in ["wt.exe", "pwsh.exe", "powershell.exe"] {
+        let program = super::git_view::find_program(name).or_else(|| {
+            let (variable, relative) = match name {
+                "wt.exe" => ("LOCALAPPDATA", "Microsoft/WindowsApps/wt.exe"),
+                "powershell.exe" => (
+                    "SystemRoot",
+                    "System32/WindowsPowerShell/v1.0/powershell.exe",
+                ),
+                _ => return None,
+            };
+            let root = std::path::PathBuf::from(std::env::var_os(variable)?);
+            root.is_absolute().then(|| root.join(relative))
+        });
+        let Some(program) = program else { continue };
+        let mut command = Command::new(program);
+        command.current_dir(directory);
+        if name == "wt.exe" {
+            command.arg("-d").arg(directory);
+        } else {
+            command.arg("-NoLogo").arg("-NoProfile");
+        }
+        if command.spawn().is_ok() {
+            return Ok(());
+        }
+    }
+    Err("Windows Terminal / PowerShell unavailable".into())
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{
@@ -269,9 +396,9 @@ mod tests {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<super::Ui>) {
     gui_test::run(ui);
 }

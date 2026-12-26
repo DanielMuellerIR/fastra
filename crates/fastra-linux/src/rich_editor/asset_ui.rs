@@ -30,9 +30,16 @@ fn discard(editor: &RichEditor, key: &str) {
         |_| {},
     );
 }
-fn write_allowed(editor:&RichEditor) -> bool {
-    let Some(ui)=editor.ui.upgrade()else{return false;};
-    if crate::git_pull::write_allowed(&ui) {true}else{editor.status.set_text(&ui.status.text());false}
+fn write_allowed(editor: &RichEditor) -> bool {
+    let Some(ui) = editor.ui.upgrade() else {
+        return false;
+    };
+    if crate::git_pull::write_allowed(&ui) {
+        true
+    } else {
+        editor.status.set_text(&ui.status.text());
+        false
+    }
 }
 fn publication_error_detail(lang: crate::Language, error: &fastra_io::Error) -> String {
     match error {
@@ -328,12 +335,39 @@ fn preview(
             committing.set(true);status.set_text(lang.text("Geprüfte Bilddateien werden angelegt …","Creating reviewed image files …"));
             let plan=prepared.plan.take().unwrap();let owner=lease.owner.clone();let worker_cancel=cancel.clone();let weak=Rc::downgrade(&editor);let window=window.downgrade();
             let publication=crate::asset_io::begin();
-            crate::asset_io::background(move||{let result=plan.apply(&owner,&worker_cancel);#[cfg(debug_assertions)] test_pause("apply");Ok(result)},move|result|{
-                let pending_publication=publication;
-                committing.set(false);let Some(editor)=weak.upgrade()else{if let Ok(Ok(receipt))=result{compensate_commit(None,receipt,lease.clone(),status.clone());}return;};
-                let result = result.and_then(|published| {
-                    published.map_err(|error| publication_error_detail(lang, &error))
-                });
+            crate::asset_io::background(move || {
+                let result = plan.apply(&owner, &worker_cancel);
+                #[cfg(windows)]
+                let binding = if result.is_ok() {
+                    prepared.cache.bind_published(&worker_cancel)
+                } else {
+                    Ok(())
+                };
+                #[cfg(unix)]
+                let binding: Result<(), String> = Ok(());
+                #[cfg(debug_assertions)]
+                test_pause("apply");
+                Ok((result, prepared, binding))
+            }, move |result| {
+                let pending_publication = publication;
+                committing.set(false);
+                let (result, mut prepared, binding) = match result {
+                    Ok(files) => files,
+                    Err(error) => {
+                        status.set_text(&error);
+                        if let Some(editor) = weak.upgrade() {
+                            editor.busy.set(false);
+                        }
+                        return;
+                    }
+                };
+                let Some(editor) = weak.upgrade() else {
+                    if let Ok(receipt) = result {
+                        compensate_commit(None, receipt, lease.clone(), status.clone());
+                    }
+                    return;
+                };
+                let result = result.map_err(|error| publication_error_detail(lang, &error));
                 let receipt = match result {
                     Ok(receipt) => receipt,
                     Err(detail) => {
@@ -345,6 +379,15 @@ fn preview(
                         return;
                     }
                 };
+                if let Err(detail) = binding {
+                    discard(&editor, &verify_key);
+                    status.set_text(&format!("{} {detail}", lang.text(
+                        "Die veröffentlichten Bilddateien haben sich geändert.",
+                        "The published image files have changed.",
+                    )));
+                    compensate_commit(Some(editor), receipt, lease.clone(), status.clone());
+                    return;
+                }
                 if !may_insert(&cancel, lease.current(&editor)) {
                     discard(&editor,&verify_key);
                     compensate_commit(Some(editor),receipt,lease.clone(),status.clone());return;
@@ -426,7 +469,8 @@ fn compensate_receipt_with(
             .undo(owner, &cancel)
             .map_err(|error| error.to_string())?;
         after_undo();
-        #[cfg(debug_assertions)] test_pause("undo");
+        #[cfg(debug_assertions)]
+        test_pause("undo");
         if !protection.current(&cancel) {
             return restore_compensation(
                 &mut receipt,
@@ -484,7 +528,12 @@ fn compensate_commit(
     );
     let owner = lease.owner.clone();
     crate::asset_io::background(
-        move || {let result=compensate_receipt(receipt, &owner, references);#[cfg(debug_assertions)] test_pause("worker");Ok(result)},
+        move || {
+            let result = compensate_receipt(receipt, &owner, references);
+            #[cfg(debug_assertions)]
+            test_pause("worker");
+            Ok(result)
+        },
         move |result| {
             if let Ok((mut receipt, outcome)) = result {
                 // OpenSnapshot enthält GTK-/Fensterstamps und bleibt deshalb bis zum Main-Abschluss hier.
@@ -496,7 +545,8 @@ fn compensate_commit(
                                 &lease.owner,
                                 "Open reference documents changed during cancelled image rollback",
                             );
-                            #[cfg(debug_assertions)] test_pause("restore");
+                            #[cfg(debug_assertions)]
+                            test_pause("restore");
                             Ok((receipt, outcome))
                         },
                         move |result| present_compensation(weak, result, lease.path, status, lang),
@@ -643,7 +693,9 @@ pub(super) fn finish_image(editor: &Rc<RichEditor>, revision: u64) {
                     && editor.assets.borrow().running.is_none()
             }) {
                 editor.busy.set(false);
-                if !editor.failed.get() { image_status(&editor); }
+                if !editor.failed.get() {
+                    image_status(&editor);
+                }
             }
         },
     );
@@ -837,7 +889,11 @@ fn reconcile_inner(editor: Rc<RichEditor>, value: &Value, saved: bool, done: Don
         done(true);
         return;
     }
-    if !write_allowed(&editor) {drop(state);done(false);return;}
+    if !write_allowed(&editor) {
+        drop(state);
+        done(false);
+        return;
+    }
     let Some(lease) = asset_flow::Lease::capture(&editor) else {
         drop(state);
         done(false);
@@ -1028,19 +1084,24 @@ fn retry_undo(editor: Rc<RichEditor>) {
         return;
     };
     let weak = Rc::downgrade(&editor);
-    editor.evaluate("return JSON.stringify(fastraVisual.clipboardState());", move |value| {
-        let Some(editor) = weak.upgrade() else { return; };
-        if !lease.current(&editor) || editor.busy.get() || editor.failed.get() {
-            return;
-        }
-        if let Some(value) = value.filter(|value| {
-            value["revision"].as_u64() == Some(editor.input_revision.get())
-                && value["markdown"].as_str() == Some(editor.expected.borrow().as_str())
-        }) {
-            // Derselbe Schutz und dieselbe Revision wie beim Aufräumen nach Speichern.
-            reconcile_saved(editor, &value, Box::new(|_| {}));
-        }
-    });
+    editor.evaluate(
+        "return JSON.stringify(fastraVisual.clipboardState());",
+        move |value| {
+            let Some(editor) = weak.upgrade() else {
+                return;
+            };
+            if !lease.current(&editor) || editor.busy.get() || editor.failed.get() {
+                return;
+            }
+            if let Some(value) = value.filter(|value| {
+                value["revision"].as_u64() == Some(editor.input_revision.get())
+                    && value["markdown"].as_str() == Some(editor.expected.borrow().as_str())
+            }) {
+                // Derselbe Schutz und dieselbe Revision wie beim Aufräumen nach Speichern.
+                reconcile_saved(editor, &value, Box::new(|_| {}));
+            }
+        },
+    );
 }
 
 pub(super) fn recovery(editor: &Rc<RichEditor>) {
@@ -1062,7 +1123,12 @@ pub(super) fn recovery(editor: &Rc<RichEditor>) {
                 "Bildrücknahme ausstehend. Diese Dateien konnten wegen fehlender Schreibrechte nicht verschoben werden:\n",
                 "Image cleanup pending. These files could not be moved because write permission was denied:\n",
             ));
-            if let Some(parent) = editor.document.upgrade().and_then(|doc| doc.disk_path()).and_then(|path| path.parent().map(std::path::Path::to_path_buf)) {
+            if let Some(parent) = editor
+                .document
+                .upgrade()
+                .and_then(|doc| doc.disk_path())
+                .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
+            {
                 for entry in record.receipt.preview() {
                     text.push_str(&format!("{}\n", parent.join(&entry.relative).display()));
                 }
@@ -1083,17 +1149,19 @@ pub(super) fn recovery(editor: &Rc<RichEditor>) {
         }
     }
     if let Some(doc) = editor.document.upgrade() {
-        for path in super::save_as::origin_paths(&doc) { text.push_str(&format!("{}\n\n",path.display())); }
+        for path in super::save_as::origin_paths(&doc) {
+            text.push_str(&format!("{}\n\n", path.display()));
+        }
     }
     if text.is_empty() {
         text=ui.lang.text("Für dieses Dokument sind keine Rücknahmedateien bekannt. Nach dem Schließen einer Ansicht bleiben bereits erhaltene Dateien im images-Ordner unter .fastra-image-undo-… vorhanden.","No recovery files are known for this document. After a view is closed, already retained files remain in images under .fastra-image-undo-….").into();
     }
     root.append(&text_page(&text));
     if pending_undo(editor) {
-        let retry = gtk::Button::with_label(ui.lang.text(
-            "Bildrücknahme erneut versuchen",
-            "Retry image cleanup",
-        ));
+        let retry = gtk::Button::with_label(
+            ui.lang
+                .text("Bildrücknahme erneut versuchen", "Retry image cleanup"),
+        );
         let owner = Rc::downgrade(editor);
         let window = window.downgrade();
         retry.connect_clicked(move |_| {
@@ -1161,7 +1229,10 @@ pub(super) fn for_source(editor: Rc<RichEditor>, done: Box<dyn FnOnce(bool)>) {
         done(true);
         return;
     }
-    if !write_allowed(&editor) {done(false);return;}
+    if !write_allowed(&editor) {
+        done(false);
+        return;
+    }
     let Some(lease) = asset_flow::Lease::capture(&editor) else {
         done(false);
         return;
@@ -1452,31 +1523,66 @@ mod compensation_drift_tests {
 }
 
 #[cfg(debug_assertions)]
-pub(super) fn test_seed_clipboard(editor:&RichEditor){
-    static SEEDED:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
-    if std::env::var_os("FASTRA_QUIT_ASSET_IO_TEST_DIR").is_none() || SEEDED.swap(true,std::sync::atomic::Ordering::SeqCst){return;}
-    assert_eq!(std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(),Ok("1"));
-    editor.view.clipboard().set_content(Some(&gtk::gdk::ContentProvider::for_bytes("image/png",&glib::Bytes::from_static(include_bytes!("../../tests/fixtures/pixel-1.png"))))).unwrap();
+pub(super) fn test_seed_clipboard(editor: &RichEditor) {
+    static SEEDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if std::env::var_os("FASTRA_QUIT_ASSET_IO_TEST_DIR").is_none()
+        || SEEDED.swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    assert_eq!(std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(), Ok("1"));
+    editor
+        .view
+        .clipboard()
+        .set_content(Some(&gtk::gdk::ContentProvider::for_bytes(
+            "image/png",
+            &glib::Bytes::from_static(include_bytes!("../../tests/fixtures/pixel-1.png")),
+        )))
+        .unwrap();
 }
 #[cfg(debug_assertions)]
-fn test_pause(phase:&str){
-    let Some(root)=std::env::var_os("FASTRA_QUIT_ASSET_IO_TEST_DIR")else{return;};
-    assert_eq!(std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(),Ok("1"));
-    let root=std::path::PathBuf::from(root);assert!(root.is_absolute());
-    if !root.join(format!("pause-{phase}")).exists(){return;}
-    std::fs::write(root.join(format!("ready-{phase}")),b"ready").unwrap();
-    let start=std::time::Instant::now();
-    while !root.join(format!("release-{phase}")).exists(){assert!(start.elapsed()<std::time::Duration::from_secs(30));std::thread::sleep(std::time::Duration::from_millis(5));}
+fn test_pause(phase: &str) {
+    let Some(root) = std::env::var_os("FASTRA_QUIT_ASSET_IO_TEST_DIR") else {
+        return;
+    };
+    assert_eq!(std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(), Ok("1"));
+    let root = std::path::PathBuf::from(root);
+    assert!(root.is_absolute());
+    if !root.join(format!("pause-{phase}")).exists() {
+        return;
+    }
+    std::fs::write(root.join(format!("ready-{phase}")), b"ready").unwrap();
+    let start = std::time::Instant::now();
+    while !root.join(format!("release-{phase}")).exists() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 pub(super) fn origin_paths(state: &State, document: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut paths = std::collections::BTreeSet::new();
     for record in state.records.values() {
-        paths.extend(record.receipt.recovery_paths().into_iter().map(|(_,path)|path));
+        paths.extend(
+            record
+                .receipt
+                .recovery_paths()
+                .into_iter()
+                .map(|(_, path)| path),
+        );
         if record.receipt.is_applied() {
-            if let Some(parent) = document.parent() { paths.extend(record.receipt.preview().iter().map(|entry|parent.join(&entry.relative))); }
+            if let Some(parent) = document.parent() {
+                paths.extend(
+                    record
+                        .receipt
+                        .preview()
+                        .iter()
+                        .map(|entry| parent.join(&entry.relative)),
+                );
+            }
         }
     }
-    for retained in &state.retained { paths.extend(retained.paths.iter().cloned()); }
+    for retained in &state.retained {
+        paths.extend(retained.paths.iter().cloned());
+    }
     paths.into_iter().collect()
 }

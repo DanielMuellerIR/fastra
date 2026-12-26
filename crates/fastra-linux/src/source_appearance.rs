@@ -84,7 +84,7 @@ fn apply(view: &sourceview5::View, buffer: &sourceview5::Buffer) {
             })
             .unwrap_or_else(|| {
                 std::env::var("GTK_THEME").is_ok_and(|theme| theme.ends_with(":dark"))
-                    || view.settings().is_gtk_application_prefer_dark_theme()
+                    || crate::editor_options::appearance::prefers_dark(&view.settings())
             })
     });
     let schemes = schemes();
@@ -145,7 +145,10 @@ pub(super) fn install(view: &sourceview5::View, buffer: &sourceview5::Buffer) {
         }
         let settings = view.settings();
         let mut ids = Vec::new();
-        for property in ["gtk-theme-name", "gtk-application-prefer-dark-theme"] {
+        for property in [
+            "gtk-theme-name",
+            crate::editor_options::appearance::COLOR_PROPERTY,
+        ] {
             let view_weak = view.downgrade();
             let buffer_weak = buffer.downgrade();
             let pending = pending.clone();

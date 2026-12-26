@@ -2,7 +2,7 @@
   <img src="screenshots/app-icon.png" width="128" alt="Fastra app icon">
 </p>
 
-# Fastra · Native text editor for macOS and Linux
+# Fastra · Native text editor for macOS, Linux, and Windows 11
 
 **🌐 Sprache / Language:** [English](README.md) · [Deutsch](README.de.md)
 
@@ -438,6 +438,14 @@ signature. All entry scripts provide `--help`. See the
 [Linux build and packaging instructions (German)](docs/linux-port/F16-PACKAGING.md).
 
 Linux user installations include **Updates …**: automatic daily GitHub checks can be disabled there. New stable Linux packages are downloaded only after approval and verified against the publisher-signed Linux manifest and the runtime manifest before an atomic version switch. Quit and reopen Fastra to use the new version; the running session is preserved. Source builds, system packages and the optional toolkit channel retain their original update method.
+
+## Windows 11 (x64 and ARM64)
+
+Portable ZIP archives and per-user installers (`%LOCALAPPDATA%\Fastra`) are available for Windows 11 on both **x64** and **ARM64**. The Windows build shares the Rust core and GTK4/GtkSourceView5 interface with Linux, pairs it with an embedded **WebView2** surface (strictly locked to local virtual origins with zero outbound network traffic) for Markdown preview, WYSIWYG editing, and PDF/system printing, bundles private fonts (`Sora`, `Geist`, `Geist Mono`), pinned ICU 78.3, patched Pango soft-wrap, and AccessKit-enabled GTK4 for Windows UI Automation and Narrator.
+
+- **Local helpers:** Integrates with locally installed `md-clip.exe` (Smart Paste HTML/RTF → Markdown with atomic Undo) and `poormans-text.exe` (document and collection import with progress, cooperative cancel, and `App Paths\Fastra.exe` round-trip) without duplicating converter logic.
+- **Updates:** Per-user installations support Ed25519-signed side-by-side updates (`Updates …`) only after explicit confirmation, keeping active sessions and unsaved tabs open until the next regular restart. Portable and source builds do not initiate update network requests.
+- **Build & package from source:** See [windows/README.md](windows/README.md) (`tools/windows-native/build-runtime.py`, `windows/build.ps1`, `windows/package.ps1`, `windows/test-smoke.ps1`, and `windows/test-hardware-x64.ps1`).
 
 ## Requirements & installation
 

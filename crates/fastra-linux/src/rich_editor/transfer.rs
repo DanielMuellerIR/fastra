@@ -37,7 +37,9 @@ pub(super) enum Transfer {
     Rtf(Vec<u8>),
 }
 pub(super) fn has_images(source: &str) -> bool {
-    let Ok(events) = crate::markdown::syntax::events(source, &Cancellation::default()) else { return true };
+    let Ok(events) = crate::markdown::syntax::events(source, &Cancellation::default()) else {
+        return true;
+    };
     events.into_iter().any(|(event, _, _)| matches!(event,Event::Start(Tag::Image{..})) || matches!(event,Event::Html(ref raw)|Event::InlineHtml(ref raw) if raw.to_ascii_lowercase().contains("<img")))
 }
 pub(super) fn preferred(formats: &gtk::gdk::ContentFormats, plain: bool) -> Option<&'static str> {
@@ -115,7 +117,10 @@ fn base64(value: &str, maximum: usize) -> Result<Vec<u8>, &'static str> {
     }
     Ok(bytes)
 }
-pub(super) fn decode_images_field(encoded: &str, cancel: &Cancellation) -> Result<Vec<PackageImage>, &'static str> {
+pub(super) fn decode_images_field(
+    encoded: &str,
+    cancel: &Cancellation,
+) -> Result<Vec<PackageImage>, &'static str> {
     let mut images = Vec::new();
     let mut total = 0usize;
     if !encoded.is_empty() {
@@ -287,8 +292,8 @@ pub(super) fn local_uri(value: &str) -> Result<PathBuf, &'static str> {
     }
     let file = gio::File::for_uri(value);
     let path = file.path().filter(|p| p.is_absolute()).ok_or("url")?;
-    use std::os::unix::ffi::OsStrExt;
-    if path.as_os_str().as_bytes().len() > 4096 || path.as_os_str().as_bytes().contains(&0) {
+    let encoded = path.as_os_str().as_encoded_bytes();
+    if encoded.len() > 4096 || encoded.contains(&0) {
         return Err("url");
     }
     Ok(path)
@@ -353,13 +358,11 @@ mod tests {
         ] {
             assert!(local_uri(value).is_err(), "{value}");
         }
-        assert!(
-            decode(
-                "text/uri-list",
-                b"file:///private/a\nhttps://example.invalid/b\n"
-            )
-            .is_err()
-        );
+        assert!(decode(
+            "text/uri-list",
+            b"file:///private/a\nhttps://example.invalid/b\n"
+        )
+        .is_err());
     }
     #[test]
     fn private_image_packages_keep_exact_bytes_and_cannot_fetch_remote_urls() {
@@ -368,7 +371,10 @@ mod tests {
                 .to_string();
         let cancelled = Cancellation::default();
         cancelled.cancel();
-        assert_eq!(decode_images_field(&glib::base64_encode(images.as_bytes()), &cancelled).unwrap_err(), "cancelled");
+        assert_eq!(
+            decode_images_field(&glib::base64_encode(images.as_bytes()), &cancelled).unwrap_err(),
+            "cancelled"
+        );
         let value=json!({"markdown":"==Marked== ![x](pixel.png)","url":"file:///source/document.md","images":glib::base64_encode(images.as_bytes()).to_string()}).to_string();
         let Transfer::Markdown { source, images, .. } =
             decode(clipboard::MIME, value.as_bytes()).unwrap()
@@ -378,13 +384,11 @@ mod tests {
         assert!(source.contains("==Marked=="));
         assert_eq!(images[0].bytes.as_slice(), b"image bytes");
         assert!(decode(clipboard::MIME, br#"{"markdown":"x","images":"%%%%"}"#).is_err());
-        assert!(
-            decode(
-                clipboard::MIME,
-                br#"{"markdown":"x","url":"https://example.invalid/document.md"}"#
-            )
-            .is_err()
-        );
+        assert!(decode(
+            clipboard::MIME,
+            br#"{"markdown":"x","url":"https://example.invalid/document.md"}"#
+        )
+        .is_err());
         let Transfer::Text(text) = decode("text/plain", "\u{feff}NBSP\u{a0}".as_bytes()).unwrap()
         else {
             panic!()

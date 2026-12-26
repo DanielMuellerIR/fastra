@@ -232,6 +232,10 @@ und breit sowie TSV-Sheet und Quelltextansicht visuell prüfen. Auf dem Test-Mac
 installierte Bundle über `FASTRA_SELFTEST_APP_BUNDLE` und
 `FASTRA_SELFTEST_APP_BIN` verwenden.
 
+`./selftest.sh mdtablenarrow` klickt bei 380 pt die Tabellenwerkzeuge an und aus,
+scrollt die Fußleistenmenüs ins Bild und wechselt zum Quelltext im Projekt.
+Nach dem Vergrößern müssen Seitenleiste und Vorschau wieder erscheinen.
+
 `./selftest.sh mdtableinteraction` prüft echte gezogene Textauswahlen bei
 Mindestbreite und breitem Fenster sowie einzeiliges natives Clipboard-Einfügen
 über den gesamten Zelltext mit Formatierung und Undo/Redo. In einem längeren
@@ -306,7 +310,9 @@ und laufen exklusiv in der seriellen Phase.
 `FASTRA_TEXT_WORKFLOW_DIR=/pfad/zur/aufnahme ./selftest.sh textworkflowmulti`
 bedient die echten Bereichs- und Vorschau-Picker, Eingabezeilen, Speicher-Apply
 samt gemeinsamer Rücknahme/Wiederherstellung sowie Platten-Apply und geschützte
-Rücknahme. Eine nach Vorschau veränderte, vorher wirkungslose Datei muss beide
+Rücknahme. Vor dem Klick muss die Eingabezeile im aktiven Dialog sichtbar sein.
+Die Berechnung kann schon vor dem Aufbau der Zeile fertig sein.
+Eine nach Vorschau veränderte, vorher wirkungslose Datei muss beide
 Eingaben schützen. Fehler und sofortiger Abbruch dürfen keine Apply-Basis liefern.
 Offene Dokumente, Ordner und Projekt werden jeweils bei 900/1200 pt sowie
 Hell/Dunkel aufgenommen; zusätzliche Bilder zeigen Schrittvorschau, Fehler und
@@ -704,6 +710,15 @@ festgelegt. Das externe Repository bietet den Tag nicht mehr an. Ein lokaler
 Cache mit dem alten Tag kann die fehlgeschlagene Versionsauflösung verdecken.
 Bei einer Änderung der Abhängigkeit den Build daher auch in einem frischen
 Checkout ohne diesen Tag prüfen.
+
+`app/Package.resolved` hält den Pin `swiftlintplugin` (`0.65.0`) für kalte
+Checkouts fest, weil `CodeEditSourceEditor` und `CodeEditTextView` das Plugin
+vor den Checkout-Patches noch in ihren Original-Manifesten deklarieren.
+`app/build.sh` löst fehlende Checkouts daher mit `--disable-automatic-resolution`
+auf, damit fehlende oder abweichende Pins laut auffallen statt still neue
+Upstream-Versionen nachzuziehen. In warmen, bereits gepatchten Arbeitskopien
+darf keine automatische Neuauflösung gegen die gepatchten Manifeste eingecheckt
+werden, weil diese den `swiftlintplugin`-Pin wieder entfernen würde.
 
 `build.sh` kapselt den Xcode-Toolchain-Wechsel und die Checkout-Patches
 (SwiftLint-Plugins aus, CodeEditSymbols Resources, CMD+F-Zombie-Kill,
@@ -1289,6 +1304,66 @@ Das Bundle war einmal 489 MB. Drei Ursachen, alle in `build.sh` adressiert:
   Feld im echten Vergleichs-Sheet erscheinen; ein normaler Klick muss die
   Paar-Auswahl wieder aufheben.
 
+### Zwei Umbrüche im visuellen Markdown-Editor prüfen
+
+Beim Einfügen einer hervorgehobenen Listenpassage kann WebKit zwischen zwei
+`br`-Elementen ein unsichtbares `wbr.ProseMirror-separator` für den Cursor
+einfügen. Beim Vergleich der sichtbaren Struktur nur diesen Hilfsknoten
+ausnehmen. Beide Umbrüche, die Hervorhebung und ihre Reihenfolge müssen auch
+nach Speichern und erneutem Öffnen erhalten sein.
+
+### Systemtöne bei macOS-Tests prüfen
+
+Die beiden Phasen von `./test.sh` führen auch absichtliche Fehlerfälle aus.
+Dazu gehören fehlende Dateien, eine leere Auswahl, gesperrte Pfade,
+ein laufender Hex-Speichervorgang und ein als binär eingestufter Git-Konflikt.
+Diese Tests ersetzen nur am eigenen Workspace den `warningHandler` und prüfen
+Grund und Anzahl der Warnungen zusätzlich zum Dokument- und Dateizustand.
+`replacementDuringAsyncUndo` ruft das leere Redo wirklich auf. Patch 4z25
+macht dafür die Rückmeldung an genau diesem Undo-Manager prüfbar.
+Beide Standardhandler rufen weiterhin `NSSound.beep()` auf.
+
+Bei der Diagnose am 2026-12-18 führten 17 Swift-Tests zu 18 Aufrufen.
+Die Aufrufstapel zeigten 13 in der schnellen und fünf in der seriellen
+Phase. Bei `cmdw` beschreibt der Kommentar am letzten ⌘W einen früheren
+Fehler. Die absichtlich gelöschte Fensterzuordnung muss sich noch während
+des Tastaturereignisses wiederherstellen.
+
+Für die Fensterprobe im entsperrten Benutzerkonto
+`./selftest.sh newwindow searchfocus tabsearchmemory gitstagefolder gitignorefile gitstickyheader cmdw`
+ausführen. `gitignorefile` ist eine zusätzliche Kontextmenüprobe.
+`searchfocus` wartet beim animierten Bereichswechsel auf das sichtbare
+Ausschlussfeld und prüft vor dem erneuten Öffnen dessen Tastaturfokus.
+`tabsearchmemory` prüft den Fokus im jeweiligen Editor vor dem Suchsprung.
+`gitstickyheader` begrenzt die Höhe des Testfensters vor dem Laden, damit
+60 Zeilen auch auf großen Bildschirmen einen echten Scrollweg ergeben.
+Ein Ton bei der Bedienung dieser Fenster ist kein erwarteter Negativfall.
+
+Zur Diagnose Start und Ende festhalten und im macOS-Protokoll die
+`Incoming Request`-Einträge von `systemsoundserverd` anhand von
+`inClientPID` mit dem Testprozess abgleichen. Je nach Systemversion und
+Protokollaufbewahrung fehlen solche Einträge. Fenster des Testprozesses
+getrennt von systemweiten IOSurfaces und dem Speicherbedarf von WindowServer
+zählen. Vorher, nach Prozessende und nach einer Ruhephase messen und mit
+einem gleich langen Intervall ohne Test vergleichen. Einzelne Meldungen
+ohne Prozessbezug erlauben keine Zuordnung.
+
+Auch während der seriellen `MarkdownVisualTests` die verdeckten Fenster des
+Swift-Testprozesses mitzählen. Die Bildtests stellen nach den ausstehenden
+Dateioperationen den ursprünglichen Warnhandler wieder her. Ein Rückruf der
+Undo-Historie darf nur die benötigte Ablaufsteuerung halten. Eine schwache
+Referenz prüft nach jedem dieser Tests, dass das gemeinsame Testobjekt mit
+Fenster und WebKit-Ansicht freigegeben wurde.
+
+Im Vergleichslauf vom 2026-12-18 mit denselben 213 Tests waren nach den
+Bild-Undo-Fällen bis kurz vor Prozessende zunächst 13–16 Fenster des
+Swift-Testprozesses messbar, nach der Korrektur 1–4. Nach Prozessende
+blieben jeweils null. Drei Wiederholungen von `gitstickyheader`, `newwindow`,
+`gitstagefolder` und `cmdw` zeigten keinen ansteigenden WindowServer-Speicher.
+Bei `cmdw` häuften sich kurz Meldungen über ungültige Fenster. Sie traten
+auch außerhalb der Tests auf. Ein Bezug zu einem WindowServer-Absturz
+ist damit nicht belegt.
+
 ### Swift-Startkatalog der Selbsttests
 
 `SelfTestLaunchCatalog` enthält ausführbare Routen; die privaten Einträge in
@@ -1393,7 +1468,7 @@ Die Find-Leiste tauchte bei CMD+F mehrfach wieder auf. Der korrekte Befund nach 
    - **Niemals positionale `--selftest-…`-Argumente verwenden (Root Cause des „kein Hauptfenster"-Bugs).** AppKit interpretiert unbekannte positionale Argumente als „zu öffnende Datei" — die App durchläuft dann den Open-File-Launchpfad statt `applicationOpenUntitledFile`, und SwiftUI erzeugt das WindowGroup-Hauptfenster nie (`NSApp.windows` bleibt leer, Main-Thread idle; empirisch: jedes `--flag` löst das aus). `-Key Value`-Argumente (NSArgumentDomain) sind unschädlich → daher `-selftest <name>`. Dass die Fenster-Tests früher trotz `--selftest-…` grün waren, lag mutmaßlich an der Fenster-Restauration aus dem Saved State — die seit 2026-06-11 mitgegebene `-ApplePersistenceIgnoreState YES` schaltete genau diese Krücke ab und machte den Bug sichtbar. Alte Aufrufform wird erkannt und FAILt sofort mit Hinweis.
    - **Immer `-ApplePersistenceIgnoreState YES` mitgeben** (`Fastra -selftest findbar -ApplePersistenceIgnoreState YES`). Nach einem abgebrochenen Lauf (z.B. `pkill` in build.sh) zeigt macOS sonst beim nächsten Start den modalen „Fenster wiederherstellen?"-Dialog (`NSPersistentUIManager`) — die App hängt dann vor dem Selbsttest endlos (per `sample` diagnostiziert: Main-Thread in `promptToIgnorePersistentStateWithCrashHistory`).
    - **Gesperrter Bildschirm = keine Fenster-Selbsttests.** Bei gesperrter Konsole (`ioreg -n Root -d1 | grep IOConsoleLocked` → Yes) schlagen alle fensterbasierten Tests fehl — das ist Umgebung, nicht Code. Nur die im Runner ausdrücklich als fensterlos markierten Tests sind dann aussagekräftig. `selftest.sh` prüft das vorab.
-   - **Nur `cmdw` und `completion4d` brauchen die externe Aktivierung über LaunchServices und System Events.** macOS 26 verweigert einem im Hintergrund gestarteten Prozess die Selbst-Aktivierung komplett (`NSApp.activate` wirkungslos, `isActive` bleibt false — kooperative Aktivierung). `selftest.sh` hält diese Namen in `FOCUS_REQUIRED_TESTS`, startet nur sie via `open`, setzt `FASTRA_SELFTEST_ALLOW_ACTIVATION=1` und holt die App per System Events nach vorn. Für die ausdrücklich hintergrundfähigen Tests setzt der Runner dagegen `FASTRA_SELFTEST_ALLOW_ACTIVATION=0`; auch produktive Fenster-Helfer können die aktive Nutzer-App dann nicht verdrängen. `newwindow`, `projectinput`, `help` und `welcomenew` prüfen weiterhin echte Fenster und brauchen deshalb eine entsperrte WindowServer-Sitzung, laufen dort aber ohne globale Aktivierung. Andere direkt gestartete Tests behalten ihr bisheriges Aktivierungsverhalten und können Fastra selbst aktivieren, solange ihre Fokusabhängigkeit nicht eigens entfernt wurde. Soll so ein Test trotzdem im Hintergrund laufen (jemand arbeitet gerade am Mac, oder ein Agent hat keine Zustimmung zum Fokuswechsel), nimmt `FASTRA_SELFTEST_NO_ACTIVATION="tabflood sessionrestore" ./selftest.sh tabflood` die genannten Namen für diesen Lauf in die Hintergrundliste auf; `tabflood` besteht so (belegt 2026-09-02, Fenster-Menü mit 41 Einträgen). Ein Test, der ohne Aktivierung nicht auskommt, meldet dann einen Umgebungsfehler, keinen Erfolg. Bereits fertige Fokustests brechen die Aktivierungsschleife vor dem nächsten Ein-Sekunden-Warten ab. Arbeitet gleichzeitig jemand aktiv am Mac, kann dessen App den Fokus dennoch zurückholen → der Test meldet einen ausgewiesenen Umgebungsfehler (`selftest.sh`-Exit-Code 2), keinen Funktionsfehler. Für die beiden extern aktivierten Tests den Desktop unbeaufsichtigt lassen oder manuell bewerten.
+   - **Die Tests in `FOCUS_REQUIRED_TESTS` benötigen Vordergrundfokus.** Dazu gehören `cmdw`, `completion4d` und `gitstagefolder`. macOS 26 verweigert einem im Hintergrund gestarteten Prozess die Selbst-Aktivierung komplett (`NSApp.activate` wirkungslos, `isActive` bleibt false — kooperative Aktivierung). `selftest.sh` hält diese Namen in `FOCUS_REQUIRED_TESTS`, startet sie via `open`, setzt `FASTRA_SELFTEST_ALLOW_ACTIVATION=1` und holt die App per System Events nach vorn. Für die ausdrücklich hintergrundfähigen Tests setzt der Runner dagegen `FASTRA_SELFTEST_ALLOW_ACTIVATION=0`; auch produktive Fenster-Helfer können die aktive Nutzer-App dann nicht verdrängen. `newwindow`, `projectinput`, `help` und `welcomenew` prüfen weiterhin echte Fenster und brauchen deshalb eine entsperrte WindowServer-Sitzung, laufen dort aber ohne globale Aktivierung. Andere direkt gestartete Tests behalten ihr bisheriges Aktivierungsverhalten und können Fastra selbst aktivieren, solange ihre Fokusabhängigkeit nicht eigens entfernt wurde. Soll so ein Test trotzdem im Hintergrund laufen (jemand arbeitet gerade am Mac, oder ein Agent hat keine Zustimmung zum Fokuswechsel), nimmt `FASTRA_SELFTEST_NO_ACTIVATION="tabflood sessionrestore" ./selftest.sh tabflood` die genannten Namen für diesen Lauf in die Hintergrundliste auf; `tabflood` besteht so (belegt 2026-09-02, Fenster-Menü mit 41 Einträgen). Ein Test, der ohne Aktivierung nicht auskommt, meldet dann einen Umgebungsfehler, keinen Erfolg. Bereits fertige Fokustests brechen die Aktivierungsschleife vor dem nächsten Ein-Sekunden-Warten ab. Arbeitet gleichzeitig jemand aktiv am Mac, kann dessen App den Fokus dennoch zurückholen → der Test meldet einen ausgewiesenen Umgebungsfehler (`selftest.sh`-Exit-Code 2), keinen Funktionsfehler. Für extern aktivierte Tests den Desktop unbeaufsichtigt lassen oder manuell bewerten.
    - **Ohne Automation-Freigabe antwortet System Events nie (2026-07-26).** In einer ssh-Sitzung oder einem launchd-Job fehlt die Freigabe „darf System Events steuern". Der Apple-Event wartet dann unbegrenzt auf den TCC-Dialog, den dort niemand wegklickt — der Runner hing dadurch minutenlang statt einen Umgebungs-FAIL zu melden. `selftest.sh` begrenzt den Aufruf deshalb doppelt (`with timeout of 3 seconds` plus harter Kill nach `ACTIVATE_TIMEOUT_SECS`) und gibt nach der ersten Zeitüberschreitung auf, statt achtmal aufzulaufen. Die Aktivierung übernimmt dann allein LaunchServices (`open` ohne `-g`) — auf einem unbenutzten Mac genügt das für echten Fokus.
    - **Keine Bildschirmaufnahme-Freigabe während eines Testlaufs anfordern.** `typescroll` vergleicht nach Möglichkeit zwei echte Fensteraufnahmen. Neu gebaute, nicht notarierte Debug-Bundles verlieren diese TCC-Freigabe jedoch regelmäßig; ein ungeprüfter `screencapture`-Start öffnet dann einen modalen Systemdialog im Namen von Fastra und entzieht späteren Fenstertests den Fokus. Der Test fragt deshalb nur den bestehenden Freigabestatus ab und nutzt ohne Freigabe sofort seinen AppKit-Ersatz. Er öffnet niemals selbst den Berechtigungsdialog.
 
@@ -2871,6 +2946,24 @@ native Rücknahme erhalten die unabhängige Emoji-Auswahl der ersten Ansicht;
 spätere Auswahl- und Revisionsprüfungen bleiben an die zweite Ansicht gebunden.
 
 
+### Linux: schmale Fenster und Sitzungsarchive
+
+`linux/test.sh rich-table` prüft standardmäßig 380 Pixel Fensterbreite, echte
+Klicks auf den Tabellenschalter und beide Menüs in der scrollbaren Fußzeile.
+`FASTRA_RICH_WIDTH` erlaubt zusätzliche Breiten. Unter GTK kann die Titelleiste
+ein Fenster trotz `set_default_size` breiter halten (belegt: 463 px statt
+angeforderter 380 px); Schmalfenstertests müssen deshalb die tatsächlich erreichte
+Fensterbreite (`ui.window.width()`) gegen die Zielbreite prüfen und die betroffenen
+Steuerelemente erst bei bestätigter Zielbreite betätigen. Für einen Versionswechsel
+Sicherungen mit 380, 759 und 900 Pixeln gemeinsam öffnen, darunter ein reines
+Journal. Auch der Leser von 1.243.86 muss alle drei Archive anbieten.
+
+Im JSON stehen mindestens 760 Pixel, da 1.243.86 sonst das gesamte Verzeichnis
+ablehnt. Kleinere Breiten speichert Fastra im erweiterten Dateiattribut
+`user.fastra.window-width`. Fehlt das Attribut, etwa nach dem Kopieren auf ein
+Dateisystem ohne diese Unterstützung, öffnet sich das Fenster mit 760 Pixeln.
+Die Wiederherstellung der Dokumente benötigt das Attribut nicht.
+
 ### Linux: schreibgeschützte Sitzungsreferenzen
 
 `linux/test.sh session-readonly`, `session-readonly-only`,
@@ -3036,3 +3129,13 @@ Auf GitHub-Runnern liefen Schließtests mit verdeckter WebView bei einer
 Fünf-Sekunden-Frist ab, obwohl sie lokal bestanden. Betroffene Schließtests
 nutzen die Zwölf-Sekunden-Frist und warten im Fall „Trotzdem sichern“ den
 abgeschlossenen Schreibvorgang ab, bevor der Tab geschlossen wird.
+
+## Windows 11 (x64 und ARM64): Build, Pakete und Tests
+
+Die vollständigen Windows-Build- und Paketierschritte stehen in [windows/README.md](../windows/README.md).
+
+1. **Laufzeit-DLLs (`tools/windows-native/build-runtime.py`):** Baut je Architektur (`arm64` mit `clangarm64`, `x64` mit `clang64`) reproduzierbar `libgtk-4-1.dll` (`4.24.2` mit `-Daccesskit=enabled` gegen `accesskit-c`) und GtkSourceView 5.22.1 mit den Eingabepatches für beide Bibliotheken sowie gepatchtes `libpango-1.0-0.dll` (`1.59.0` mit `pango-tab-wrap-v2.patch` und `pango-capability-1.59.patch`, geprüft auf `pango_fastra_wrap_capability_v1() == 0x46570002`) und erstellt `runtime-manifest.json`.
+2. **Rust-Build (`windows/build.ps1`):** Baut `fastra-app.exe`, `fastra-control.exe`, `fastra-diff.exe`, `fastra-4d-worker.exe`, `fastra-git-commit-hook.exe` und den dünnen Win32-Launcher `Fastra.exe` (`crates/fastra-win-launcher`) jeweils für `aarch64-pc-windows-gnullvm` und `x86_64-pc-windows-gnullvm` mit `--locked --release`.
+3. **Pakete und Feed (`windows/package.ps1`):** Sammelt über `tools/windows-native/collect-runtime.py` den GLib-Helfer `gdbus.exe` und alle transitiven Nicht-System-DLLs (inkl. gepinnter ICU 78.3, `libpoppler-glib-8.dll`, `libaccesskit-c-0.18.dll`, `WebView2Loader.dll`), relozierte GdkPixbuf-Loader, GLib-Schemas, GtkSourceView-5-Daten sowie die MSYS2- und WebView2-Lizenztexte. Prüft PE-Architektur, fehlende DLLs und verbotene Build-Präfixe und erzeugt Portable-ZIP, Per-User-Setup-ZIP, `SHA256SUMS.txt` und `windows-feed.json` (optional Ed25519-signiert per `windows/sign-feed.py`).
+4. **Tests ohne Entwickler-PATH:** `windows/test-smoke.ps1` prüft App und Launcher mit bereinigtem `PATH=C:\Windows\System32;C:\Windows`. `windows/test-hardware-x64.ps1` führt dieselbe Prüfung samt optionalem Installer-/Deinstallations- und Helfer-Check eigenständig auf einem nativen x86-64-Windows-11-Rechner aus.
+5. **AppContainer- und Sitzungstests:** `fastra-four-d-runtime --test native` sowie GUI-/Clipboard-/WebView2-Prüfungen erfordern eine reguläre interaktive Windows-Benutzersitzung (nicht Session 0 / `SYSTEM`).

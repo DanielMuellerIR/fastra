@@ -81,7 +81,7 @@ pub(crate) fn detach(ui: &Ui, doc: &Rc<Document>) -> Option<Location> {
         .clipboard_request
         .set(editor.clipboard_request.get().wrapping_add(1));
     editor.image_cancel.cancel();
-    editor.view.stop_loading();
+    editor.view.stop_document();
     if let Some(stack) = editor
         .widget
         .parent()
@@ -124,9 +124,14 @@ pub(crate) fn restore_mode(doc: &Rc<Document>, lang: Language, location: Option<
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(crate) fn run_selftest(ui: Rc<Ui>) {
     gui_test::run(ui);
+}
+
+#[cfg(all(debug_assertions, windows))]
+pub(crate) fn run_selftest(_ui: Rc<Ui>) {
+    super::gui_test::skip_x11();
 }

@@ -1,4 +1,19 @@
 use fastra_core::{local_control::*, Cancellation};
+#[cfg(windows)]
+macro_rules! fixture_root {
+    () => {
+        "C:\\"
+    };
+}
+#[cfg(not(windows))]
+macro_rules! fixture_root {
+    () => {
+        "/"
+    };
+}
+
+const MATERIALIZED: &str = concat!(fixture_root!(), "materialized");
+
 fn id(n: usize) -> UUID {
     UUID::parse(&format!("00000000-0000-4000-8000-{n:012X}")).unwrap()
 }
@@ -7,7 +22,7 @@ fn request(op: &str, n: usize) -> Request {
 }
 fn snapshot(n: usize) -> Request {
     let mut r = request("snapshot", n);
-    r.path = Some("/source".into());
+    r.path = Some(concat!(fixture_root!(), "source").into());
     r.sha256 = Some("a".repeat(64));
     r.location = Some(0);
     r.length = Some(0);
@@ -20,7 +35,9 @@ fn exact_operation_fields_and_deadline_boundaries() {
         match op {
             "snapshot" => r = snapshot(1),
             "sourceSnapshot" => continue,
-            "explanation" | "commitReview" => r.path = Some("/manifest".into()),
+            "explanation" | "commitReview" => {
+                r.path = Some(concat!(fixture_root!(), "manifest").into())
+            }
             "navigate" => {
                 r.session_id = Some(id(2));
                 r.document_id = Some(id(3));
@@ -169,7 +186,7 @@ fn provenance() -> Provenance {
         run_id: id(1),
         kind: "archiveMaterialization".into(),
         hit_identity: HitIdentity {
-            filesystem_path: "/outer.zip".into(),
+            filesystem_path: concat!(fixture_root!(), "outer.zip").into(),
             archive_members: vec!["é.txt".into()],
             archive_member_bytes: vec!["w6kudHh0".into()],
         },
@@ -195,21 +212,21 @@ fn provenance_preserves_byte_identity_and_weak_binding_is_explicit() {
         length: 0,
     };
     let mut p = provenance();
-    assert!(p.validate("/materialized", &s).is_ok());
+    assert!(p.validate(MATERIALIZED, &s).is_ok());
     p.hit_identity.archive_members[0] = "e\u{301}.txt".into();
-    assert!(p.validate("/materialized", &s).is_err());
+    assert!(p.validate(MATERIALIZED, &s).is_err());
     p.hit_identity.archive_member_bytes[0] = "/y50eHQ=".into();
-    assert!(p.validate("/materialized", &s).is_ok());
+    assert!(p.validate(MATERIALIZED, &s).is_ok());
     p.hit_identity.archive_member_bytes[0] = "/y50eHR=".into();
-    assert!(p.validate("/materialized", &s).is_err());
+    assert!(p.validate(MATERIALIZED, &s).is_err());
     p = provenance();
     p.outer_sha256 = Some("a".repeat(64));
-    assert!(p.validate("/materialized", &s).is_err());
+    assert!(p.validate(MATERIALIZED, &s).is_err());
     p.archive_binding = "sha256".into();
-    assert!(p.validate("/materialized", &s).is_ok());
+    assert!(p.validate(MATERIALIZED, &s).is_ok());
     assert!(p
         .validate(
-            "/materialized",
+            MATERIALIZED,
             &Selection {
                 location: 1,
                 length: 0
@@ -222,7 +239,10 @@ fn capabilities_and_failures_keep_wire_compatibility() {
     let c = serde_json::to_value(Capabilities::default()).unwrap();
     assert_eq!(c["maximumSessions"], 16);
     assert!(c.get("runtimeID").is_none());
-    assert!(c["operations"].as_array().unwrap().contains(&serde_json::json!("commitReview")));
+    assert!(c["operations"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("commitReview")));
     assert_eq!(c["operations"].as_array().unwrap().len(), 10);
     let f = serde_json::to_value(Failure::new("invalidID")).unwrap();
     assert_eq!(f["appleScriptNumber"], -1728);
@@ -232,10 +252,10 @@ fn capabilities_and_failures_keep_wire_compatibility() {
 fn replay_uses_swift_canonical_string_equality_without_normalizing_source_paths() {
     let mut state = State::new(id(1));
     let mut original = snapshot(2);
-    original.path = Some("/café".into());
+    original.path = Some(concat!(fixture_root!(), "café").into());
     state.record(&original, &Reply::new(Some(id(1))), 100.);
     let mut repeated = original.clone();
-    repeated.path = Some("/cafe\u{301}".into());
+    repeated.path = Some(concat!(fixture_root!(), "cafe\u{301}").into());
     assert!(state.prepare(&repeated, 120.).unwrap().is_some());
     assert_ne!(original.path, repeated.path);
 }

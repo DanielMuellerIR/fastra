@@ -1936,7 +1936,10 @@ struct GitConflictMarkerTests {
         let oldDialogs = workspace.gitInteraction.presentsDialogs
         workspace.gitInteraction.presentsDialogs = false
         defer { workspace.gitInteraction.presentsDialogs = oldDialogs }
+        var warnings: [Workspace.Warning] = []
+        workspace.warningHandler = { warnings.append($0) }
         workspace.acceptActiveConflict(.upper)
+        #expect(warnings == [.conflictResolutionUnavailable])
         workspace.markActiveConflictResolved()
         #expect(try Data(contentsOf: file) == mainBytes)
         #expect(!(try await requireAdvancedGit(["ls-files", "-u", "--", path], in: root))
@@ -2157,6 +2160,49 @@ struct GitValidatedMutationTests {
             isBusy: false, isDirty: nil))
         #expect(GitOperationControlAvailability.resolvedEnabled(
             isBusy: false, isDirty: false))
+    }
+
+    @Test("Fetch während des Commitdialogs erhält den Entwurf bis zur erneuten Bestätigung")
+    func commitAllRetriesWithDraft() {
+        let executor = AdvancedControlledExecutor()
+        let coordinator = GitOperationsCoordinator(executor: executor)
+        let (defaults, suite) = makeDefaults("commit-retry")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(defaults: defaults, gitOperationsCoordinator: coordinator)
+        let root = testTemporaryDirectory().appendingPathComponent(UUID().uuidString)
+        workspace.projectURL = root
+        var prompts = 0
+        workspace.gitCommitAll { prompt, draft in
+            prompts += 1
+            if prompts == 1 {
+                #expect(draft == nil)
+                _ = coordinator.perform(GitOperationRequest(
+                    repository: root, kind: .fetch, arguments: ["fetch"]
+                )) { _ in }
+                return "Meine Nachricht"
+            }
+            #expect(draft == "Meine Nachricht")
+            #expect(prompt.contains(L10n.string("Ein Git-Vorgang läuft noch. Bestätige die Nachricht danach erneut.")))
+            return nil
+        }
+        #expect(prompts == 2)
+        #expect(executor.count == 1)
+    }
+
+    @Test("Projektwechsel beendet den Commitdialog auch bei leerer Nachricht")
+    func commitAllStopsOnProjectChange() {
+        let (defaults, suite) = makeDefaults("commit-project-change")
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workspace = Workspace(defaults: defaults)
+        workspace.gitInteraction.presentsDialogs = false
+        workspace.projectURL = testTemporaryDirectory().appendingPathComponent(UUID().uuidString)
+        var prompts = 0
+        workspace.gitCommitAll { _, _ in
+            prompts += 1
+            workspace.projectURL = nil
+            return prompts == 1 ? " " : nil
+        }
+        #expect(prompts == 1)
     }
 
     @Test("Busy-Guard blockiert Branch- und Commit-Einstiege auch hinter der UI")

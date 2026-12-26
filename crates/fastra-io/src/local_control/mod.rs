@@ -1,5 +1,14 @@
-//! Lokale Snapshotübernahme und benutzereigener Unixsocket; keine Arbeitsdateischreibbefehle.
+//! Lokale Snapshotübernahme und benutzergebundener Transport.
+#[cfg_attr(windows, path = "transport/windows.rs")]
 pub mod transport;
+mod framing;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub use windows::{generation, wire_path};
+#[cfg(windows)]
+use windows::{file_generation, host_path, open};
 use fastra_core::{
     encoding::{self, Encoding},
     local_control::*,
@@ -7,14 +16,22 @@ use fastra_core::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{File, OpenOptions},
-    io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
     sync::Arc,
 };
+#[cfg(target_os = "linux")]
+use std::{
+    fs::OpenOptions,
+    io::Write,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+};
+#[cfg(target_os = "linux")]
 pub const NUL_MESSAGE: &str =
     "The source contains U+0000, which the Linux text view cannot display unchanged.";
+#[cfg(windows)]
+pub const NUL_MESSAGE: &str = "The source contains U+0000, which the text view cannot display unchanged.";
 fn nul_failure() -> Failure {
     Failure {
         code: "sourceUnavailable".into(),
@@ -30,9 +47,12 @@ pub fn now() -> f64 {
 }
 pub fn uuid() -> UUID {
     let mut b = [0u8; 16];
+    #[cfg(target_os = "linux")]
     File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut b))
         .expect("OS random source unavailable");
+    #[cfg(windows)]
+    crate::windows::fs::random(&mut b).expect("OS random source unavailable");
     b[6] = (b[6] & 15) | 64;
     b[8] = (b[8] & 63) | 128;
     let h = b.iter().map(|v| format!("{v:02X}")).collect::<String>();
@@ -55,6 +75,7 @@ fn source<T>(_: T) -> Failure {
 fn check(cancel: &Cancellation) -> Result<()> {
     cancel.check().map_err(|_| Failure::new("interrupted"))
 }
+#[cfg(target_os = "linux")]
 pub fn generation(m: &std::fs::Metadata) -> SourceGeneration {
     SourceGeneration {
         device: m.dev(),
@@ -66,6 +87,15 @@ pub fn generation(m: &std::fs::Metadata) -> SourceGeneration {
         change_nanoseconds: m.ctime_nsec(),
     }
 }
+#[cfg(target_os = "linux")]
+fn host_path(path: &str) -> &Path {
+    Path::new(path)
+}
+#[cfg(target_os = "linux")]
+fn file_generation(_file: &File, metadata: &std::fs::Metadata) -> Result<SourceGeneration> {
+    Ok(generation(metadata))
+}
+#[cfg(target_os = "linux")]
 fn open(path: &Path) -> Result<File> {
     OpenOptions::new()
         .read(true)
@@ -79,6 +109,7 @@ fn bounded(mut file: File, limit: usize, cancel: &Cancellation) -> Result<Vec<u8
     if !before.is_file() || before.len() > limit as u64 {
         return Err(source(()));
     }
+    let before_generation = file_generation(&file, &before)?;
     let mut bytes = Vec::with_capacity((before.len() as usize).min(limit));
     let mut block = [0u8; 16384];
     loop {
@@ -93,7 +124,7 @@ fn bounded(mut file: File, limit: usize, cancel: &Cancellation) -> Result<Vec<u8
             return Err(source(()));
         }
     }
-    if generation(&before) != generation(&file.metadata().map_err(source)?) {
+    if before_generation != file_generation(&file, &file.metadata().map_err(source)?)? {
         return Err(Failure::new("stale"));
     }
     Ok(bytes)
@@ -163,7 +194,7 @@ impl Loaded {
     }
 }
 pub fn load(request: &Request, cancel: &Cancellation) -> Result<Loaded> {
-    let path = Path::new(request.path.as_deref().ok_or_else(|| source(()))?);
+    let path = host_path(request.path.as_deref().ok_or_else(|| source(()))?);
     let bytes = bounded(open(path)?, MAX_SNAPSHOT, cancel)?;
     if Some(hash(&bytes)).as_ref() != request.sha256.as_ref() {
         return Err(Failure::new("stale"));
@@ -181,13 +212,13 @@ pub fn load(request: &Request, cancel: &Cancellation) -> Result<Loaded> {
 }
 fn verify_outer(p: &Provenance, cancel: &Cancellation) -> Result<()> {
     check(cancel)?;
-    let path = Path::new(&p.hit_identity.filesystem_path);
+    let path = host_path(&p.hit_identity.filesystem_path);
     let mut file = open(path)?;
     let before = file.metadata().map_err(source)?;
     if !before.is_file() {
         return Err(source(()));
     }
-    if generation(&before) != p.source_generation {
+    if file_generation(&file, &before)? != p.source_generation {
         return Err(Failure::new("stale"));
     }
     if let Some(expected) = &p.outer_sha256 {
@@ -209,7 +240,7 @@ fn verify_outer(p: &Provenance, cancel: &Cancellation) -> Result<()> {
             }
             digest.update(&block[..n]);
         }
-        if generation(&file.metadata().map_err(source)?) != p.source_generation
+        if file_generation(&file, &file.metadata().map_err(source)?)? != p.source_generation
             || format!("{:x}", digest.finalize()) != *expected
         {
             return Err(Failure::new("stale"));
@@ -217,6 +248,7 @@ fn verify_outer(p: &Provenance, cancel: &Cancellation) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(target_os = "linux")]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Marker {
@@ -225,16 +257,19 @@ struct Marker {
     owner_pid: i32,
     identifier: UUID,
 }
+#[cfg(target_os = "linux")]
 pub struct Adopted {
     pub loaded: Loaded,
     pub provenance: Provenance,
     directory: PathBuf,
 }
+#[cfg(target_os = "linux")]
 impl Drop for Adopted {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.directory);
     }
 }
+#[cfg(target_os = "linux")]
 impl Adopted {
     pub fn adopt(request: &Request, temp_root: &Path, cancel: &Cancellation) -> Result<Self> {
         request.validate(now(), true)?;
@@ -316,6 +351,7 @@ impl Adopted {
         self.directory.join("source.snapshot")
     }
 }
+#[cfg(target_os = "linux")]
 pub fn prune_abandoned(root: &Path) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
@@ -368,11 +404,16 @@ pub fn prune_abandoned(root: &Path) {
     }
 }
 
+#[cfg(windows)]
+pub use windows::{prune_abandoned, Adopted};
+
 pub fn load_explanation(
     path: &Path,
     cancel: &Cancellation,
 ) -> Result<crate::code_explanation::Package> {
     use crate::code_explanation::Error as E;
+    #[cfg(windows)]
+    let path = path.to_str().map_or(path, host_path);
     crate::code_explanation::Package::load_detailed(path, cancel).map_err(|error| {
         Failure::new(match error {
             E::HashMismatch => "stale",

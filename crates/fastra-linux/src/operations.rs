@@ -27,9 +27,16 @@ impl Operation {
         let limits = Limits::interactive_text_operations();
         match self {
             Self::Sort(descending, locale) => text_operations::sort_lines_with_locale(
-                text, selection, *descending, locale, limits, cancel,
+                text,
+                selection,
+                *descending,
+                locale,
+                limits,
+                cancel,
             ),
-            Self::Case(uppercase, locale) => text_operations::case_with_locale(text, selection, *uppercase, locale, limits, cancel),
+            Self::Case(uppercase, locale) => text_operations::case_with_locale(
+                text, selection, *uppercase, locale, limits, cancel,
+            ),
             Self::Titlecase(locale) => {
                 text_operations::titlecase_with_locale(text, selection, locale, limits, cancel)
             }
@@ -64,20 +71,39 @@ pub fn menu(ui: &Rc<Ui>) -> gtk::MenuButton {
     let parameterized = gio::Menu::new();
     let actions = gio::SimpleActionGroup::new();
     for (id, de, en, descending) in [
-        ("sort-ascending", "Zeilen sortieren ↑ · Textlocale", "Sort lines ↑ · text locale", false),
-        ("sort-descending", "Zeilen sortieren ↓ · Textlocale", "Sort lines ↓ · text locale", true),
+        (
+            "sort-ascending",
+            "Zeilen sortieren ↑ · Textlocale",
+            "Sort lines ↑ · text locale",
+            false,
+        ),
+        (
+            "sort-descending",
+            "Zeilen sortieren ↓ · Textlocale",
+            "Sort lines ↓ · text locale",
+            true,
+        ),
     ] {
         let action = gio::SimpleAction::new(id, None);
         let locale = titlecase_locale();
         action.set_enabled(locale.is_ok());
-        let name = locale.as_ref().map_or("?", |locale| locale.as_str()).replace('_', "__");
-        lines.append(Some(&format!("{} ({name})", ui.lang.text(de, en))), Some(&format!("text.{id}")));
+        let name = locale
+            .as_ref()
+            .map_or("?", |locale| locale.as_str())
+            .replace('_', "__");
+        lines.append(
+            Some(&format!("{} ({name})", ui.lang.text(de, en))),
+            Some(&format!("text.{id}")),
+        );
         let weak = Rc::downgrade(ui);
         action.connect_activate(move |_, _| {
             if let Some(ui) = weak.upgrade() {
                 match titlecase_locale() {
                     Ok(locale) => run(&ui, Operation::Sort(descending, locale)),
-                    Err(_) => ui.status.set_text(ui.lang.text("Die Text-Systemlocale konnte nicht bestimmt werden.", "The system text locale could not be determined.")),
+                    Err(_) => ui.status.set_text(ui.lang.text(
+                        "Die Text-Systemlocale konnte nicht bestimmt werden.",
+                        "The system text locale could not be determined.",
+                    )),
                 }
             }
         });
@@ -159,21 +185,51 @@ pub fn menu(ui: &Rc<Ui>) -> gtk::MenuButton {
             .append(Some(ui.lang.text(de, en)), Some(&format!("text.{name}")));
     }
     for (id, de, en, uppercase) in [
-        ("titlecase", "Wortanfänge groß · Systemlocale", "Titlecase · system locale", None),
-        ("uppercase-localized", "Großschreibung · Systemlocale", "Uppercase · system locale", Some(true)),
-        ("lowercase-localized", "Kleinschreibung · Systemlocale", "Lowercase · system locale", Some(false)),
+        (
+            "titlecase",
+            "Wortanfänge groß · Systemlocale",
+            "Titlecase · system locale",
+            None,
+        ),
+        (
+            "uppercase-localized",
+            "Großschreibung · Systemlocale",
+            "Uppercase · system locale",
+            Some(true),
+        ),
+        (
+            "lowercase-localized",
+            "Kleinschreibung · Systemlocale",
+            "Lowercase · system locale",
+            Some(false),
+        ),
     ] {
         let action = gio::SimpleAction::new(id, None);
         let locale = titlecase_locale();
         action.set_enabled(locale.is_ok());
-        let name = locale.as_ref().map_or("?", |locale| locale.as_str()).replace('_', "__");
-        characters.append(Some(&format!("{} ({name})", ui.lang.text(de, en))), Some(&format!("text.{id}")));
+        let name = locale
+            .as_ref()
+            .map_or("?", |locale| locale.as_str())
+            .replace('_', "__");
+        characters.append(
+            Some(&format!("{} ({name})", ui.lang.text(de, en))),
+            Some(&format!("text.{id}")),
+        );
         let weak = Rc::downgrade(ui);
         action.connect_activate(move |_, _| {
             if let Some(ui) = weak.upgrade() {
                 match titlecase_locale() {
-                    Ok(locale) => run(&ui, match uppercase { Some(upper) => Operation::Case(upper, locale), None => Operation::Titlecase(locale) }),
-                    Err(_) => ui.status.set_text(ui.lang.text("Die Text-Systemlocale konnte nicht bestimmt werden.", "The system text locale could not be determined.")),
+                    Ok(locale) => run(
+                        &ui,
+                        match uppercase {
+                            Some(upper) => Operation::Case(upper, locale),
+                            None => Operation::Titlecase(locale),
+                        },
+                    ),
+                    Err(_) => ui.status.set_text(ui.lang.text(
+                        "Die Text-Systemlocale konnte nicht bestimmt werden.",
+                        "The system text locale could not be determined.",
+                    )),
                 }
             }
         });
@@ -424,7 +480,9 @@ fn run(ui: &Rc<Ui>, operation: Operation) {
     if !ui.source_edit_allowed(&doc) {
         return;
     }
-    let Some(target)=source_panes::capture(&doc) else{return};
+    let Some(target) = source_panes::capture(&doc) else {
+        return;
+    };
     let source = buffer_text(&doc.buffer);
     let revision = doc.revision.get();
     let generation = ui.generation.get();
@@ -452,13 +510,16 @@ fn run(ui: &Rc<Ui>, operation: Operation) {
         Operation::Characters(Characters::FourDDetokenize | Characters::FourDTokenizeCommands)
     );
     let locale = match &operation {
-        Operation::Titlecase(locale) | Operation::Case(_, locale) | Operation::Sort(_, locale) => Some(locale.clone()),
+        Operation::Titlecase(locale) | Operation::Case(_, locale) | Operation::Sort(_, locale) => {
+            Some(locale.clone())
+        }
         _ => None,
     };
     let original = source.clone();
     let completion_cancel = cancel.clone();
     std::thread::spawn(move || {
-        #[cfg(debug_assertions)] source_panes::delay_reply();
+        #[cfg(debug_assertions)]
+        source_panes::delay_reply();
         let start = source
             .chars()
             .take(offsets.0 as usize)
@@ -491,7 +552,13 @@ fn run(ui: &Rc<Ui>, operation: Operation) {
             || selection_offsets(&doc) != offsets
             || !ui.active().is_some_and(|active| Rc::ptr_eq(&active, &doc))
         {
-            #[cfg(debug_assertions)] eprintln!("SPLIT op stale ui={}/{} {}",ui.generation.get(),generation,target.trace(&doc));
+            #[cfg(debug_assertions)]
+            eprintln!(
+                "SPLIT op stale ui={}/{} {}",
+                ui.generation.get(),
+                generation,
+                target.trace(&doc)
+            );
             completion_cancel.cancel();
             if ui.generation.get() == generation {
                 ui.status.set_text(ui.lang.text(
@@ -510,7 +577,7 @@ fn run(ui: &Rc<Ui>, operation: Operation) {
                     ui.status.set_text(&error);
                     return glib::ControlFlow::Break;
                 }
-                source_panes::replace_result(&target.buffer,&result.text);
+                source_panes::replace_result(&target.buffer, &result.text);
                 ui.status.set_text(ui.lang.text("Textoperation im Editor angewendet. Ein Undo stellt den vorherigen Stand wieder her.","Text operation applied in the editor. One Undo restores the previous contents."));
                 glib::ControlFlow::Break
             }
@@ -534,15 +601,24 @@ fn run(ui: &Rc<Ui>, operation: Operation) {
         }
     });
 }
-fn selection_offsets(doc: &Document) -> (i32,i32) {
-    source_panes::capture(doc).map(|target|target.offsets()).unwrap_or_else(||{let b=source_panes::buffer(doc);let at=b.cursor_position();(at,at)})
+fn selection_offsets(doc: &Document) -> (i32, i32) {
+    source_panes::capture(doc)
+        .map(|target| target.offsets())
+        .unwrap_or_else(|| {
+            let b = source_panes::buffer(doc);
+            let at = b.cursor_position();
+            (at, at)
+        })
 }
 
 #[cfg(debug_assertions)]
 pub fn test_sort(ui: &Rc<Ui>) {
     match titlecase_locale() {
         Ok(locale) => run(ui, Operation::Sort(false, locale)),
-        Err(_) => ui.status.set_text(ui.lang.text("Die Text-Systemlocale konnte nicht bestimmt werden.", "The system text locale could not be determined.")),
+        Err(_) => ui.status.set_text(ui.lang.text(
+            "Die Text-Systemlocale konnte nicht bestimmt werden.",
+            "The system text locale could not be determined.",
+        )),
     }
 }
 
@@ -573,12 +649,73 @@ pub fn help(ui: &Rc<Ui>) {
 
 /// Nur auf dem GTK-Thread lesen; der Snapshot wird vor dem Worker kopiert.
 pub(super) fn titlecase_locale() -> Result<text_operations::TitlecaseLocale, fastra_core::Error> {
-    let value = unsafe { libc::setlocale(libc::LC_CTYPE, std::ptr::null()) };
-    if value.is_null() {
-        return Err(fastra_core::Error::InvalidRange);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+
+        const LOCALE_NAME_MAX_LENGTH: usize = 85;
+        let mut name = [0; LOCALE_NAME_MAX_LENGTH];
+        let length = unsafe { GetUserDefaultLocaleName(name.as_mut_ptr(), name.len() as i32) };
+        if length == 0 {
+            return Err(fastra_core::Error::InvalidRange);
+        }
+        let tag = String::from_utf16(&name[..length as usize - 1])
+            .map_err(|_| fastra_core::Error::InvalidRange)?;
+        windows_locale_for_titlecase(&tag)
     }
-    let value = unsafe { std::ffi::CStr::from_ptr(value) }
-        .to_str()
-        .map_err(|_| fastra_core::Error::InvalidRange)?;
-    text_operations::TitlecaseLocale::from_ctype(value)
+    #[cfg(unix)]
+    {
+        let value = unsafe { libc::setlocale(libc::LC_CTYPE, std::ptr::null()) };
+        if value.is_null() {
+            return Err(fastra_core::Error::InvalidRange);
+        }
+        let value = unsafe { std::ffi::CStr::from_ptr(value) }
+            .to_str()
+            .map_err(|_| fastra_core::Error::InvalidRange)?;
+        text_operations::TitlecaseLocale::from_ctype(value)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_locale_for_titlecase(
+    tag: &str,
+) -> Result<text_operations::TitlecaseLocale, fastra_core::Error> {
+    if tag.is_empty() {
+        return text_operations::TitlecaseLocale::from_ctype("en_US_POSIX");
+    }
+    text_operations::TitlecaseLocale::from_ctype(tag).or_else(|error| {
+        // Windows hängt die Sortierreihenfolge nach einem Unterstrich an.
+        if let Some((base, _)) = tag.split_once('_') {
+            text_operations::TitlecaseLocale::from_ctype(base)
+        } else {
+            Err(error)
+        }
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn windows_text_locale_is_independent_of_the_ui_language() {
+    let titlecase = |tag| {
+        text_operations::titlecase_with_locale(
+            "istanbul",
+            Utf16Range {
+                location: 0,
+                length: 0,
+            },
+            &windows_locale_for_titlecase(tag).unwrap(),
+            Limits::interactive_text_operations(),
+            &Cancellation::default(),
+        )
+        .unwrap()
+        .unwrap()
+        .text
+    };
+    assert_eq!(titlecase("tr-TR"), "İstanbul");
+    assert_eq!(titlecase("en-US"), "Istanbul");
+    assert_eq!(
+        windows_locale_for_titlecase("").unwrap().as_str(),
+        "en_US_POSIX"
+    );
+    assert_eq!(titlecase("de-DE_phoneb"), titlecase("de-DE"));
 }

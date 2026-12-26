@@ -248,7 +248,7 @@ fn read_all(
     let mut seen = HashSet::new();
     for path in paths {
         cancel.check().map_err(|error| error.to_string())?;
-        let path = path.canonicalize().map_err(|_| invalid)?;
+        let path = fastra_io::canonicalize_local(&path).map_err(|_| invalid)?;
         if path == project || !path.starts_with(project) || !seen.insert(path.clone()) {
             return Err(invalid.into());
         }

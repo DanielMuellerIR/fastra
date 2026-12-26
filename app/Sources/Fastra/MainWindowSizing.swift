@@ -4,7 +4,7 @@ import CoreGraphics
 /// AppKit-Dokumentfenster. Ein einziger Satz Werte verhindert, dass ⌘N ein
 /// kleineres oder anders begrenztes Fenster als der normale App-Start erzeugt.
 enum MainWindowSizing {
-    static let minimumWidth: CGFloat = 760
+    static let minimumWidth: CGFloat = 380
     static let minimumHeight: CGFloat = 400
     static let defaultWidth: CGFloat = 1100
     static let defaultHeight: CGFloat = 720

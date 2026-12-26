@@ -12,7 +12,7 @@ struct Owner {
     generation: u64,
     project: Option<String>,
     selection: (i32, i32),
-    pane:(usize,u64,u64,u64),
+    pane: (usize, u64, u64, u64),
 }
 fn source(ui: &Rc<Ui>) -> Option<(Rc<Document>, Owner, String)> {
     let doc = ui.active()?;
@@ -39,8 +39,8 @@ fn source(ui: &Rc<Ui>) -> Option<(Rc<Document>, Owner, String)> {
     if ui.project.borrow().is_some() && binding.as_ref().is_none_or(|b| !b.is_current()) {
         return None;
     }
-    let pane=source_panes::stamp(&doc)?;
-    let buffer=source_panes::buffer(&doc);
+    let pane = source_panes::stamp(&doc)?;
+    let buffer = source_panes::buffer(&doc);
     let (a, b) = buffer.selection_bounds().unwrap_or_else(|| {
         let at = buffer.iter_at_mark(&buffer.get_insert());
         (at, at)
@@ -71,8 +71,10 @@ fn current(ui: &Rc<Ui>, expected: &Owner) -> bool {
     if ui.project.borrow().is_some() && binding.as_ref().is_none_or(|b| !b.is_current()) {
         return false;
     }
-    if source_panes::stamp(&doc)!=Some(expected.pane){return false;}
-    let buffer=source_panes::buffer(&doc);
+    if source_panes::stamp(&doc) != Some(expected.pane) {
+        return false;
+    }
+    let buffer = source_panes::buffer(&doc);
     let (a, b) = buffer.selection_bounds().unwrap_or_else(|| {
         let at = buffer.iter_at_mark(&buffer.get_insert());
         (at, at)
@@ -730,14 +732,10 @@ impl State {
                         )
                         .into());
                 }
-                let caret = owner
-                    .selection
-                    .0
-                    .checked_add(caret_chars)
-                    .ok_or_else(|| {
-                        lang.text("Makro-Caret-Überlauf", "Macro caret overflow")
-                            .to_string()
-                    })?;
+                let caret = owner.selection.0.checked_add(caret_chars).ok_or_else(|| {
+                    lang.text("Makro-Caret-Überlauf", "Macro caret overflow")
+                        .to_string()
+                })?;
                 runtime::build_preview(
                     owner,
                     text,
@@ -818,11 +816,11 @@ impl State {
             ));
             return;
         }
-        let selected_buffer=source_panes::buffer(&doc);
-        source_panes::replace_result(&selected_buffer,&preview.result);
-        let buffer=source_panes::buffer(&doc);
-        let caret=buffer.iter_at_offset(preview.caret);
-        buffer.select_range(&caret,&caret);
+        let selected_buffer = source_panes::buffer(&doc);
+        source_panes::replace_result(&selected_buffer, &preview.result);
+        let buffer = source_panes::buffer(&doc);
+        let caret = buffer.iter_at_offset(preview.caret);
+        buffer.select_range(&caret, &caret);
         doc.update_saved_baseline_status(&preview.result);
         self.status.set_text(self.lang().text(
             "Makro als ein Undo-Schritt übernommen. Datei noch nicht gespeichert.",
@@ -1063,9 +1061,9 @@ pub(super) fn selftest(ui: Rc<Ui>, menu: gtk::MenuButton, entry: gtk::Button) {
     gui_test::run(ui, menu, entry);
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod runtime_gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn runtime_selftest(ui: Rc<Ui>) {
     runtime_gui_test::run(ui);
 }

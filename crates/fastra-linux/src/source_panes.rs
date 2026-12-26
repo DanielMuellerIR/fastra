@@ -1,15 +1,15 @@
 //! Unabhängige Quellauswahlen und gebundene Befehlsziele.
 use super::*;
 use std::rc::Weak;
-mod byte_buffer;
-mod commit_query;
-#[cfg(debug_assertions)]
-mod commit_gate;
-mod delete_query;
-#[cfg(debug_assertions)]
-mod delete_gate;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod autoindent_gate;
+mod byte_buffer;
+#[cfg(all(debug_assertions, unix))]
+mod commit_gate;
+mod commit_query;
+#[cfg(all(debug_assertions, unix))]
+mod delete_gate;
+mod delete_query;
 mod primary;
 mod view;
 
@@ -20,11 +20,38 @@ pub(super) fn bind_completion_popover(view: &sourceview5::View, popup: &gtk::Pop
 }
 
 fn native_input_enabled() -> bool {
-    std::env::var_os("FASTRA_NATIVE_RUNTIME").is_some()
-        && fastra_process::host::is_active().unwrap_or(false)
+    #[cfg(unix)]
+    return std::env::var_os("FASTRA_NATIVE_RUNTIME").is_some()
+        && fastra_process::host::is_active().unwrap_or(false);
+    #[cfg(windows)]
+    native_preflight_ready()
 }
 pub(super) fn native_preflight_ready() -> bool {
-    commit_query::available() && delete_query::available() && view::native_return_ready()
+    let probe =
+        || commit_query::available() && delete_query::available() && view::native_return_ready();
+    #[cfg(unix)]
+    return probe();
+    #[cfg(windows)]
+    {
+        static READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *READY.get_or_init(|| {
+            // Die gepatchten Eingabegrenzen sind GObject-Signale und
+            // Eigenschaften, keine separat exportierten DLL-Funktionen.
+            let modules =
+                crate::windows_native::symbol("libgtk-4-1.dll", c"gtk_text_view_get_type")
+                    .is_some()
+                    && crate::windows_native::symbol(
+                        "libgtksourceview-5-0.dll",
+                        c"gtk_source_view_get_type",
+                    )
+                    .is_some();
+            let ready = modules && probe();
+            if !ready {
+                eprintln!("Fastra: native GTK/GtkSourceView input preflight unavailable");
+            }
+            ready
+        })
+    }
 }
 pub(super) struct Panes {
     pub(super) buffers: [sourceview5::Buffer; 2],
@@ -194,7 +221,9 @@ impl Panes {
                     if v.has_focus() && this.active.replace(index) != index {
                         this.epoch.set(this.epoch.get().wrapping_add(1));
                         if let Some(doc) = this.doc.upgrade() {
-                            if let Some(chrome) = doc.chrome.borrow().as_ref() { (chrome.refresh_context)(); }
+                            if let Some(chrome) = doc.chrome.borrow().as_ref() {
+                                (chrome.refresh_context)();
+                            }
                         }
                     }
                 }
@@ -286,23 +315,35 @@ impl Panes {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gate;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod input_gate;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod paste_gate;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod resource_gate;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod target_gate;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn run(ui: Rc<Ui>) {
-    if std::env::var_os("FASTRA_AUTOINDENT_GATE_CASE").is_some(){autoindent_gate::run(ui);return;}
-    if std::env::var_os("FASTRA_DELETE_GATE_CASE").is_some(){delete_gate::run(ui);return;}
-    if std::env::var_os("FASTRA_COMMIT_GATE_CASE").is_some(){commit_gate::run(ui);return;}
+    if std::env::var_os("FASTRA_AUTOINDENT_GATE_CASE").is_some() {
+        autoindent_gate::run(ui);
+        return;
+    }
+    if std::env::var_os("FASTRA_DELETE_GATE_CASE").is_some() {
+        delete_gate::run(ui);
+        return;
+    }
+    if std::env::var_os("FASTRA_COMMIT_GATE_CASE").is_some() {
+        commit_gate::run(ui);
+        return;
+    }
 
-    if std::env::var_os("FASTRA_SUBCLASS_COUNT_GATE").is_some(){byte_buffer::count_gate(ui);return;}
+    if std::env::var_os("FASTRA_SUBCLASS_COUNT_GATE").is_some() {
+        byte_buffer::count_gate(ui);
+        return;
+    }
 
     if std::env::var_os("FASTRA_SPLIT_INPUT_CASE").is_some() {
         input_gate::run(ui);
@@ -358,7 +399,10 @@ impl Target {
     }
     pub(super) fn valid_for_reading(&self, doc: &Document) -> bool {
         self.valid_document_for_reading(doc)
-            && doc.source_panes.borrow().as_ref()
+            && doc
+                .source_panes
+                .borrow()
+                .as_ref()
                 .is_some_and(|panes| panes.selections[self.index].get() == self.selection)
     }
     fn valid_window(&self, doc: &Document) -> bool {
@@ -439,7 +483,9 @@ pub(super) fn active_view(doc: &Document) -> Option<sourceview5::View> {
 pub(super) fn search_caret(doc: &Document, offset: Option<i32>) {
     if let Some(panes) = doc.source_panes.borrow().as_ref() {
         for view in panes.views.iter().filter_map(glib::WeakRef::upgrade) {
-            if let Some(view) = view.downcast_ref::<self::view::View>() { view.set_search_caret(offset); }
+            if let Some(view) = view.downcast_ref::<self::view::View>() {
+                view.set_search_caret(offset);
+            }
         }
     }
 }
@@ -563,22 +609,51 @@ fn focused_window(ui: &Ui) -> Option<gtk::Window> {
     // Freigabedialoge gehören zum Suchfenster, werden aber nicht zusätzlich
     // bei GtkApplication angemeldet: Ihr Abmelden würde kurzzeitig die
     // aktive Fenstergruppe verlieren und eine unveränderte Vorschau entwerten.
-    let reviews = gtk::Window::list_toplevels().into_iter().filter_map(|widget| widget.downcast::<gtk::Window>().ok()).filter(|window| {
-        if !window.has_css_class("fastra-owned-review") { return false; }
-        let mut parent = window.transient_for();
-        for _ in 0..16 { let Some(current) = parent else { return false; }; if current == ui.window.clone().upcast::<gtk::Window>() { return true; } parent = current.transient_for(); }
-        false
-    });
-    let active: Vec<_> = windows.into_iter().chain(reviews).filter(|window| window.is_visible() && window.is_active()).collect();
+    let reviews = gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+        .filter(|window| {
+            if !window.has_css_class("fastra-owned-review") {
+                return false;
+            }
+            let mut parent = window.transient_for();
+            for _ in 0..16 {
+                let Some(current) = parent else {
+                    return false;
+                };
+                if current == ui.window.clone().upcast::<gtk::Window>() {
+                    return true;
+                }
+                parent = current.transient_for();
+            }
+            false
+        });
+    let active: Vec<_> = windows
+        .into_iter()
+        .chain(reviews)
+        .filter(|window| window.is_visible() && window.is_active())
+        .collect();
     // GTK kann den aktiven Besitzer auch während eines eigenen modalen
     // Dialogs aktiv melden. Nur dessen tiefstes aktives Kind ist das Ziel;
     // zwei voneinander unabhängige aktive Fenster bleiben mehrdeutig.
-    let mut targets = active.iter().filter(|window| !active.iter().any(|other| {
-        if other == *window { return false; }
-        let mut parent = other.transient_for();
-        for _ in 0..16 { let Some(current) = parent else { return false; }; if current == **window { return true; } parent = current.transient_for(); }
-        false
-    }));
+    let mut targets = active.iter().filter(|window| {
+        !active.iter().any(|other| {
+            if other == *window {
+                return false;
+            }
+            let mut parent = other.transient_for();
+            for _ in 0..16 {
+                let Some(current) = parent else {
+                    return false;
+                };
+                if current == **window {
+                    return true;
+                }
+                parent = current.transient_for();
+            }
+            false
+        })
+    });
     let window = targets.next()?.clone();
     targets.next().is_none().then_some(window)
 }
@@ -666,5 +741,7 @@ pub(super) fn new_buffer(table: Option<&gtk::TextTagTable>) -> sourceview5::Buff
 }
 
 pub(super) fn bind_folding(view: &sourceview5::View, folds: &Rc<folding::Folds>, index: usize) {
-    if let Some(own) = view.downcast_ref::<self::view::View>() { own.bind_folding(folds, index); }
+    if let Some(own) = view.downcast_ref::<self::view::View>() {
+        own.bind_folding(folds, index);
+    }
 }

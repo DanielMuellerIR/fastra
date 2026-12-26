@@ -132,6 +132,7 @@ fn import_validates_whole_array_and_replaces_explicit_ids() {
         Err(Error::Core(fastra_core::Error::Cancelled))
     ));
 }
+#[cfg(unix)]
 #[test]
 fn private_pattern_store_cas_and_workflow_store_are_separate() {
     use std::os::unix::fs::PermissionsExt;
@@ -165,6 +166,7 @@ fn private_pattern_store_cas_and_workflow_store_are_separate() {
         .is_empty());
     assert_eq!(store.load(&cancel).unwrap().collection, fixture());
 }
+#[cfg(unix)]
 #[test]
 fn corrupt_or_untrusted_private_collection_is_not_reset() {
     use std::os::unix::fs::{symlink, PermissionsExt};

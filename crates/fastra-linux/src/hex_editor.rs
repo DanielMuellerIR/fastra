@@ -116,7 +116,9 @@ impl Editor {
             .as_ref()
             .map_or_else(|| self.path.clone(), Snapshot::path)
     }
-    pub(super) fn pending(&self) -> bool {self.busy.get() || self.saving.get()}
+    pub(super) fn pending(&self) -> bool {
+        self.busy.get() || self.saving.get()
+    }
     pub(super) fn change_parent(&self, ui: &Ui) {
         self.window.set_transient_for(Some(&ui.window));
     }
@@ -570,7 +572,10 @@ impl Editor {
             return;
         }
         let Some(ui) = self.ui.upgrade() else { return };
-        if !super::git_pull::write_allowed(&ui) {self.status.set_text(&ui.status.text());return;}
+        if !super::git_pull::write_allowed(&ui) {
+            self.status.set_text(&ui.status.text());
+            return;
+        }
         let Some(doc) = self.doc.upgrade() else {
             return;
         };
@@ -1064,9 +1069,9 @@ pub(super) fn prevent_close(ui: &Rc<Ui>) -> bool {
         .any(|doc| prevent_document_close(ui, doc))
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>) {
     gui_test::run(ui);
 }
@@ -1105,9 +1110,27 @@ mod host_tests {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod routes_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn routes_selftest(ui: Rc<Ui>) {
     routes_test::run(ui);
+}
+#[cfg(all(debug_assertions, windows))]
+pub(super) fn routes_selftest(_: Rc<Ui>) {
+    eprintln!("X11 input self-test requires a Linux display");
+    std::process::exit(2)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn hex_section_and_snapshot_agree_on_the_local_path() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let path = dir.path().join("source.bin");
+    std::fs::write(&path, b"raw\0bytes").unwrap();
+    let raw = std::fs::canonicalize(path).unwrap();
+    let cancel = Cancellation::default();
+    let section = fastra_document::Document::open_hex(&raw, &cancel).unwrap();
+    let snapshot = Snapshot::read(&raw, &cancel).unwrap();
+    verify_basis(&section, &snapshot).unwrap();
 }

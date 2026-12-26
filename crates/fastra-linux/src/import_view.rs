@@ -2,13 +2,13 @@
 use super::{git_view as support, Language, Ui};
 #[path = "import_diagnostics.rs"]
 mod diagnostics;
+#[path = "import_routing.rs"]
+mod routing;
 #[cfg(debug_assertions)]
 #[path = "import_rtf_gui_test.rs"]
 mod rtf_gui_test;
-#[path = "import_routing.rs"]
-mod routing;
 use gtk::{gio, prelude::*};
-pub(super) use routing::{route_open, route_open_completed};
+pub(super) use routing::{plain_text, route_open, route_open_completed};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
@@ -283,7 +283,13 @@ impl State {
         });
         support::background(
             move || {
-                let importer = fastra_import::Importer::new(program).map_err(|e| e.to_string())?;
+                let program = (!program.as_os_str().is_empty()).then_some(program);
+                let importer = routing::importer(program)
+                    .map_err(|error| import_error(lang, error))?
+                    .ok_or_else(|| lang.text(
+                        "Poor Man’s Text nicht gefunden. Bitte installieren oder die Programmdatei angeben.",
+                        "Poor Man’s Text was not found. Install it or select the executable.",
+                    ).to_owned())?;
                 let limits = fastra_import::Limits {
                     max_json_bytes: 1024 * 1024,
                     max_entries: 500,
@@ -466,7 +472,10 @@ impl State {
         );
     }
 }
-pub(super) fn open_for_file(ui: &Rc<Ui>, path: PathBuf) { let state = open(ui); set_path(&state.source, &path, &state.status, ui.lang); }
+pub(super) fn open_for_file(ui: &Rc<Ui>, path: PathBuf) {
+    let state = open(ui);
+    set_path(&state.source, &path, &state.status, ui.lang);
+}
 
 #[allow(deprecated)]
 pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {
@@ -546,18 +555,26 @@ pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {
     if !initial_status.text().is_empty() {
         status.set_text(&initial_status.text());
     }
-    let discovered_program = program.clone();
-    let discovery_status = status.clone();
-    support::background(
-        || Ok(routing::discover_tool()),
-        move |result| {
-            if discovered_program.text().is_empty() {
-                if let Ok(Some(path)) = result {
-                    set_path(&discovered_program, &path, &discovery_status, lang);
+    #[cfg(windows)]
+    program.set_placeholder_text(Some(lang.text(
+        "Automatisch nach poormans-text.exe suchen",
+        "Find poormans-text.exe automatically",
+    )));
+    #[cfg(unix)]
+    {
+        let discovered_program = program.clone();
+        let discovery_status = status.clone();
+        support::background(
+            || Ok(routing::discover_tool()),
+            move |result| {
+                if discovered_program.text().is_empty() {
+                    if let Ok(Some(path)) = result {
+                        set_path(&discovered_program, &path, &discovery_status, lang);
+                    }
                 }
-            }
-        },
-    );
+            },
+        );
+    }
     let spinner = gtk::Spinner::new();
     spinner.set_visible(false);
     let progress = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -728,10 +745,10 @@ pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {
     state
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 #[path = "import_gui_test.rs"]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>) {
     if std::env::var_os("FASTRA_IMPORT_HOST_TEST").is_some() {
         gui_test::run(ui);
@@ -891,22 +908,31 @@ fn progress_text(progress: &fastra_import::Progress, lang: Language) -> String {
 }
 
 /// Materialisierte Clipboardbytes bleiben bis zum Ende des sichtbaren Importdialogs privat erhalten.
-pub(super) fn open_materialized_rtf(ui:&Rc<Ui>,path:PathBuf,scratch:tempfile::TempDir){
-    let state=open(ui);set_path(&state.source,&path,&state.status,ui.lang);
+pub(super) fn open_materialized_rtf(ui: &Rc<Ui>, path: PathBuf, scratch: tempfile::TempDir) {
+    let state = open(ui);
+    set_path(&state.source, &path, &state.status, ui.lang);
     #[cfg(debug_assertions)]
     rtf_gui_test::opened(&state);
-    if let Some(root)=state.window.child().and_downcast::<gtk::Box>(){root.prepend(&support::label(ui.lang.text("RTF aus der Zwischenablage: Formatierung und Textmarker können bei der Konvertierung verloren gehen. Quelle, vollständige Vorschau und Verlustdiagnosen vor der Übernahme prüfen.","RTF from the clipboard: conversion can lose formatting and highlights. Review the source, complete preview and loss diagnostics before adoption.")));}
-    let retained=Rc::new(RefCell::new(Some(scratch)));state.window.connect_destroy(move |_|{retained.borrow_mut().take();});
+    if let Some(root) = state.window.child().and_downcast::<gtk::Box>() {
+        root.prepend(&support::label(ui.lang.text("RTF aus der Zwischenablage: Formatierung und Textmarker können bei der Konvertierung verloren gehen. Quelle, vollständige Vorschau und Verlustdiagnosen vor der Übernahme prüfen.","RTF from the clipboard: conversion can lose formatting and highlights. Review the source, complete preview and loss diagnostics before adoption.")));
+    }
+    let retained = Rc::new(RefCell::new(Some(scratch)));
+    state.window.connect_destroy(move |_| {
+        retained.borrow_mut().take();
+    });
 }
 
+#[cfg(debug_assertions)]
+pub(super) fn test_real_rtf(ui: Rc<Ui>) {
+    rtf_gui_test::begin(ui);
+}
 
 #[cfg(debug_assertions)]
-pub(super) fn test_real_rtf(ui: Rc<Ui>) { rtf_gui_test::begin(ui); }
+pub(super) fn start_rtf_test(ui: Rc<Ui>) {
+    rtf_gui_test::start(ui);
+}
 
-#[cfg(debug_assertions)]
-pub(super) fn start_rtf_test(ui: Rc<Ui>) { rtf_gui_test::start(ui); }
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     #[test]
     fn import_paths_refuse_raw_bytes_instead_of_using_replacement_collision() {

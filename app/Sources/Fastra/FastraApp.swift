@@ -62,8 +62,8 @@ struct FastraApp: App {
             ContentView()
                 .environmentObject(workspace)
                 .fastraScalingRoot()
-                // Unterhalb dieser Größe wären Tab-Leiste, feste Seitenleiste
-                // und Editor nicht mehr gleichzeitig bedienbar.
+                // Die Mindestbreite gilt auch für einzelne schmale Dokumente.
+                // Ein breiterer SwiftUI-Rahmen würde den Editor beidseitig abschneiden.
                 .frame(minWidth: MainWindowSizing.minimumWidth,
                        minHeight: MainWindowSizing.minimumHeight)
                 .background(Theme.surfaceBase.ignoresSafeArea())

@@ -1,6 +1,8 @@
 //! Externe Vergleiche besitzen eigene readonly Fenster und keine Editor-Dokumente.
 use super::{diff_view, git_view as support, Language};
-use fastra_diff_helper::{Request, PATH};
+use fastra_diff_helper::Request;
+#[cfg(unix)]
+use fastra_diff_helper::PATH;
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::RefCell,
@@ -13,6 +15,17 @@ use std::{
     time::{Duration, Instant},
 };
 struct WorkerPermit(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+#[cfg(windows)]
+impl WorkerPermit {
+    fn acquire(workers: &Arc<AtomicUsize>) -> Option<Self> {
+        workers
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < 4).then_some(count + 1)
+            })
+            .ok()?;
+        Some(Self(workers.clone()))
+    }
+}
 impl Drop for WorkerPermit {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
@@ -21,16 +34,23 @@ impl Drop for WorkerPermit {
 struct State {
     accepted: HashMap<String, Request>,
     windows: HashMap<String, gtk::ApplicationWindow>,
+    #[cfg(unix)]
     pending: usize,
+    #[cfg(unix)]
     validators: Arc<AtomicUsize>,
     readers: Arc<AtomicUsize>,
+    #[cfg(unix)]
     registration: Option<gio::RegistrationId>,
+    #[cfg(windows)]
+    stop: Arc<std::sync::atomic::AtomicBool>,
     hold: Option<gio::ApplicationHoldGuard>,
 }
 thread_local! {static SERVICE: RefCell<Option<Rc<RefCell<State>>>>=const{RefCell::new(None)};}
+#[cfg(unix)]
 fn reply(invocation: gio::DBusMethodInvocation, code: i32) {
     invocation.return_value(Some(&(code,).to_variant()));
 }
+#[cfg(unix)]
 pub(super) fn start(app: &gtk::Application) {
     let Some(connection) = app.dbus_connection() else {
         return;
@@ -170,17 +190,196 @@ pub(super) fn start(app: &gtk::Application) {
         }
     }
 }
-pub(super) fn shutdown(app: &gtk::Application) {
+#[cfg(windows)]
+fn validate_until(
+    permit: WorkerPermit,
+    deadline: Instant,
+    check: impl FnOnce() -> Result<(), i32> + Send + 'static,
+) -> Result<(), i32> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(6);
+    }
+    let (sender, receiver) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .spawn(move || {
+            // Auch nach einem Timeout zählt ein im Betriebssystem blockierter Pfad weiter.
+            let result = check();
+            drop(permit);
+            let _ = sender.send(result);
+        })
+        .map_err(|_| 6)?;
+    let result = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    if Instant::now() >= deadline {
+        return Err(6);
+    }
+    result.map_err(|_| 6)?
+}
+
+#[cfg(windows)]
+pub(super) fn start(app: &gtk::Application) {
+    use fastra_diff_helper::windows::{Delivery, Listener};
+    use std::io::ErrorKind;
+    let mut listener = match Listener::bind() {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("Fastra external diff: {error}");
+            return;
+        }
+    };
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let state = Rc::new(RefCell::new(State {
+        accepted: HashMap::new(),
+        windows: HashMap::new(),
+        readers: Arc::default(),
+        stop: stop.clone(),
+        hold: None,
+    }));
+    let (sender, receiver) = mpsc::sync_channel::<Delivery>(4);
+    let validators = Arc::new(AtomicUsize::new(0));
+    std::thread::spawn(move || {
+        while !stop.load(Ordering::Acquire) {
+            let client = match listener.accept(Instant::now() + Duration::from_millis(250)) {
+                Ok(client) => client,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::TimedOut
+                            | ErrorKind::BrokenPipe
+                            | ErrorKind::ConnectionAborted
+                            | ErrorKind::ConnectionReset
+                            | ErrorKind::PermissionDenied
+                            | ErrorKind::WouldBlock
+                    ) =>
+                {
+                    continue
+                }
+                Err(error) => {
+                    eprintln!("Fastra external diff: {error}");
+                    break;
+                }
+            };
+            let Some(permit) = WorkerPermit::acquire(&validators) else {
+                continue;
+            };
+            let sender = sender.clone();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let _ = std::thread::Builder::new().spawn(move || {
+                let Ok(delivery) = client.receive(deadline) else {
+                    return;
+                };
+                let request = delivery.request.clone();
+                if let Err(code) =
+                    validate_until(permit, delivery.deadline, move || request.validate_files())
+                {
+                    let _ = delivery.acknowledge(code);
+                    return;
+                }
+                if let Err(
+                    mpsc::TrySendError::Full(delivery) | mpsc::TrySendError::Disconnected(delivery),
+                ) = sender.try_send(delivery)
+                {
+                    let _ = delivery.acknowledge(6);
+                }
+            });
+        }
+        stop.store(true, Ordering::Release);
+    });
+    let owner = app.downgrade();
+    let target = Rc::downgrade(&state);
+    glib::timeout_add_local(Duration::from_millis(15), move || {
+        let (Some(app), Some(target)) = (owner.upgrade(), target.upgrade()) else {
+            return glib::ControlFlow::Break;
+        };
+        while let Ok(delivery) = receiver.try_recv() {
+            let request = &delivery.request;
+            let at = fastra_diff_helper::now();
+            let valid = Instant::now() < delivery.deadline && request.validate(at).is_ok();
+            target
+                .borrow_mut()
+                .accepted
+                .retain(|_, old| old.deadline + 60. > at);
+            let existing = target.borrow().accepted.contains_key(&request.id);
+            let can_open = {
+                let state = target.borrow();
+                valid && !existing && state.windows.len() < 64 && state.accepted.len() < 4096
+            };
+            let window = if can_open {
+                let window = open(&app, request, &target);
+                let mut state = target.borrow_mut();
+                state.accepted.insert(request.id.clone(), request.clone());
+                state.windows.insert(request.id.clone(), window.clone());
+                if state.hold.is_none() {
+                    state.hold = Some(app.hold());
+                }
+                Some(window)
+            } else {
+                None
+            };
+            if let Some(window) = window.filter(|_| delivery.wait) {
+                let (closed, wait) = mpsc::sync_channel(1);
+                window.connect_destroy(move |_| {
+                    let _ = closed.try_send(());
+                });
+                std::thread::spawn(move || {
+                    let Ok(Some(completion)) = delivery.acknowledge(0) else {
+                        return;
+                    };
+                    while completion.is_connected() {
+                        match wait.recv_timeout(Duration::from_millis(250)) {
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            _ => {
+                                let _ =
+                                    completion.finish(0, Instant::now() + Duration::from_secs(2));
+                                return;
+                            }
+                        }
+                    }
+                });
+            } else {
+                std::thread::spawn(move || {
+                    let _ = delivery.acknowledge(if can_open { 0 } else { 6 });
+                });
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+    SERVICE.with(|slot| *slot.borrow_mut() = Some(state));
+}
+
+#[cfg(windows)]
+pub(super) fn service_ready() -> Result<(), String> {
+    if SERVICE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|state| !state.borrow().stop.load(Ordering::Acquire))
+    }) {
+        return Ok(());
+    }
+    Err(Language::from_environment()
+        .text(
+            "Der Dienst für externe Vergleiche wurde nicht gestartet.",
+            "The external diff service did not start.",
+        )
+        .into())
+}
+
+pub(super) fn shutdown(_app: &gtk::Application) {
     SERVICE.with(|slot| {
         if let Some(s) = slot.borrow_mut().take() {
             let mut s = s.borrow_mut();
-            if let (Some(c), Some(id)) = (app.dbus_connection(), s.registration.take()) {
+            #[cfg(unix)]
+            if let (Some(c), Some(id)) = (_app.dbus_connection(), s.registration.take()) {
                 let _ = c.unregister_object(id);
             }
-            for (_, w) in s.windows.drain() {
-                w.destroy();
-            }
+            #[cfg(windows)]
+            s.stop.store(true, Ordering::Release);
+            let windows = std::mem::take(&mut s.windows);
             s.hold.take();
+            drop(s);
+            for (_, window) in windows {
+                window.destroy();
+            }
         }
     });
 }
@@ -257,7 +456,12 @@ fn open(
         computation_cancel.cancel();
         view.close();
         if let Some(s) = target.upgrade() {
-            s.borrow_mut().windows.remove(&id);
+            let mut state = s.borrow_mut();
+            state.windows.remove(&id);
+            #[cfg(windows)]
+            if state.windows.is_empty() {
+                state.hold.take();
+            }
         }
         glib::Propagation::Proceed
     });
@@ -342,10 +546,12 @@ fn compute(
             Some(std::path::PathBuf::from(&request.left_path)),
             Some(std::path::PathBuf::from(&request.right_path)),
         ],
-        [&left, &right].map(|file| fastra_io::FileIdentity {
-            device: file.identity().device(),
-            inode: file.identity().inode(),
-        }).to_vec(),
+        [&left, &right]
+            .map(|file| fastra_io::FileIdentity {
+                device: file.identity().device(),
+                inode: file.identity().inode(),
+            })
+            .to_vec(),
         &[request.left_label.clone(), request.right_label.clone()],
         language,
         cancel,
@@ -363,6 +569,60 @@ mod tests {
     use super::*;
     use std::{fmt::Write, fs};
 
+    #[cfg(windows)]
+    #[test]
+    fn stalled_diff_validation_times_out_with_capacity_for_a_local_diff() {
+        let directory = tempfile::tempdir_in(".").unwrap();
+        let root = fs::canonicalize(directory.path()).unwrap();
+        let left = root.join("left.txt");
+        let right = root.join("right.txt");
+        fs::write(&left, b"left").unwrap();
+        fs::write(&right, b"right").unwrap();
+        let request = Request::parse(
+            &[
+                "--".into(),
+                left.to_str().unwrap().into(),
+                right.to_str().unwrap().into(),
+            ],
+            &root,
+        )
+        .unwrap()
+        .unwrap();
+
+        let validators = Arc::new(AtomicUsize::new(0));
+        let stalled = WorkerPermit::acquire(&validators).unwrap();
+        let (entered, wait) = mpsc::sync_channel(1);
+        let (release, blocked) = mpsc::sync_channel(1);
+        let (status, received) = mpsc::sync_channel(1);
+        let worker = std::thread::spawn(move || {
+            let result = validate_until(
+                stalled,
+                Instant::now() + Duration::from_millis(500),
+                move || {
+                    entered.send(()).unwrap();
+                    let _ = blocked.recv_timeout(Duration::from_secs(5));
+                    Ok(())
+                },
+            );
+            status.send(result).unwrap();
+        });
+        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        let local = WorkerPermit::acquire(&validators).unwrap();
+        assert_eq!(
+            validate_until(local, Instant::now() + Duration::from_secs(2), move || {
+                request.validate_files()
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            received.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Err(6)
+        );
+        assert_eq!(validators.load(Ordering::Acquire), 1);
+        release.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
     #[test]
     fn external_comparison_accepts_ten_thousand_lines_per_file() {
         let directory = tempfile::tempdir().unwrap();
@@ -372,7 +632,11 @@ mod tests {
         let mut modified = String::new();
         for line in 0..10_000 {
             writeln!(original, "row {line:05} value original line").unwrap();
-            let value = if line % 83 == 0 { "revised!" } else { "original" };
+            let value = if line % 83 == 0 {
+                "revised!"
+            } else {
+                "original"
+            };
             writeln!(modified, "row {line:05} value {value} line").unwrap();
         }
         fs::write(&left, original).unwrap();

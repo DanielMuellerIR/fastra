@@ -3,18 +3,18 @@ use crate::{Cancellation, Error};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    ffi::{CStr, CString, OsString},
-    fs::{self, File},
+    fs::File,
     io::Read,
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::{
-            ffi::{OsStrExt, OsStringExt},
-            fs::{MetadataExt, OpenOptionsExt},
-        },
-    },
     path::{Path, PathBuf},
 };
+#[cfg(target_os = "linux")]
+mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(target_os = "linux")]
+use unix::*;
+#[cfg(windows)]
+use windows::*;
 #[derive(Debug, Clone, Copy)]
 pub struct FolderLimits {
     pub max_entries: usize,
@@ -59,9 +59,17 @@ pub enum ContentKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderRow {
     pub relative_path: PathBuf,
+    pub right_relative_path: Option<PathBuf>,
     pub status: Status,
     pub kind: ContentKind,
     pub issue: Option<String>,
+}
+impl FolderRow {
+    pub fn right_path(&self) -> &Path {
+        self.right_relative_path
+            .as_deref()
+            .unwrap_or(&self.relative_path)
+    }
 }
 #[derive(Debug)]
 pub struct FolderResult {
@@ -76,37 +84,6 @@ impl FolderResult {
         self.issues.is_empty() && !self.rows.iter().any(|r| r.status == Status::Unavailable)
     }
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Version {
-    dev: u64,
-    ino: u64,
-    len: u64,
-    mode: u32,
-    mtime: i64,
-    mtime_ns: i64,
-    ctime: i64,
-    ctime_ns: i64,
-}
-impl Version {
-    fn read(m: &fs::Metadata) -> Self {
-        Self {
-            dev: m.dev(),
-            ino: m.ino(),
-            len: m.len(),
-            mode: m.mode(),
-            mtime: m.mtime(),
-            mtime_ns: m.mtime_nsec(),
-            ctime: m.ctime(),
-            ctime_ns: m.ctime_nsec(),
-        }
-    }
-    fn dir(&self) -> bool {
-        self.mode & libc::S_IFMT == libc::S_IFDIR
-    }
-    fn regular(&self) -> bool {
-        self.mode & libc::S_IFMT == libc::S_IFREG
-    }
-}
 struct Entry {
     path: PathBuf,
     version: Option<Version>,
@@ -116,7 +93,7 @@ struct Tree {
     root: PathBuf,
     handle: File,
     version: Version,
-    entries: BTreeMap<Vec<u8>, Entry>,
+    entries: BTreeMap<Key, Entry>,
 }
 struct ScanBudget {
     visited: usize,
@@ -125,198 +102,6 @@ struct ScanBudget {
 }
 fn io(error: std::io::Error) -> Error {
     Error::Io(error.to_string())
-}
-fn cpath(path: &Path) -> Result<CString, Error> {
-    CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::InvalidRange)
-}
-fn child(parent: &File, name: &Path, directory: bool) -> Result<File, Error> {
-    let name = cpath(name)?;
-    let fd = unsafe {
-        libc::openat(
-            parent.as_raw_fd(),
-            name.as_ptr(),
-            libc::O_RDONLY
-                | libc::O_NOFOLLOW
-                | libc::O_CLOEXEC
-                | libc::O_NONBLOCK
-                | if directory { libc::O_DIRECTORY } else { 0 },
-        )
-    };
-    if fd < 0 {
-        return Err(io(std::io::Error::last_os_error()));
-    }
-    let file = unsafe { File::from_raw_fd(fd) };
-    let version = Version::read(&file.metadata().map_err(io)?);
-    if directory && !version.dir() || !directory && !version.regular() {
-        return Err(Error::Stale);
-    }
-    Ok(file)
-}
-struct Directory(*mut libc::DIR);
-impl Drop for Directory {
-    fn drop(&mut self) {
-        unsafe {
-            libc::closedir(self.0);
-        }
-    }
-}
-fn scan_directory(
-    handle: &File,
-    prefix: &Path,
-    depth: usize,
-    limits: FolderLimits,
-    cancel: &Cancellation,
-    budget: &mut ScanBudget,
-    entries: &mut BTreeMap<Vec<u8>, Entry>,
-) -> Result<(), Error> {
-    cancel.check()?;
-    if depth > limits.max_depth {
-        return Err(Error::Limit("folder depth"));
-    }
-    let cloned = unsafe { libc::fcntl(handle.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
-    if cloned < 0 {
-        return Err(io(std::io::Error::last_os_error()));
-    }
-    let stream = unsafe { libc::fdopendir(cloned) };
-    if stream.is_null() {
-        unsafe {
-            libc::close(cloned);
-        }
-        return Err(io(std::io::Error::last_os_error()));
-    }
-    let stream = Directory(stream);
-    loop {
-        cancel.check()?;
-        unsafe {
-            *libc::__errno_location() = 0;
-        }
-        let entry = unsafe { libc::readdir(stream.0) };
-        if entry.is_null() {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(0) {
-                return Err(io(error));
-            }
-            break;
-        }
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
-        if name == b"." || name == b".." {
-            continue;
-        }
-        budget.visited = budget
-            .visited
-            .checked_add(1)
-            .ok_or(Error::Limit("visited folder entries"))?;
-        if budget.visited > limits.max_visited {
-            return Err(Error::Limit("visited folder entries"));
-        }
-        if !limits.include_hidden && name.starts_with(b".") {
-            continue;
-        }
-        let name = PathBuf::from(OsString::from_vec(name.to_vec()));
-        let relative = prefix.join(&name);
-        let key = relative.as_os_str().as_bytes().to_vec();
-        if key.len() > limits.max_path_bytes || budget.entries >= limits.max_entries {
-            return Err(Error::Limit("folder entry or path count"));
-        }
-        budget.memory = budget
-            .memory
-            .checked_add(key.len() * 4 + 512)
-            .ok_or(Error::Limit("folder memory"))?;
-        if budget.memory > limits.max_memory_bytes {
-            return Err(Error::Limit("folder memory"));
-        }
-        budget.entries += 1;
-        let cname = cpath(&name)?;
-        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-        let ok = unsafe {
-            libc::fstatat(
-                handle.as_raw_fd(),
-                cname.as_ptr(),
-                &mut stat,
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } == 0;
-        let mut item = Entry {
-            path: relative.clone(),
-            version: None,
-            issue: None,
-        };
-        if ok {
-            let file_kind = stat.st_mode & libc::S_IFMT;
-            if file_kind == libc::S_IFDIR || file_kind == libc::S_IFREG {
-                match child(handle, &name, file_kind == libc::S_IFDIR) {
-                    Ok(opened) => {
-                        let version = Version::read(&opened.metadata().map_err(io)?);
-                        if version.dev != stat.st_dev || version.ino != stat.st_ino {
-                            item.issue = Some("entry changed during enumeration".into());
-                        } else {
-                            item.version = Some(version);
-                            if file_kind == libc::S_IFDIR {
-                                scan_directory(
-                                    &opened,
-                                    &relative,
-                                    depth + 1,
-                                    limits,
-                                    cancel,
-                                    budget,
-                                    entries,
-                                )?;
-                            }
-                        }
-                    }
-                    Err(error) => item.issue = Some(error.to_string()),
-                }
-            } else {
-                item.issue = Some("symlink or special file is not followed".into());
-            }
-        } else {
-            item.issue = Some(std::io::Error::last_os_error().to_string());
-        }
-        entries.insert(key, item);
-    }
-    Ok(())
-}
-fn scan(
-    path: &Path,
-    limits: FolderLimits,
-    cancel: &Cancellation,
-    budget: &mut ScanBudget,
-) -> Result<Tree, Error> {
-    let root = fs::canonicalize(path).map_err(io)?;
-    let handle = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&root)
-        .map_err(io)?;
-    let version = Version::read(&handle.metadata().map_err(io)?);
-    let mut entries = BTreeMap::new();
-    scan_directory(
-        &handle,
-        Path::new(""),
-        0,
-        limits,
-        cancel,
-        budget,
-        &mut entries,
-    )?;
-    Ok(Tree {
-        root,
-        handle,
-        version,
-        entries,
-    })
-}
-fn open_entry(tree: &Tree, path: &Path, directory: bool) -> Result<File, Error> {
-    let components: Vec<_> = path.components().collect();
-    let mut parent = tree.handle.try_clone().map_err(io)?;
-    for component in &components[..components.len() - 1] {
-        parent = child(&parent, Path::new(component.as_os_str()), true)?;
-    }
-    child(
-        &parent,
-        Path::new(components[components.len() - 1].as_os_str()),
-        directory,
-    )
 }
 fn hash(
     tree: &Tree,
@@ -328,7 +113,7 @@ fn hash(
     cancel.check()?;
     let expected = entry.version.as_ref().ok_or(Error::Stale)?;
     let mut file = open_entry(tree, &entry.path, false)?;
-    if &Version::read(&file.metadata().map_err(io)?) != expected {
+    if &version(&file)? != expected {
         return Err(Error::Stale);
     }
     if expected.len > limits.max_file_bytes {
@@ -371,7 +156,7 @@ fn hash(
             }
         }
     }
-    if &Version::read(&file.metadata().map_err(io)?) != expected || read_total != expected.len {
+    if &version(&file)? != expected || read_total != expected.len {
         return Err(Error::Stale);
     }
     Ok((
@@ -420,13 +205,16 @@ fn compare_internal(
     let mut rows = Vec::with_capacity(keys.len());
     let mut bytes_read = 0;
     let mut issues = Vec::new();
-    for key in keys {
+    for entry_key in keys {
         cancel.check()?;
-        let left = a.entries.get(&key);
-        let right = b.entries.get(&key);
+        let left = a.entries.get(&entry_key);
+        let right = b.entries.get(&entry_key);
         let entry = left.or(right).ok_or(Error::Internal("folder key"))?;
         let mut row = FolderRow {
             relative_path: entry.path.clone(),
+            right_relative_path: right
+                .filter(|right| right.path != entry.path)
+                .map(|right| right.path.clone()),
             status: Status::Unavailable,
             kind: ContentKind::Unknown,
             issue: None,
@@ -477,7 +265,7 @@ fn compare_internal(
                 }
                 if missing_tree
                     .entries
-                    .get(path.as_os_str().as_bytes())
+                    .get(&key(path))
                     .is_some_and(|e| e.issue.is_some())
                 {
                     uncertain = true;
@@ -510,12 +298,11 @@ fn compare_internal(
     let mut changed = BTreeSet::new();
     for tree in [&a, &b] {
         cancel.check()?;
-        let current_root = fs::symlink_metadata(&tree.root)
-            .map(|m| Version::read(&m))
-            .ok();
-        if current_root.as_ref().is_none_or(|root| {
-            root.dev != tree.version.dev || root.ino != tree.version.ino || !root.dir()
-        }) {
+        let current_root = root_version(&tree.root);
+        if current_root
+            .as_ref()
+            .is_none_or(|root| !same_identity(root, &tree.version) || !root.dir())
+        {
             root_replaced = true;
         }
         if current_root.as_ref() != Some(&tree.version) {
@@ -525,9 +312,8 @@ fn compare_internal(
         for (key, entry) in &tree.entries {
             cancel.check()?;
             if let Some(expected) = &entry.version {
-                let current = open_entry(tree, &entry.path, expected.dir())
-                    .and_then(|f| f.metadata().map_err(io))
-                    .map(|m| Version::read(&m));
+                let current =
+                    open_entry(tree, &entry.path, expected.dir()).and_then(|file| version(&file));
                 if current.as_ref().ok() != Some(expected) {
                     changed.insert(key.clone());
                     tree_changed |= expected.dir();
@@ -537,7 +323,7 @@ fn compare_internal(
     }
     for row in &mut rows {
         if root_replaced
-            || changed.contains(row.relative_path.as_os_str().as_bytes())
+            || changed.contains(&key(&row.relative_path))
             || tree_changed
                 && (matches!(row.status, Status::OnlyLeft | Status::OnlyRight)
                     || row.kind == ContentKind::Directory)
@@ -547,10 +333,10 @@ fn compare_internal(
         }
     }
     // Pro Kind nur seine Vorfahren besuchen: O(Einträge × Tiefe), kein quadratischer Rollup.
-    let indexes: BTreeMap<Vec<u8>, usize> = rows
+    let indexes: BTreeMap<Key, usize> = rows
         .iter()
         .enumerate()
-        .map(|(i, row)| (row.relative_path.as_os_str().as_bytes().to_vec(), i))
+        .map(|(i, row)| (key(&row.relative_path), i))
         .collect();
     for index in (0..rows.len()).rev() {
         cancel.check()?;
@@ -564,7 +350,7 @@ fn compare_internal(
             if path.as_os_str().is_empty() {
                 break;
             }
-            if let Some(&target) = indexes.get(path.as_os_str().as_bytes()) {
+            if let Some(&target) = indexes.get(&key(&path)) {
                 if rows[target].kind == ContentKind::Directory {
                     if state == Status::Unavailable {
                         rows[target].status = Status::Unavailable;
@@ -588,9 +374,14 @@ fn compare_internal(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    use std::{
+        ffi::{CString, OsString},
+        fs,
+        os::unix::ffi::{OsStrExt, OsStringExt},
+    };
     fn pair() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let a = root.path().join("a");
@@ -759,9 +550,10 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod replacement_tests {
     use super::*;
+    use std::fs;
     #[test]
     fn replacing_a_root_invalidates_even_previously_equal_file_rows() {
         let fixture = tempfile::tempdir().unwrap();

@@ -77,6 +77,22 @@ Fastra speichert und verändert dabei keine 4D-Projektdatei. Fehlt tool4d oder
 die Projektzuordnung, bleiben die ausdrücklich heuristischen Struktur-Hinweise
 verfügbar; sie sind kein Compiler-Ersatz.
 
+### Windows 11
+
+Starte Fastra mit normalen Benutzerrechten. Der Sprachserver läuft auf einem
+eigenen, nicht interaktiven Desktop. Falls ein anderes Programm die Window
+Station der Anmeldung belegt, erstellt Fastra eine separate Station und
+lässt die vorhandene unverändert.
+
+tool4d 20.9 und 21.3 benötigen den Ordner `%APPDATA%\tool4d` schon beim
+Start. Das Windows-Profilverzeichnis für Anwendungsdaten muss auf einem
+lokalen NTFS-Festlaufwerk liegen. Bei einem Netzwerkpfad, einem verbundenen
+Netzlaufwerk oder erhöhten Rechten bricht Fastra den Start ab, bevor es den
+Ordner öffnet oder anlegt. Fehlt der Ordner im lokalen Profil, legt Fastra
+ihn leer mit den üblichen Profilrechten an.
+Fastra erteilt dem Sprachserver dort keine zusätzlichen Schreibrechte.
+Die temporäre Projektkopie liegt in einem eigenen Arbeitsordner.
+
 ## Lizenz und Nutzungsbedingungen (Stand 2026-07-18)
 
 tool4d ist laut offiziellen 4D-Quellen frei und benötigt keine Lizenz:

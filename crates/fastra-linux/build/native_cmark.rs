@@ -113,15 +113,16 @@ pub fn build() {
         )
         .collect::<Vec<_>>();
     sources.push(native.join("markdown_autolinks.c"));
+    let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     let mut objects = Vec::new();
     for (index, source) in sources.iter().enumerate() {
         let object = output.join(format!("{index}.o"));
         let mut command = Command::new(&cc);
+        command.args(["-std=c11", "-O2"]);
+        if !windows {
+            command.args(["-fPIC", "-pthread"]);
+        }
         command.args([
-            "-std=c11",
-            "-O2",
-            "-fPIC",
-            "-pthread",
             "-DCMARK_THREADING=1",
             "-DCMARK_GFM_STATIC_DEFINE",
             "-DCMARK_GFM_EXTENSIONS_STATIC_DEFINE",
@@ -158,5 +159,7 @@ pub fn build() {
     .expect("native binding write");
     println!("cargo:rustc-link-search=native={}", output.display());
     println!("cargo:rustc-link-lib=static=fastra_cmark");
-    println!("cargo:rustc-link-lib=pthread");
+    if !windows {
+        println!("cargo:rustc-link-lib=pthread");
+    }
 }

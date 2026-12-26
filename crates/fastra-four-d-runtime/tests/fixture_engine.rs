@@ -1,10 +1,13 @@
 //! Ausschließlich synthetisches Prüftool; kein Tool4D-Ersatz und kein Enginekompatibilitätsbeleg.
+#[cfg(target_os = "linux")]
 use serde_json::{json, Value};
+#[cfg(target_os = "linux")]
 use std::{
     io::{BufRead, Read, Write},
     net::{Ipv4Addr, TcpStream},
     path::Path,
 };
+#[cfg(target_os = "linux")]
 fn environment() {
     assert!(std::env::var_os("FASTRA_INTERNAL_HOST_FD").is_none());
     assert_eq!(std::env::var("LD_LIBRARY_PATH").unwrap(), "/runtime/lib");
@@ -17,6 +20,7 @@ fn environment() {
         );
     }
 }
+#[cfg(target_os = "linux")]
 fn resist() -> ! {
     unsafe {
         libc::signal(libc::SIGTERM, libc::SIG_IGN);
@@ -31,6 +35,7 @@ fn resist() -> ! {
         }
     }
 }
+#[cfg(target_os = "linux")]
 fn frame(reader: &mut std::io::BufReader<TcpStream>) -> Value {
     let mut length = None;
     loop {
@@ -47,11 +52,13 @@ fn frame(reader: &mut std::io::BufReader<TcpStream>) -> Value {
     reader.read_exact(&mut bytes).unwrap();
     serde_json::from_slice(&bytes).unwrap()
 }
+#[cfg(target_os = "linux")]
 fn send(stream: &mut TcpStream, id: Value, result: Value) {
     let bytes = serde_json::to_vec(&json!({"jsonrpc":"2.0", "id":id,"result":result})).unwrap();
     write!(stream, "Content-Length: {}\r\n\r\n", bytes.len()).unwrap();
     stream.write_all(&bytes).unwrap();
 }
+#[cfg(target_os = "linux")]
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if !args.first().is_some_and(|arg| arg.starts_with("--lsp="))
@@ -111,3 +118,17 @@ fn main() {
         std::process::exit(7);
     }
 }
+
+#[cfg(windows)]
+#[path = "windows/fixture.rs"]
+mod windows_fixture;
+
+#[cfg(windows)]
+fn main() {
+    if !windows_fixture::dispatch() {
+        windows_fixture::binary_pipes(&std::env::current_exe().unwrap());
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn main() {}

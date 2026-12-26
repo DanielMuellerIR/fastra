@@ -240,7 +240,8 @@ fn request(
     for rectangle in doc.rectangles.borrow().iter() {
         rectangle.clear();
     }
-    let Some(target) = source_panes::capture(doc).filter(|t| t.view == *view && t.valid_for_reading(doc))
+    let Some(target) =
+        source_panes::capture(doc).filter(|t| t.view == *view && t.valid_for_reading(doc))
     else {
         return;
     };
@@ -376,17 +377,15 @@ fn request(
                     let worker = prepared.clone();
                     let validator: LoadValidator = Box::new(move |loaded| {
                         let text = match loaded {
-                            viewer::Loaded::Editor(loader::Loaded::Text { decoded, .. }) => decoded.text(),
-                            viewer::Loaded::Editor(loader::Loaded::ReadOnlyText(source)) => source.text(),
+                            viewer::Loaded::Editor(loader::Loaded::Text { decoded, .. }) => {
+                                decoded.text()
+                            }
+                            viewer::Loaded::Editor(loader::Loaded::ReadOnlyText(source)) => {
+                                source.text()
+                            }
                             _ => return false,
                         };
-                        match markdown_navigation::prepare_point(
-                            text,
-                            0,
-                            0..0,
-                            &[],
-                            &load_cancel,
-                        ) {
+                        match markdown_navigation::prepare_point(text, 0, 0..0, &[], &load_cancel) {
                             Ok(point) => {
                                 *worker.lock().unwrap() = Some(point);
                                 true
@@ -457,35 +456,48 @@ fn before_offset(source: &str, characters: usize) -> usize {
     source.chars().take(characters).map(char::len_utf16).sum()
 }
 fn open_url(ui: &Rc<Ui>, address: &str) {
-    let uri = match glib::Uri::parse(address, glib::UriFlags::PARSE_RELAXED) {
-        Ok(uri) => uri,
-        Err(_) => {
+    #[cfg(windows)]
+    {
+        if let Err(error) = crate::desktop_open::open_web_url(&ui.window, address) {
+            ui.status.set_text(&format!(
+                "{} {error}",
+                ui.lang
+                    .text("Adresse nicht geöffnet.", "Address not opened.")
+            ));
+        }
+    }
+    #[cfg(unix)]
+    {
+        let uri = match glib::Uri::parse(address, glib::UriFlags::PARSE_RELAXED) {
+            Ok(uri) => uri,
+            Err(_) => {
+                ui.status
+                    .set_text(&notice(ui.lang, Notice::InvalidAddress(address.into())));
+                return;
+            }
+        };
+        if !matches!(uri.scheme().as_str(), "http" | "https" | "mailto") {
             ui.status
                 .set_text(&notice(ui.lang, Notice::InvalidAddress(address.into())));
             return;
         }
-    };
-    if !matches!(uri.scheme().as_str(), "http" | "https" | "mailto") {
-        ui.status
-            .set_text(&notice(ui.lang, Notice::InvalidAddress(address.into())));
-        return;
+        let weak = Rc::downgrade(ui);
+        gtk::UriLauncher::new(&uri.to_string()).launch(
+            Some(&ui.window),
+            None::<&gio::Cancellable>,
+            move |result| {
+                if let (Some(ui), Err(error)) = (weak.upgrade(), result) {
+                    ui.status.set_text(&format!(
+                        "{}: {error}",
+                        ui.lang.text("Adresse nicht geöffnet", "Address not opened")
+                    ));
+                }
+            },
+        );
     }
-    let weak = Rc::downgrade(ui);
-    gtk::UriLauncher::new(&uri.to_string()).launch(
-        Some(&ui.window),
-        None::<&gio::Cancellable>,
-        move |result| {
-            if let (Some(ui), Err(error)) = (weak.upgrade(), result) {
-                ui.status.set_text(&format!(
-                    "{}: {error}",
-                    ui.lang.text("Adresse nicht geöffnet", "Address not opened")
-                ));
-            }
-        },
-    );
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) mod selftest;
 
 #[cfg(test)]

@@ -295,7 +295,6 @@ impl State {
         let active_doc = ui.active();
         for doc in docs.iter() {
             if let Some(source) = doc.read_source.borrow().as_ref() {
-                use std::os::unix::ffi::OsStrExt;
                 if documents.len() + read_only_sources.len() >= store::MAX_DOCS {
                     return Err("Recovery limit: 32 documents".into());
                 }
@@ -308,7 +307,7 @@ impl State {
                 }
                 read_only_sources.push(store::ReadOnlyRecord {
                     name: doc.name.clone(),
-                    path: source.path().as_os_str().as_bytes().to_vec(),
+                    path: crate::platform::raw(source.path()),
                     encoding: store::encoding_id(source.decoded().encoding()),
                     position,
                 });
@@ -348,10 +347,7 @@ impl State {
                 .get(&key)
                 .filter(|(weak, _)| weak.upgrade().is_some_and(|old| Rc::ptr_eq(&old, doc)))
                 .map(|(_, r)| r.clone());
-            let path = snapshot.as_ref().map(|s| {
-                use std::os::unix::ffi::OsStrExt;
-                s.path().as_os_str().as_bytes().to_vec()
-            });
+            let path = snapshot.as_ref().map(|s| crate::platform::raw(&s.path()));
             let identity = snapshot.as_ref().map(|s| s.file_identity());
             let mut record = Record {
                 name: snapshot
@@ -409,12 +405,9 @@ impl State {
                 .journals
                 .borrow()
                 .iter()
-                .map(|p| {
-                    use std::os::unix::ffi::OsStrExt;
-                    p.as_os_str().as_bytes().to_vec()
-                })
+                .map(|p| crate::platform::raw(p))
                 .collect(),
-            width: ui.window.width().clamp(760, 4000),
+            width: ui.window.width().clamp(crate::MIN_WINDOW_WIDTH, 4000),
             height: ui.window.height().clamp(700, 2400),
             active,
             documents,
@@ -906,7 +899,7 @@ impl State {
                                 })
                                 .map(|m| m.geometry());
                             ui.window.set_default_size(
-                                width.min(geometry.as_ref().map_or(4000, |g| g.width().max(760))),
+                                width.min(geometry.as_ref().map_or(4000, |g| g.width().max(crate::MIN_WINDOW_WIDTH))),
                                 height.min(geometry.as_ref().map_or(2400, |g| g.height().max(700))),
                             );
                             if failures.is_empty() && state.enabled.is_active() {
@@ -999,16 +992,12 @@ pub(super) fn changed(ui: &Ui) {
 }
 
 fn state_base() -> Result<PathBuf, String> {
-    if let Some(base) = std::env::var_os("XDG_STATE_HOME") {
-        let path = PathBuf::from(base);
-        if path.is_absolute() {
-            return Ok(path);
-        }
-        return Err("XDG_STATE_HOME must be absolute".into());
+    let path = crate::platform::base("XDG_STATE_HOME", ".local/state")
+        .ok_or("No session directory available")?;
+    if !path.is_absolute() {
+        return Err("Session directory must be absolute".into());
     }
-    std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".local/state"))
-        .ok_or_else(|| "HOME missing".into())
+    Ok(path)
 }
 pub(super) fn attach(ui: &Rc<Ui>) -> Rc<State> {
     let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -1114,15 +1103,15 @@ pub(super) fn attach(ui: &Rc<Ui>) -> Rc<State> {
     state
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod journal_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod readonly_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod rich_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>, mode: &str) {
     assert_eq!(
         std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(),
@@ -1155,7 +1144,7 @@ pub(super) fn forget_journal(ui: &Rc<Ui>, path: &std::path::Path) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};

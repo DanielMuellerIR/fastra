@@ -45,8 +45,8 @@ fn reveal(widget: &impl IsA<gtk::Widget>) {
         parent = current.parent();
     }
 }
-fn inspect(view: &webkit6::WebView, reply: Rc<RefCell<Option<serde_json::Value>>>) {
-    view.call_async_javascript_function(r#"await document.fonts.ready;const s=getComputedStyle(document.body),c=document.createElement('canvas').getContext('2d');const width=family=>{c.font=`${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${family}`;return c.measureText('iiiiMMMMWWW readable café').width;};return JSON.stringify({applied:window.fastraReadingFontApplied,font:s.fontFamily,size:s.fontSize,weight:s.fontWeight,style:s.fontStyle,width:width(s.fontFamily),fallback:width('"Fastra UI",sans-serif'),fonts:[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family),image:document.querySelector('img')?.getBoundingClientRect().width,token:document.documentElement.dataset.fastraRender,scroll:scrollY,selection:getSelection().toString(),undo:(typeof window.fastraVisual?.canUndo==='function'?window.fastraVisual.canUndo():document.queryCommandEnabled('undo')),source:window.fastraVisual?.markdown()});"#,None,None,None,None::<&gio::Cancellable>,move|value|{*reply.borrow_mut()=Some(value.ok().and_then(|value|serde_json::from_str(&value.to_str()).ok()).unwrap_or_default());});
+fn inspect(view: &crate::web::View, reply: Rc<RefCell<Option<serde_json::Value>>>) {
+    view.evaluate_async(r#"await document.fonts.ready;const s=getComputedStyle(document.body),c=document.createElement('canvas').getContext('2d');const width=family=>{c.font=`${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${family}`;return c.measureText('iiiiMMMMWWW readable café').width;};return JSON.stringify({applied:window.fastraReadingFontApplied,font:s.fontFamily,size:s.fontSize,weight:s.fontWeight,style:s.fontStyle,width:width(s.fontFamily),fallback:width('"Fastra UI",sans-serif'),fonts:[...document.fonts].filter(f=>f.status==='loaded').map(f=>f.family),image:document.querySelector('img')?.getBoundingClientRect().width,token:document.documentElement.dataset.fastraRender,scroll:scrollY,selection:getSelection().toString(),undo:(typeof window.fastraVisual?.canUndo==='function'?window.fastraVisual.canUndo():document.queryCommandEnabled('undo')),source:window.fastraVisual?.markdown()});"#, move|value|{*reply.borrow_mut()=Some(value.ok().and_then(|value|serde_json::from_str(&value.to_str()).ok()).unwrap_or_default());});
 }
 pub(super) fn run(ui: Rc<Ui>) {
     if RUNNING.with(|running| running.replace(true)) {
@@ -144,11 +144,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                 }
                 for (family, weight, style) in [
                     ("DejaVu Sans", pango::Weight::Normal, pango::Style::Normal),
-                    (
-                        "Geist",
-                        pango::Weight::Normal,
-                        pango::Style::Normal,
-                    ),
+                    ("Geist", pango::Weight::Normal, pango::Style::Normal),
                     ("Sora", pango::Weight::Semibold, pango::Style::Normal),
                     ("DejaVu Sans", pango::Weight::Bold, pango::Style::Italic),
                 ] {
@@ -211,7 +207,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                     return glib::ControlFlow::Continue;
                 };
                 let reply = replies[1].clone();
-                rich.view.call_async_javascript_function("const root=document.getElementById('fastra-visual'),p=[...root.querySelectorAll('p')].find(p=>p.textContent.includes('Alpha')),r=document.createRange();r.selectNodeContents(p);r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);root.focus();return JSON.stringify(true);",None,None,None,None::<&gio::Cancellable>,move|value|{*reply.borrow_mut()=Some(serde_json::json!(value.is_ok()));});
+                rich.view.evaluate_async("const root=document.getElementById('fastra-visual'),p=[...root.querySelectorAll('p')].find(p=>p.textContent.includes('Alpha')),r=document.createRange();r.selectNodeContents(p);r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);root.focus();return JSON.stringify(true);", move|value|{*reply.borrow_mut()=Some(serde_json::json!(value.is_ok()));});
                 phase.set(3);
             }
             3 if replies[1].borrow().is_some() => {
@@ -259,19 +255,13 @@ pub(super) fn run(ui: Rc<Ui>) {
                 rich_revision.set(rich_doc.revision.get());
                 let rich = rich_doc.rich.borrow().clone().unwrap();
                 let reply = replies[1].clone();
-                rich.view.call_async_javascript_function("const p=[...document.querySelectorAll('#fastra-visual p')].find(p=>p.textContent.includes('Alpha')),r=document.createRange();r.setStart(p.firstChild,0);r.setEnd(p.firstChild,5);getSelection().removeAllRanges();getSelection().addRange(r);return JSON.stringify(true);",None,None,None,None::<&gio::Cancellable>,move|value|{*reply.borrow_mut()=Some(serde_json::json!(value.is_ok()));});
+                rich.view.evaluate_async("const p=[...document.querySelectorAll('#fastra-visual p')].find(p=>p.textContent.includes('Alpha')),r=document.createRange();r.setStart(p.firstChild,0);r.setEnd(p.firstChild,5);getSelection().removeAllRanges();getSelection().addRange(r);return JSON.stringify(true);", move|value|{*reply.borrow_mut()=Some(serde_json::json!(value.is_ok()));});
                 phase.set(5);
             }
             5 if replies[1].borrow().is_some() => {
                 replies[1].borrow_mut().take();
                 let preview = doc.markdown.borrow().clone().unwrap();
-                preview.view.evaluate_javascript(
-                    "window.scrollTo(0,200)",
-                    None,
-                    None,
-                    None::<&gio::Cancellable>,
-                    |_| {},
-                );
+                preview.view.evaluate("window.scrollTo(0,200)");
                 let rich = other
                     .borrow()
                     .as_ref()
@@ -491,7 +481,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                     settings(&app).close();
                     let rich = rich_doc.rich.borrow().clone().unwrap();
                     let reply = replies[1].clone();
-                    rich.view.call_async_javascript_function("document.getElementById('fastra-visual')?.focus();window.fastraVisual.command('undo');return JSON.stringify(true);",None,None,None,None::<&gio::Cancellable>,move|v|{*reply.borrow_mut()=Some(serde_json::json!(v.is_ok()));});
+                    rich.view.evaluate_async("document.getElementById('fastra-visual')?.focus();window.fastraVisual.command('undo');return JSON.stringify(true);", move|v|{*reply.borrow_mut()=Some(serde_json::json!(v.is_ok()));});
                     phase.set(11);
                     pause.set(Instant::now());
                 }

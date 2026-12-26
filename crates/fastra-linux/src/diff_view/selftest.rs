@@ -37,6 +37,7 @@ pub(super) fn run(ui: Rc<Ui>) {
         super::large_selftest::run(ui);
         return;
     }
+    #[cfg(unix)]
     if std::env::var_os("FASTRA_DIFF_DROP_SELFTEST").is_some() {
         super::drop_selftest::run(ui);
         return;
@@ -45,6 +46,7 @@ pub(super) fn run(ui: Rc<Ui>) {
         super::export_selftest::run(ui);
         return;
     }
+    #[cfg(unix)]
     if std::env::var_os("FASTRA_DIFF_GUARDS_SELFTEST").is_some() {
         super::guards_selftest::run(ui);
         return;

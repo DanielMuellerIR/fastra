@@ -17,37 +17,44 @@ struct StatusBarView: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            HStack(spacing: 14) {
-                encodingMenu
-                languageMenu
-                formatDocumentButton
-                if !workspace.activeMarkdownIsVisual { softWrapControl }
-                Text(workspace.activeMarkdownIsVisual ? L10n.string("WYSIWYG") : cursorPosition)
-                    .fastraFont(.small)
-                    .foregroundColor(Theme.textSecondary)
-                    .lineLimit(1)
-                    .help(Text(verbatim: workspace.activeMarkdownIsVisual ? "WYSIWYG" : cursorPosition))
-                lineEndingMenu
-                Text(workspace.documentStatsText)
-                    .fastraFont(size: 11, design: .monospaced)
-                    .foregroundColor(Theme.textSecondary)
-                    .lineLimit(1)
-                    .help(Text(verbatim: workspace.documentStatsText + "\n"
-                               + (workspace.statsIsSelection
-                                  ? L10n.string("Zeichen / Wörter / Zeilen (Selektion)")
-                                  : L10n.string("Zeichen / Wörter / Zeilen (ganze Datei)"))))
-                if workspace.statsIsSelection {
-                    Text("Sel")
-                        .fastraFont(size: 9, weight: .semibold)
+            // Nur die Dateiangaben scrollen. Die Umschalter bleiben rechts
+            // erreichbar, ohne den ganzen Fensterinhalt breiter zu drücken.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    encodingMenu
+                        .background(SelfTestMarker(id: "encodingMenu"))
+                    languageMenu
+                        .background(SelfTestMarker(id: "languageMenu"))
+                    formatDocumentButton
+                    if !workspace.activeMarkdownIsVisual { softWrapControl }
+                    Text(workspace.activeMarkdownIsVisual ? L10n.string("WYSIWYG") : cursorPosition)
+                        .fastraFont(.small)
                         .foregroundColor(Theme.textSecondary)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Theme.surfaceSand)
-                        .clipShape(RoundedRectangle(cornerRadius: 3))
-                        .help("Statistik bezieht sich auf die Selektion")
+                        .lineLimit(1)
+                        .help(Text(verbatim: workspace.activeMarkdownIsVisual ? "WYSIWYG" : cursorPosition))
+                    lineEndingMenu
+                        .background(SelfTestMarker(id: "lineEndingMenu"))
+                    Text(workspace.documentStatsText)
+                        .fastraFont(size: 11, design: .monospaced)
+                        .foregroundColor(Theme.textSecondary)
+                        .lineLimit(1)
+                        .help(Text(verbatim: workspace.documentStatsText + "\n"
+                                   + (workspace.statsIsSelection
+                                      ? L10n.string("Zeichen / Wörter / Zeilen (Selektion)")
+                                      : L10n.string("Zeichen / Wörter / Zeilen (ganze Datei)"))))
+                    if workspace.statsIsSelection {
+                        Text("Sel")
+                            .fastraFont(size: 9, weight: .semibold)
+                            .foregroundColor(Theme.textSecondary)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Theme.surfaceSand)
+                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                            .help("Statistik bezieht sich auf die Selektion")
+                    }
                 }
             }
-            Spacer()
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 12) {
                 // Ansichts-Umschalter (Text/Vorschau/Hex) — seit der aktuellen
                 // Sprachauswahl hier statt in einer eigenen Zeile über dem

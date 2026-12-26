@@ -129,7 +129,10 @@ pub(crate) fn theme_widget(window: &impl IsA<gtk::Widget>) {
     super::editor_options::appearance::watch(move || { if weak_display.upgrade().is_none() { return false; } callback(); true });
     // Ein Provider je Display bleibt auch nach dem Schließen des ersten
     // Fensters aktiv; weitere Dokumentfenster legen keine Observerkette an.
-    for property in ["gtk-theme-name", "gtk-application-prefer-dark-theme"] {
+    for property in [
+        "gtk-theme-name",
+        crate::editor_options::appearance::COLOR_PROPERTY,
+    ] {
         let refresh = refresh.clone();
         settings.connect_notify_local(Some(property), move |_, _| refresh());
     }
@@ -144,7 +147,7 @@ pub(super) fn mount(
 ) {
     theme(&ui.window);
     ui.window.set_default_size(1100, 780);
-    ui.window.set_size_request(760, 500);
+    ui.window.set_size_request(crate::MIN_WINDOW_WIDTH, 500);
     document_search.set_start_child(None::<&gtk::Widget>);
     document_search.set_end_child(None::<&gtk::Widget>);
     ui.tabs.set_show_tabs(false);
@@ -187,7 +190,9 @@ pub(super) fn mount(
     dismiss_command_popovers(commands.upcast_ref(), &mut std::collections::HashSet::new());
     let leading = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     leading.add_css_class("chrome-leading");
-    leading.set_size_request(160, 36);
+    // Ohne sichtbaren Projektbaum genügt die natürliche Breite der drei
+    // Knöpfe. Ein fester Vorlauf würde auch den Tabstreifen verdrängen.
+    leading.set_height_request(36);
     leading.set_hexpand(false);
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
@@ -296,9 +301,17 @@ pub(super) fn mount(
     body.set_shrink_end_child(false);
     body.set_vexpand(true);
     let header_lead = leading.downgrade();
-    body.connect_position_notify(move |body| {
+    let update_leading = move |body: &gtk::Paned| {
         if let Some(leading) = header_lead.upgrade() {
-            leading.set_size_request(body.position().clamp(160, 420), 36);
+            let visible = body.start_child().is_some_and(|child| child.is_visible());
+            leading.set_width_request(if visible { body.position().clamp(160, 420) } else { -1 });
+        }
+    };
+    body.connect_position_notify(update_leading.clone());
+    let weak_body = body.downgrade();
+    sidebar.connect_visible_notify(move |_| {
+        if let Some(body) = weak_body.upgrade() {
+            update_leading(&body);
         }
     });
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 0);

@@ -1,32 +1,43 @@
 //! Plattformunabhängiger Aufrufvertrag; Linux verwendet den lokalen Sitzungsbus.
 use serde::{Deserialize, Serialize};
-use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt, path::Path, time::SystemTime};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+use std::{fs::OpenOptions, path::Path, time::SystemTime};
+#[cfg(windows)]
+pub mod windows;
 #[cfg(target_os = "linux")]
 pub const BUS: &str = fastra_io::local_control::transport::SYSTEM_APPLICATION_ID;
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub const BUS: &str = "org.fastra.Fastra.Development";
 #[cfg(target_os = "linux")]
 pub const NATIVE_BUS: &str = fastra_io::local_control::transport::NATIVE_APPLICATION_ID;
+#[cfg(unix)]
 pub fn bus() -> Result<&'static str, i32> {
     #[cfg(target_os = "linux")]
     {
         fastra_io::local_control::transport::application_id().map_err(|_| 6)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         Ok(BUS)
     }
 }
+#[cfg(unix)]
 pub const PATH: &str = "/org/fastra/Fastra/Development/Diff";
+#[cfg(unix)]
 pub const INTERFACE: &str = "org.fastra.Diff1";
 pub const MAX_MESSAGE: usize = 65_536;
+#[cfg(unix)]
 pub const CAPABILITIES: &str = r#"{"protocol":1,"fileDiff":true,"readOnly":true,"focusDiff":true,"labels":true,"existingInstanceIpc":true}"#;
+#[cfg(windows)]
+pub const CAPABILITIES: &str = r#"{"protocol":1,"fileDiff":true,"readOnly":true,"focusDiff":true,"labels":true,"existingInstanceIpc":true,"wait":true}"#;
 pub fn now() -> f64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
 }
+#[cfg(unix)]
 pub fn local_bus_address(address: &str) -> bool {
     !address.is_empty() && address.split(';').all(|part| part.starts_with("unix:"))
 }
@@ -99,7 +110,10 @@ impl Request {
             if value.is_empty() || value.contains('\0') {
                 return Err(2);
             }
+            #[cfg(windows)]
+            let value = windows::argument_path(value);
             let p = directory.join(value);
+
             if !p.is_absolute() {
                 return Err(2);
             }
@@ -116,7 +130,11 @@ impl Request {
         };
         let request = Self {
             version: 1,
+            #[cfg(unix)]
             id: gio::glib::uuid_string_random().into(),
+            #[cfg(windows)]
+            id: windows::request_id()?,
+
             deadline: now() + 10.,
             left_label: left_label.unwrap_or_else(|| label(&left_path)),
             right_label: right_label.unwrap_or_else(|| label(&right_path)),
@@ -149,14 +167,22 @@ impl Request {
         if self.version != 1 {
             return Err(4);
         }
-        if !gio::glib::uuid_string_is_valid(&self.id) {
+        #[cfg(unix)]
+        let valid_id = gio::glib::uuid_string_is_valid(&self.id);
+        #[cfg(windows)]
+        let valid_id = windows::valid_id(&self.id);
+        if !valid_id {
             return Err(2);
         }
         if !self.deadline.is_finite() || self.deadline <= at || self.deadline > at + 11. {
             return Err(6);
         }
         for value in [&self.left_path, &self.right_path] {
-            if !value.starts_with('/') || value.contains('\0') {
+            #[cfg(unix)]
+            let absolute = value.starts_with('/');
+            #[cfg(windows)]
+            let absolute = windows::absolute_file_path(Path::new(value));
+            if !absolute || value.contains('\0') {
                 return Err(2);
             }
         }
@@ -168,11 +194,15 @@ impl Request {
     }
     pub fn validate_files(&self) -> Result<(), i32> {
         for path in [&self.left_path, &self.right_path] {
-            let file = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-                .open(path)
-                .map_err(|_| 3)?;
+            #[cfg(windows)]
+            if !std::fs::metadata(path).map_err(|_| 3)?.is_file() {
+                return Err(3);
+            }
+            let mut options = OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
+            let file = options.open(path).map_err(|_| 3)?;
             if !file.metadata().map_err(|_| 3)?.is_file() {
                 return Err(3);
             }

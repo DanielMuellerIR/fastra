@@ -8,8 +8,19 @@ license.workspace = true
 [dependencies]
 fastra-io = { path = "../fastra-io" }
 fastra-process = { path = "../fastra-process" }
-libc = "=0.2.176"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "=0.10.9"
 tempfile = "=3.23.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "=0.2.176"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Registry",
+] }

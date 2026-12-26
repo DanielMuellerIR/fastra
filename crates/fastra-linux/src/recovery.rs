@@ -58,12 +58,10 @@ impl State {
             && !self.busy.get()
             && self.consent.is_active()
             && self.transaction.borrow().is_some();
-        self.restore.set_sensitive(
-            available && preview.as_ref().is_some_and(|p| p.phase() != Phase::Undone),
-        );
-        self.cleanup.set_sensitive(
-            available && preview.as_ref().is_some_and(|p| p.phase() == Phase::Undone),
-        );
+        self.restore
+            .set_sensitive(available && preview.as_ref().is_some_and(|p| p.can_restore()));
+        self.cleanup
+            .set_sensitive(available && preview.as_ref().is_some_and(|p| p.can_cleanup()));
     }
     fn clear(&self) {
         self.cancel.borrow().cancel();
@@ -80,6 +78,7 @@ impl State {
         self.before.buffer().set_text("");
         self.after.buffer().set_text("");
         let lang = self.lang();
+        self.consent.set_label(Some(recovery_consent(lang, false)));
         self.before_label
             .set_text(lang.text("Aktuell auf Platte", "Current on disk"));
         self.after_label
@@ -167,6 +166,9 @@ impl State {
                     match file.state() {
                         FileState::Original => self.lang().text("Originalstand", "Original state"),
                         FileState::Replaced => self.lang().text("ersetzt", "replaced"),
+                        #[cfg(windows)]
+                        FileState::Missing =>
+                            self.lang().text("Zieldatei fehlt", "Target file missing"),
                         FileState::Conflict => self.lang().text("Konflikt", "Conflict"),
                     }
                 )
@@ -174,6 +176,9 @@ impl State {
             .collect();
         let model = gtk::StringList::new(&labels.iter().map(String::as_str).collect::<Vec<_>>());
         let phase = preview.phase();
+        let notice = cleanup_notice(self.lang(), &preview);
+        self.consent
+            .set_label(Some(recovery_consent(self.lang(), preview.cleanup_only())));
         *self.preview.borrow_mut() = Some(Arc::new(preview));
         self.consent.set_active(false);
         self.files.set_model(Some(&model));
@@ -181,16 +186,19 @@ impl State {
         self.files.set_visible(true);
         self.offset.set_text("0");
         self.render();
-        self.status.set_text(&format!(
-            "{}: {} · {} {}",
-            self.lang().text("Journalzustand", "Journal state"),
-            phase_text(self.lang(), phase),
-            labels.len(),
-            self.lang().text(
-                "Dateien. Beide vollständigen Fassungen vor der Freigabe prüfen.",
-                "files. Review both complete versions before approval."
+        let status = notice.map(str::to_owned).unwrap_or_else(|| {
+            format!(
+                "{}: {} · {} {}",
+                self.lang().text("Journalzustand", "Journal state"),
+                phase_text(self.lang(), phase),
+                labels.len(),
+                self.lang().text(
+                    "Dateien. Beide vollständigen Fassungen vor der Freigabe prüfen.",
+                    "files. Review both complete versions before approval."
+                )
             )
-        ));
+        });
+        self.status.set_text(&status);
         self.actions();
     }
     fn render(self: &Rc<Self>) {
@@ -218,12 +226,13 @@ impl State {
         let weak = Rc::downgrade(self);
         let lang = self.lang();
         let exact = self.exact.is_active();
+        let cleanup_only = preview.cleanup_only();
         git_view::background(
             move || {
                 let file = &preview.files()[index];
                 Ok((
                     side(file.current_bytes(), offset, lang, exact),
-                    side(file.original_bytes(), offset, lang, exact),
+                    original_side(file, offset, lang, exact),
                 ))
             },
             move |result| {
@@ -242,7 +251,11 @@ impl State {
                     ));
                     state.after_label.set_text(&format!(
                         "{} · {after_label}",
-                        lang.text("Original nach Rücknahme", "Original after restoration")
+                        if cleanup_only {
+                            lang.text("Originalfassung", "Original version")
+                        } else {
+                            lang.text("Original nach Rücknahme", "Original after restoration")
+                        }
                     ));
                     state.actions();
                 }
@@ -256,7 +269,7 @@ impl State {
         let Some(preview) = self.preview.borrow().clone() else {
             return;
         };
-        if !self.consent.is_active() {
+        if !self.consent.is_active() || !preview.can_restore() {
             return;
         }
         let Some(ui) = self.ui.upgrade() else { return };
@@ -332,17 +345,13 @@ impl State {
         );
     }
     fn cleanup(self: &Rc<Self>) {
-        if self.busy.get()
-            || !self.render_ready.get()
-            || !self.consent.is_active()
-            || self
-                .preview
-                .borrow()
-                .as_ref()
-                .is_none_or(|p| p.phase() != Phase::Undone)
-        {
+        if self.busy.get() || !self.render_ready.get() || !self.consent.is_active() {
             return;
         }
+        let Some(preview) = self.preview.borrow().clone().filter(|p| p.can_cleanup()) else {
+            return;
+        };
+        let cleanup_only = preview.cleanup_only();
         let Some(tx) = self.transaction.borrow_mut().take() else {
             return;
         };
@@ -354,8 +363,13 @@ impl State {
         let lang = self.lang();
         git_view::background(
             move || {
-                tx.discard(&Cancellation::default())
-                    .map_err(|e| io_error_text(lang, &e))
+                let cancel = Cancellation::default();
+                if cleanup_only {
+                    tx.finish_document_save(&cancel)
+                } else {
+                    tx.discard(&cancel)
+                }
+                .map_err(|e| io_error_text(lang, &e))
             },
             move |result| {
                 let Some(state) = weak.upgrade() else { return };
@@ -367,6 +381,10 @@ impl State {
                 }
                 state.clear_preview();
                 state.status.set_text(match &result {
+                    Ok(()) if cleanup_only => lang.text(
+                        "Aufräumen abgeschlossen. Das gespeicherte Dokument liegt am Ziel.",
+                        "Cleanup complete. The saved document is in place.",
+                    ),
                     Ok(()) => lang.text(
                         "Geprüfte Sicherung entfernt. Originaldateien unverändert.",
                         "Verified recovery data removed. Original files unchanged.",
@@ -377,6 +395,46 @@ impl State {
         );
     }
 }
+fn recovery_consent(lang: Language, cleanup_only: bool) -> &'static str {
+    if cleanup_only {
+        lang.text(
+            "Ich habe die gespeicherte Fassung geprüft und möchte die Sicherung entfernen.",
+            "I reviewed the saved version and want to remove the recovery data.",
+        )
+    } else {
+        lang.text(
+            "Ich habe die vollständigen aktuellen und ursprünglichen Dateistände geprüft.",
+            "I reviewed the complete current and original file states.",
+        )
+    }
+}
+
+fn cleanup_notice(lang: Language, preview: &RecoveryPreview) -> Option<&'static str> {
+    preview.cleanup_only().then(|| lang.text(
+        "Das gespeicherte Dokument liegt bereits am Ziel. Nur das Aufräumen der Sicherung steht noch aus.",
+        "The saved document is already in place. Only recovery cleanup remains.",
+    ))
+}
+
+fn original_side(
+    file: &fastra_io::RecoveryFile,
+    offset: usize,
+    lang: Language,
+    exact: bool,
+) -> (String, String) {
+    if file.has_original_bytes() {
+        return side(file.original_bytes(), offset, lang, exact);
+    }
+    (
+        lang.text(
+            "Die Originalfassung wurde beim Aufräumen bereits entfernt.",
+            "The original version was already removed during cleanup.",
+        )
+        .into(),
+        lang.text("nicht verfügbar", "unavailable").into(),
+    )
+}
+
 fn phase_text(lang: Language, phase: Phase) -> &'static str {
     match phase {
         Phase::Prepared => lang.text("vorbereitet", "prepared"),
@@ -493,10 +551,7 @@ fn open_inner(ui: &Rc<Ui>, initial: Option<PathBuf>) {
     root.append(&controls);
     let status = git_view::label("");
     root.append(&status);
-    let consent = gtk::CheckButton::with_label(lang.text(
-        "Ich habe die vollständigen aktuellen und ursprünglichen Dateistände geprüft.",
-        "I reviewed the complete current and original file states.",
-    ));
+    let consent = gtk::CheckButton::with_label(recovery_consent(lang, false));
     root.append(&consent);
     let files = git_view::file_dropdown();
     files.set_visible(false);
@@ -853,6 +908,54 @@ fn run_selftest(state: Rc<State>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn interrupted_save_cleanup_reports_the_saved_target_and_missing_original() {
+        use std::{fs, os::windows::fs::OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let directory = tempfile::tempdir_in(".").unwrap();
+        let path = fs::canonicalize(directory.path())
+            .unwrap()
+            .join("document.txt");
+        fs::write(&path, b"old").unwrap();
+        let cancel = Cancellation::default();
+        let snapshot = fastra_io::Snapshot::read(&path, &cancel).unwrap();
+        let tx = Transaction::save_document(snapshot, b"new", &cancel)
+            .unwrap()
+            .unwrap();
+        let journal = tx.path().to_owned();
+        assert!(cleanup_notice(Language(false), &tx.recovery_preview(&cancel).unwrap()).is_none());
+        let backup = journal.join("original-copy-0");
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&backup)
+            .unwrap();
+        assert!(matches!(
+            tx.finish_document_save(&cancel),
+            Err(fastra_io::Error::RecoveryRequired(_))
+        ));
+        drop(held);
+        fs::remove_file(backup).unwrap();
+
+        let tx = Transaction::reopen(&journal).unwrap();
+        let preview = tx.recovery_preview(&cancel).unwrap();
+        assert!(preview.can_cleanup());
+        assert!(!preview.can_restore());
+        for language in [Language(true), Language(false)] {
+            assert!(cleanup_notice(language, &preview).is_some());
+            let file = &preview.files()[0];
+            assert!(!file.has_original_bytes());
+            let (text, label) = original_side(file, 0, language, false);
+            assert!(!text.is_empty());
+            assert_eq!(label, language.text("nicht verfügbar", "unavailable"));
+        }
+        tx.finish_document_save(&cancel).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"new");
+        assert!(!journal.exists());
+    }
     #[test]
     fn nul_and_long_lines_use_complete_bounded_hex_pages() {
         let data = vec![0; 9000];

@@ -1,10 +1,12 @@
 //! Private Suchquellen und projektgebundene Datei-Sets; Änderungen laden vor dem Schreiben neu.
+use crate::path_storage::{decode_path, encode_path, valid_absolute};
 use crate::{store_file::PrivateStore, Error};
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::HashSet,
     fs::{self, Metadata},
-    os::unix::{ffi::{OsStrExt, OsStringExt}, fs::MetadataExt},
     path::{Component, Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
@@ -17,7 +19,7 @@ pub struct Folder {
 }
 impl Folder {
     pub fn path(&self) -> PathBuf {
-        std::ffi::OsString::from_vec(self.path.clone()).into()
+        decode_path(&self.path)
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -28,12 +30,38 @@ struct FolderIdentity {
     created: Option<Duration>,
 }
 impl FolderIdentity {
+    #[cfg(unix)]
     fn read(metadata: &Metadata) -> Self {
         Self {
             device: metadata.dev(),
             inode: metadata.ino(),
-            created: metadata.created().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()),
+            created: metadata
+                .created()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok()),
         }
+    }
+    #[cfg(windows)]
+    fn read_path(path: &Path) -> std::io::Result<Self> {
+        use std::{mem::MaybeUninit, os::windows::io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let file = crate::store_file::directory_handle(path)?;
+        let mut info = MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let info = unsafe { info.assume_init() };
+        Ok(Self {
+            device: u64::from(info.dwVolumeSerialNumber),
+            inode: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            created: file
+                .metadata()?
+                .created()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok()),
+        })
     }
 }
 
@@ -53,11 +81,19 @@ pub enum FolderStatus {
 
 impl SavedFolder {
     pub fn path(&self) -> PathBuf {
-        std::ffi::OsString::from_vec(self.path.clone()).into()
+        decode_path(&self.path)
     }
 
     pub fn matches(&self, metadata: &Metadata) -> bool {
-        metadata.is_dir() && FolderIdentity::read(metadata) == self.identity
+        #[cfg(unix)]
+        {
+            metadata.is_dir() && FolderIdentity::read(metadata) == self.identity
+        }
+        #[cfg(windows)]
+        {
+            metadata.is_dir()
+                && FolderIdentity::read_path(&self.path()).is_ok_and(|id| id == self.identity)
+        }
     }
 
     pub fn status(&self) -> FolderStatus {
@@ -87,14 +123,19 @@ pub struct SavedMatchSet {
 
 impl SavedMatchSet {
     pub fn paths(&self) -> impl ExactSizeIterator<Item = PathBuf> + '_ {
-        self.paths.iter().map(|path| std::ffi::OsString::from_vec(path.clone()).into())
+        self.paths.iter().map(|path| decode_path(&path))
     }
 
     fn is_valid(&self) -> bool {
         let mut paths = HashSet::new();
-        !self.query.is_empty() && !self.query.contains('\0')
-            && !self.paths.is_empty() && self.paths.len() <= 10_000
-            && self.paths.iter().all(|path| absolute(path) && paths.insert(path))
+        !self.query.is_empty()
+            && !self.query.contains('\0')
+            && !self.paths.is_empty()
+            && self.paths.len() <= 10_000
+            && self
+                .paths
+                .iter()
+                .all(|path| valid_absolute(path) && paths.insert(path))
     }
 }
 
@@ -118,12 +159,23 @@ impl SavedFolderSet {
             if !metadata.is_dir() || fs::read_dir(&canonical).is_err() {
                 return Err(path.clone());
             }
+            #[cfg(unix)]
             let identity = FolderIdentity::read(&metadata);
+            #[cfg(windows)]
+            let identity = FolderIdentity::read_path(&canonical).map_err(|_| path.clone())?;
             if seen.insert(identity.clone()) {
-                folders.push(SavedFolder { path: canonical.as_os_str().as_bytes().into(), identity });
+                folders.push(SavedFolder {
+                    path: encode_path(&canonical).into_owned(),
+                    identity,
+                });
             }
         }
-        Ok(Self { id, name, folders, matches: None })
+        Ok(Self {
+            id,
+            name,
+            folders,
+            matches: None,
+        })
     }
 
     pub fn from_matches(id: String, name: String, query: String, paths: &[PathBuf]) -> Self {
@@ -133,7 +185,10 @@ impl SavedFolderSet {
             folders: Vec::new(),
             matches: Some(SavedMatchSet {
                 query,
-                paths: paths.iter().map(|path| path.as_os_str().as_bytes().into()).collect(),
+                paths: paths
+                    .iter()
+                    .map(|path| encode_path(path).into_owned())
+                    .collect(),
             }),
         }
     }
@@ -143,21 +198,31 @@ impl SavedFolderSet {
             self.folders.is_empty() && matches.is_valid()
         } else {
             let mut paths = HashSet::new();
-            !self.folders.is_empty() && self.folders.len() <= 64
-                && self.folders.iter().all(|member| absolute(&member.path) && paths.insert(&member.path))
+            !self.folders.is_empty()
+                && self.folders.len() <= 64
+                && self
+                    .folders
+                    .iter()
+                    .all(|member| valid_absolute(&member.path) && paths.insert(&member.path))
         };
-        !self.id.is_empty() && self.id.len() <= 128 && !self.id.contains('\0')
-            && !self.name.trim().is_empty() && self.name.len() <= 64 * 1024 && !self.name.contains('\0')
+        !self.id.is_empty()
+            && self.id.len() <= 128
+            && !self.id.contains('\0')
+            && !self.name.trim().is_empty()
+            && self.name.len() <= 64 * 1024
+            && !self.name.contains('\0')
             && valid_members
     }
 
     pub fn member_count(&self) -> usize {
-        self.matches.as_ref().map_or_else(|| self.folders.len(), |matches| matches.paths.len())
+        self.matches
+            .as_ref()
+            .map_or_else(|| self.folders.len(), |matches| matches.paths.len())
     }
 
     pub fn path_at(&self, index: usize) -> Option<PathBuf> {
         if let Some(matches) = self.matches.as_ref() {
-            matches.paths.get(index).map(|p| std::ffi::OsString::from_vec(p.clone()).into())
+            matches.paths.get(index).map(|p| decode_path(&p))
         } else {
             self.folders.get(index).map(SavedFolder::path)
         }
@@ -182,7 +247,7 @@ pub struct Project {
 impl Project {
     pub fn fresh(root: &Path) -> Self {
         Self {
-            root: root.as_os_str().as_bytes().into(),
+            root: encode_path(root).into_owned(),
             sets: vec![FileSet {
                 id: "all".into(),
                 name: "".into(),
@@ -224,9 +289,6 @@ impl Default for Settings {
         }
     }
 }
-fn absolute(path: &[u8]) -> bool {
-    path.first() == Some(&b'/') && path.len() <= 4096 && !path.contains(&0)
-}
 fn relative(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 4096
@@ -247,13 +309,15 @@ fn valid_set(set: &FileSet) -> bool {
 }
 impl Settings {
     pub fn selected_folders(&self) -> Option<&SavedFolderSet> {
-        self.folder_sets.iter().find(|set| Some(&set.id) == self.active_folder_set.as_ref())
+        self.folder_sets
+            .iter()
+            .find(|set| Some(&set.id) == self.active_folder_set.as_ref())
     }
 
     pub fn project(&self, root: &Path) -> Project {
         self.projects
             .iter()
-            .find(|p| p.root == root.as_os_str().as_bytes())
+            .find(|p| p.root == encode_path(root).as_ref())
             .cloned()
             .unwrap_or_else(|| Project::fresh(root))
     }
@@ -269,13 +333,14 @@ impl Settings {
         if s.version != 1
             || s.folders
                 .iter()
-                .any(|f| !absolute(&f.path) || !folders.insert(&f.path))
-            || s.folder_sets.iter().any(|set| !set.is_valid()
-                || !set_ids.insert(&set.id) || !set_names.insert(&set.name))
+                .any(|f| !valid_absolute(&f.path) || !folders.insert(&f.path))
+            || s.folder_sets.iter().any(|set| {
+                !set.is_valid() || !set_ids.insert(&set.id) || !set_names.insert(&set.name)
+            })
             || s.active_folder_set.is_some() && s.selected_folders().is_none()
             || s.projects.iter().any(|p| {
                 let mut ids = HashSet::new();
-                !absolute(&p.root)
+                !valid_absolute(&p.root)
                     || !roots.insert(&p.root)
                     || p.sets.is_empty()
                     || p.sets
@@ -332,15 +397,19 @@ impl Store {
             match change {
                 Change::AddFolders(paths) => {
                     for path in paths {
-                        let bytes = path.as_os_str().as_bytes();
-                        if !absolute(bytes) {
+                        let bytes = encode_path(path);
+                        if !valid_absolute(bytes.as_ref()) {
                             return Err(Error::Invalid("folder path".into()));
                         }
-                        if let Some(f) = s.folders.iter_mut().find(|f| f.path == bytes) {
+                        if let Some(f) = s
+                            .folders
+                            .iter_mut()
+                            .find(|f| f.path.as_slice() == bytes.as_ref())
+                        {
                             f.enabled = true;
                         } else {
                             s.folders.push(Folder {
-                                path: bytes.into(),
+                                path: bytes.into_owned(),
                                 enabled: true,
                             });
                         }
@@ -350,12 +419,12 @@ impl Store {
                     let f = s
                         .folders
                         .iter_mut()
-                        .find(|f| f.path == path.as_os_str().as_bytes())
+                        .find(|f| f.path == encode_path(path).as_ref())
                         .ok_or_else(|| Error::Missing("folder".into()))?;
                     f.enabled = *enabled;
                 }
                 Change::RemoveFolder(path) => {
-                    s.folders.retain(|f| f.path != path.as_os_str().as_bytes())
+                    s.folders.retain(|f| f.path != encode_path(path).as_ref())
                 }
                 Change::AddFolderSet(set) => {
                     s.folder_sets.push(set.clone());
@@ -370,20 +439,20 @@ impl Store {
                 }
                 Change::KnownText(value) => s.known_text = *value,
                 Change::Project(root, change) => {
-                    if !absolute(root.as_os_str().as_bytes()) {
+                    if !valid_absolute(encode_path(root).as_ref()) {
                         return Err(Error::Invalid("project root".into()));
                     }
                     if !s
                         .projects
                         .iter()
-                        .any(|p| p.root == root.as_os_str().as_bytes())
+                        .any(|p| p.root == encode_path(root).as_ref())
                     {
                         s.projects.push(Project::fresh(root));
                     }
                     let p = s
                         .projects
                         .iter_mut()
-                        .find(|p| p.root == root.as_os_str().as_bytes())
+                        .find(|p| p.root == encode_path(root).as_ref())
                         .unwrap();
                     match change {
                         ProjectChange::Add(set) => {
@@ -429,7 +498,7 @@ impl Store {
         Err(Error::Stale)
     }
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]

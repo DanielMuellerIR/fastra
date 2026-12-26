@@ -1,11 +1,12 @@
 //! Begrenzte Makroquellen: explizites Projekt, XDG-Benutzerordner und gewählte Installation.
 use super::*;
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::HashSet,
     fs,
     io::Write,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
@@ -33,17 +34,25 @@ pub(super) struct Catalog {
     pub issues: Vec<String>,
     pub project: Option<PathBuf>,
 }
+#[cfg(unix)]
 fn xdg(name: &str, fallback: &str) -> Option<PathBuf> {
     std::env::var_os(name)
         .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(fallback)))
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(fallback)))
 }
 pub(super) fn settings_path() -> Option<PathBuf> {
-    xdg("XDG_CONFIG_HOME", ".config").map(|p| p.join("fastra/4d-macros.json"))
+    #[cfg(unix)]
+    return xdg("XDG_CONFIG_HOME", ".config").map(|path| path.join("fastra/4d-macros.json"));
+    #[cfg(windows)]
+    crate::platform::app_home("XDG_CONFIG_HOME", ".config")
+        .map(|path| path.join("macros/4d-macros.json"))
 }
 pub(super) fn default_user() -> Option<PathBuf> {
-    xdg("XDG_DATA_HOME", ".local/share").map(|p| p.join("fastra/4d/Macros v2"))
+    #[cfg(unix)]
+    return xdg("XDG_DATA_HOME", ".local/share").map(|path| path.join("fastra/4d/Macros v2"));
+    #[cfg(windows)]
+    crate::platform::app_home("XDG_DATA_HOME", ".local/share").map(|path| path.join("4d/Macros v2"))
 }
 pub(super) fn load_config() -> Result<Config, String> {
     let Some(path) = settings_path() else {
@@ -102,6 +111,40 @@ pub(super) fn update_config(change: Change) -> PendingSave {
     let _ = tx.send(Err("XDG configuration directory unavailable".into()));
     rx
 }
+#[cfg(windows)]
+fn update_config_at(path: &Path, change: Change) -> Result<Config, String> {
+    let store = crate::windows_native::files::PrivateDirectory::open(
+        path.parent().ok_or("Missing 4D macro settings directory")?,
+    )
+    .map_err(|error| error.to_string())?;
+    let _lock = store
+        .lock(".lock", false)
+        .map_err(|error| error.to_string())?
+        .ok_or("4D macro settings are busy")?;
+    let mut config: Config = store
+        .read("4d-macros.json", SETTINGS_BYTES)
+        .map_err(|error| error.to_string())?
+        .map(|bytes| serde_json::from_slice(&bytes))
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    match change {
+        Change::Set(Field::User, path) => config.user = path,
+        Change::Set(Field::Installation, path) => config.installation = path,
+        Change::Set(Field::Runtime, path) => config.runtime = path,
+        Change::Set(Field::Engine, path) => config.engine = path,
+        Change::Reset => config = Config::default(),
+    }
+    let bytes = serde_json::to_vec(&config).map_err(|error| error.to_string())?;
+    if bytes.len() > SETTINGS_BYTES {
+        return Err("Settings limit: 128 KiB".into());
+    }
+    store
+        .publish("4d-macros.json", &bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(config)
+}
+#[cfg(unix)]
 fn update_config_at(path: &Path, change: Change) -> Result<Config, String> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd};
@@ -112,7 +155,7 @@ fn update_config_at(path: &Path, change: Change) -> Result<Config, String> {
             std::path::Component::Normal(name) => name,
             _ => return Err("XDG configuration path must not contain parent components".into()),
         };
-        let name = CString::new(name.as_bytes()).map_err(|e| e.to_string())?;
+        let name = CString::new(name.as_encoded_bytes()).map_err(|e| e.to_string())?;
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         let mut fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
         if fd < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
@@ -194,7 +237,6 @@ fn children(
     budget: &mut usize,
     cancel: &Cancellation,
 ) -> Result<Vec<PathBuf>, String> {
-    use std::os::fd::AsRawFd;
     cancel.check().map_err(|e| e.to_string())?;
     if *budget == 0 {
         return Err("Directory entry limit: 4096".into());
@@ -209,8 +251,10 @@ fn children(
         }
     };
     let mut paths = Vec::new();
-    let mut entries = fs::read_dir(format!("/proc/self/fd/{}", directory.as_raw_fd()))
-        .map_err(|e| e.to_string())?;
+    let mut entries = fs::read_dir(
+        crate::platform::directory_location(&directory).map_err(|error| error.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     loop {
         cancel.check().map_err(|e| e.to_string())?;
         if *budget == 0 {
@@ -244,7 +288,7 @@ fn find_project(
         };
         if entries.iter().any(|p| {
             p.file_name()
-                .is_some_and(|name| !name.as_bytes().starts_with(b"."))
+                .is_some_and(|name| !name.as_encoded_bytes().starts_with(b"."))
                 && p.extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("4dproject"))
                 && super::super::four_d_index::open_path(p, false)
@@ -258,8 +302,11 @@ fn find_project(
     Ok(None)
 }
 pub(super) fn source_id(path: &Path) -> String {
+    #[cfg(unix)]
     let mut out = String::from("unix:");
-    for byte in path.as_os_str().as_bytes() {
+    #[cfg(windows)]
+    let mut out = String::from("windows:");
+    for byte in path.as_os_str().as_encoded_bytes() {
         use std::fmt::Write;
         write!(&mut out, "{byte:02x}").unwrap();
     }
@@ -291,7 +338,7 @@ fn xml_files(
     for path in entries {
         if path
             .file_name()
-            .is_some_and(|name| !name.as_bytes().starts_with(b"."))
+            .is_some_and(|name| !name.as_encoded_bytes().starts_with(b"."))
             && path
                 .extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
@@ -354,6 +401,7 @@ fn fingerprint(source: &Source) -> Result<Fingerprint, String> {
     Ok(Fingerprint {
         path: source.path.clone(),
         label: source.label.clone(),
+        #[cfg(unix)]
         identity: (
             m.dev(),
             m.ino(),
@@ -363,6 +411,12 @@ fn fingerprint(source: &Source) -> Result<Fingerprint, String> {
             m.ctime(),
             m.ctime_nsec(),
         ),
+        #[cfg(windows)]
+        identity: {
+            let (volume, id, size, modified, changed, created, _) =
+                crate::windows_native::files::stamp(&file).map_err(|error| error.to_string())?;
+            (volume, id, size, modified, 0, changed, created)
+        },
     })
 }
 fn language_order<'a>(languages: impl IntoIterator<Item = &'a str>) -> Vec<String> {
@@ -692,7 +746,7 @@ pub(super) fn load(
     weight += issues.iter().map(String::len).sum::<usize>()
         + sources
             .iter()
-            .map(|s| s.path.as_os_str().as_bytes().len() + s.label.len() + 128)
+            .map(|s| s.path.as_os_str().as_encoded_bytes().len() + s.label.len() + 128)
             .sum::<usize>();
     let catalog = Arc::new(Catalog {
         sources,
@@ -717,9 +771,11 @@ pub(super) fn load(
     }
     Ok(catalog)
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
     #[test]
     fn installation_language_fallback_preserves_script_and_base_order() {
         assert_eq!(
@@ -796,7 +852,7 @@ mod tests {
     }
     #[test]
     fn fifo_link_and_oversized_sources_do_not_block_good_xml() {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::{ffi::OsStrExt, fs::symlink};
         let (root, project, doc) = fixture();
         let user = root.path().join("user");
         xml(&user.join("good.xml"), "good");
@@ -939,5 +995,5 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod settings_tests;

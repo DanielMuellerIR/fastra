@@ -1,12 +1,9 @@
 use super::*;
-use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
+use std::{io::Read, path::Path};
 fn read_archive(path: &Path, cancel: &Cancellation) -> Result<Vec<u8>, Error> {
     cancel.check()?;
     let path = std::fs::canonicalize(path)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)?;
+    let file = crate::platform::read_regular(&path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > patterns::MAX_BYTES as u64 {
         return Err(Error::Limit);

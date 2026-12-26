@@ -84,7 +84,7 @@ fn check(views: &[sourceview5::View], dark: bool) {
 pub(crate) fn run(ui: Rc<Ui>) {
     assert_eq!(std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(), Ok("1"));
     let settings = gtk::Settings::default().unwrap();
-    settings.set_gtk_application_prefer_dark_theme(false);
+    crate::editor_options::appearance::set_preferred_dark(&settings, false);
     let original = "fn main() {\n    println!(\"café🙂\");\n}\n";
     ui.add_document("source-appearance.rs", original);
     let doc = ui.active().unwrap();
@@ -137,7 +137,7 @@ pub(crate) fn run(ui: Rc<Ui>) {
         assert_eq!(doc.revision.get(), expected_revision);
         match stage.get() {
             0 => {
-                assert!(!settings.is_gtk_application_prefer_dark_theme());
+                assert!(!crate::editor_options::appearance::prefers_dark(&settings));
                 check(&all, initial_dark);
                 git_view::capture(
                     ui.window.upcast_ref(),
@@ -170,11 +170,11 @@ pub(crate) fn run(ui: Rc<Ui>) {
                 check(&all, true);
                 git_view::capture(ui.window.upcast_ref(), "source-runtime-dark");
                 settings.set_gtk_theme_name(Some("Adwaita"));
-                settings.set_gtk_application_prefer_dark_theme(true);
+                crate::editor_options::appearance::set_preferred_dark(&settings, true);
             }
             3 => {
                 check(&all, true);
-                settings.set_gtk_application_prefer_dark_theme(false);
+                crate::editor_options::appearance::set_preferred_dark(&settings, false);
             }
             _ => {
                 check(&all, false);

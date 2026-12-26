@@ -1,9 +1,9 @@
 use super::*;
+use crate::web::ViewExt as _;
 use gtk::{cairo, pango};
-#[cfg(debug_assertions)]
+#[cfg(any(windows, debug_assertions))]
 use std::path::PathBuf;
 use std::sync::Arc;
-use webkit6::prelude::*;
 mod syntax;
 use crate::editor_options::printing;
 
@@ -16,7 +16,7 @@ type Completion = Box<dyn FnOnce(Result<(), String>)>;
 #[derive(Clone)]
 enum Destination {
     Dialog,
-    #[cfg(debug_assertions)]
+    #[cfg(any(windows, debug_assertions))]
     Pdf(PathBuf),
 }
 #[derive(Clone)]
@@ -58,7 +58,12 @@ struct TextPlan {
     font: pango::FontDescription,
 }
 impl TextPlan {
-    fn new(input: TextInput, options: printing::Values, font: pango::FontDescription, lang: Language) -> Self {
+    fn new(
+        input: TextInput,
+        options: printing::Values,
+        font: pango::FontDescription,
+        lang: Language,
+    ) -> Self {
         Self {
             lang,
             input: input.clone(),
@@ -82,14 +87,31 @@ impl TextPlan {
             return Ok(true);
         }
         if !self.syntax_ready {
-            if self.colors { self.syntax = syntax::Snapshot::new(&self.input, self.lang)?; }
+            if self.colors {
+                self.syntax = syntax::Snapshot::new(&self.input, self.lang)?;
+            }
             if self.input.hex {
-                let widest = self.input.text.split('\n').max_by_key(|line| line.len()).unwrap_or("");
-                if widest.len() > 64 * 1024 { return Err(self.lang.text("Eine logische Zeile überschreitet die Druckgrenze von 64 KiB.", "A logical line exceeds the 64 KiB printing limit.").into()); }
+                let widest = self
+                    .input
+                    .text
+                    .split('\n')
+                    .max_by_key(|line| line.len())
+                    .unwrap_or("");
+                if widest.len() > 64 * 1024 {
+                    return Err(self
+                        .lang
+                        .text(
+                            "Eine logische Zeile überschreitet die Druckgrenze von 64 KiB.",
+                            "A logical line exceeds the 64 KiB printing limit.",
+                        )
+                        .into());
+                }
                 let fit = context.create_pango_layout();
                 fit.set_text(widest);
                 fit.set_font_description(Some(&self.font));
-                while f64::from(fit.size().0) / f64::from(pango::SCALE) > context.width() && self.font.size() > 6 * pango::SCALE {
+                while f64::from(fit.size().0) / f64::from(pango::SCALE) > context.width()
+                    && self.font.size() > 6 * pango::SCALE
+                {
                     self.font.set_size(self.font.size() - pango::SCALE);
                     fit.set_font_description(Some(&self.font));
                 }
@@ -115,7 +137,13 @@ impl TextPlan {
         if self.numbers {
             let layout = context.create_pango_layout();
             layout.set_font_description(Some(&self.font));
-            let count = self.input.text.bytes().filter(|byte| *byte == b'\n').count() + 1;
+            let count = self
+                .input
+                .text
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count()
+                + 1;
             layout.set_text(&format!("{}  ", "9".repeat(count.to_string().len())));
             self.number_width = f64::from(layout.size().0) / f64::from(pango::SCALE);
         }
@@ -141,7 +169,9 @@ impl TextPlan {
             let layout = context.create_pango_layout();
             layout.set_font_description(Some(&self.font));
             layout.set_text(if text.is_empty() { " " } else { text });
-            if let Some(syntax) = self.syntax.as_mut() { layout.set_attributes(Some(&syntax.line(text, self.lang)?)); }
+            if let Some(syntax) = self.syntax.as_mut() {
+                layout.set_attributes(Some(&syntax.line(text, self.lang)?));
+            }
             if self.input.hex {
                 if f64::from(layout.size().0) / f64::from(pango::SCALE) > width {
                     return Err(
@@ -227,7 +257,10 @@ impl TextPlan {
             if let Some(number) = piece.number {
                 let label = context.create_pango_layout();
                 label.set_font_description(Some(&self.font));
-                label.set_text(&format!("{number:>width$}", width = self.logical_line.to_string().len()));
+                label.set_text(&format!(
+                    "{number:>width$}",
+                    width = self.logical_line.to_string().len()
+                ));
                 cr.set_source_rgb(0.5, 0.5, 0.5);
                 cr.move_to(
                     0.,
@@ -264,7 +297,7 @@ fn decorations(
     pangocairo::functions::show_layout(&cr, &layout);
     cr.status().map_err(|e| e.to_string())
 }
-fn page_setup() -> gtk::PageSetup {
+pub(crate) fn page_setup() -> gtk::PageSetup {
     let setup = gtk::PageSetup::new();
     setup.set_paper_size(&gtk::PaperSize::new(Some("iso_a4")));
     setup.set_top_margin(14., gtk::Unit::Mm);
@@ -299,10 +332,26 @@ fn run_text(
         text: Arc::from(input.text.replace("\r\n", "\n").replace('\r', "\n")),
         ..input
     };
-    let options = match printing::values(lang) { Ok(value) => value, Err(error) => { done(Err(error)); return; } };
-    let font = match crate::editor_options::font::print_description(&parent.pango_context(), options.font_size, lang) {
+    let options = match printing::values(lang) {
         Ok(value) => value,
-        Err(error) => { done(Err(format!("{}: {error}", lang.text("Druckschrift nicht bereit", "Print font not ready")))); return; }
+        Err(error) => {
+            done(Err(error));
+            return;
+        }
+    };
+    let font = match crate::editor_options::font::print_description(
+        &parent.pango_context(),
+        options.font_size,
+        lang,
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            done(Err(format!(
+                "{}: {error}",
+                lang.text("Druckschrift nicht bereit", "Print font not ready")
+            )));
+            return;
+        }
     };
     let operation = gtk::PrintOperation::new();
     operation.set_job_name(&input.title);
@@ -312,20 +361,29 @@ fn run_text(
     operation.set_allow_async(true);
     operation.set_show_progress(true);
     operation.set_custom_tab_label(Some("Fastra"));
-    let numbers = gtk::CheckButton::with_label(lang.text("Zeilennummern drucken", "Print line numbers"));
+    let numbers =
+        gtk::CheckButton::with_label(lang.text("Zeilennummern drucken", "Print line numbers"));
     numbers.set_active(options.line_numbers && !input.hex);
     numbers.set_visible(!input.hex);
     numbers.connect_toggled(|choice| printing::line_numbers(choice.is_active()));
-    let header = gtk::CheckButton::with_label(lang.text("Kopf- und Fußzeile drucken", "Print header and footer"));
+    let header = gtk::CheckButton::with_label(
+        lang.text("Kopf- und Fußzeile drucken", "Print header and footer"),
+    );
     header.set_active(options.header_footer);
     header.connect_toggled(|choice| printing::header_footer(choice.is_active()));
-    let colors = gtk::CheckButton::with_label(lang.text("Syntaxfarben drucken", "Print syntax colors"));
+    let colors =
+        gtk::CheckButton::with_label(lang.text("Syntaxfarben drucken", "Print syntax colors"));
     colors.set_active(options.syntax_colors);
     colors.set_visible(!input.hex && input.syntax.is_some());
     colors.connect_toggled(|choice| printing::syntax_colors(choice.is_active()));
     let choices = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    choices.set_margin_top(10); choices.set_margin_bottom(10); choices.set_margin_start(18); choices.set_margin_end(18);
-    choices.append(&header); choices.append(&numbers); choices.append(&colors);
+    choices.set_margin_top(10);
+    choices.set_margin_bottom(10);
+    choices.set_margin_start(18);
+    choices.set_margin_end(18);
+    choices.append(&header);
+    choices.append(&numbers);
+    choices.append(&colors);
     printing::feedback(lang, &choices);
     operation.connect_create_custom_widget(move |_| Some(choices.clone().upcast()));
     let plan = Rc::new(RefCell::new(None::<TextPlan>));
@@ -335,7 +393,12 @@ fn run_text(
     operation.connect_begin_print(move |_, _| {
         *state.borrow_mut() = Some(TextPlan::new(
             input.clone(),
-            printing::Values { line_numbers: numbers.is_active(), header_footer: header.is_active(), syntax_colors: colors.is_active(), ..options },
+            printing::Values {
+                line_numbers: numbers.is_active(),
+                header_footer: header.is_active(),
+                syntax_colors: colors.is_active(),
+                ..options
+            },
             font.clone(),
             lang,
         ));
@@ -394,7 +457,7 @@ fn run_text(
     });
     let action = match destination {
         Destination::Dialog => gtk::PrintOperationAction::PrintDialog,
-        #[cfg(debug_assertions)]
+        #[cfg(any(windows, debug_assertions))]
         Destination::Pdf(path) => {
             operation.set_export_filename(path);
             gtk::PrintOperationAction::Export
@@ -419,7 +482,9 @@ pub fn run_selftest(ui: Rc<Ui>) {
         std::env::var_os("FASTRA_PRINT_TEST_ROOT").expect("private PDF fixture directory"),
     );
     std::fs::create_dir_all(&output).unwrap();
-    let mut source = String::from("// Rust print: Straße α 🌈\r\nfn main() { let label = \"COLOR-SENTINEL\"; }\r\n");
+    let mut source = String::from(
+        "// Rust print: Straße α 🌈\r\nfn main() { let label = \"COLOR-SENTINEL\"; }\r\n",
+    );
     for n in 1..=120 {
         source.push_str(&format!(
             "{n:03} Straße, café, Ελληνικά 🌈 - native GTK printing.\r\n"
@@ -464,7 +529,16 @@ pub fn run_selftest(ui: Rc<Ui>) {
         };
         match stage.get() {
             0 => {
-                if printing::values(ui.lang).is_err() || crate::editor_options::font::print_description(&ui.window.pango_context(), 10, ui.lang).is_err() { return glib::ControlFlow::Continue; }
+                if printing::values(ui.lang).is_err()
+                    || crate::editor_options::font::print_description(
+                        &ui.window.pango_context(),
+                        10,
+                        ui.lang,
+                    )
+                    .is_err()
+                {
+                    return glib::ControlFlow::Continue;
+                }
                 syntax::check(ui.lang);
                 ui.load_path(source_path.clone());
                 stage.set(1);
@@ -476,12 +550,19 @@ pub fn run_selftest(ui: Rc<Ui>) {
                 assert_eq!(buffer_text(&current().buffer), source);
                 let doc = current();
                 doc.buffer.begin_user_action();
-                doc.buffer.insert(&mut doc.buffer.end_iter(), "// PRINT-UNDO-MARKER\n");
+                doc.buffer
+                    .insert(&mut doc.buffer.end_iter(), "// PRINT-UNDO-MARKER\n");
                 doc.buffer.end_user_action();
                 doc.buffer.undo();
                 assert_eq!(buffer_text(&doc.buffer), source);
-                assert!(doc.buffer.can_redo(), "print fixture must retain a real redo history");
-                doc.buffer.select_range(&doc.buffer.iter_at_offset(3), &doc.buffer.iter_at_offset(12));
+                assert!(
+                    doc.buffer.can_redo(),
+                    "print fixture must retain a real redo history"
+                );
+                doc.buffer.select_range(
+                    &doc.buffer.iter_at_offset(3),
+                    &doc.buffer.iter_at_offset(12),
+                );
                 run_text(
                     &ui.window,
                     TextInput {
@@ -504,13 +585,28 @@ pub fn run_selftest(ui: Rc<Ui>) {
                     return glib::ControlFlow::Continue;
                 }
                 let doc = current();
-                assert!(doc.buffer.can_redo(), "printing must not reset source undo history");
-                assert_eq!(doc.buffer.selection_bounds().map(|(start, end)| (start.offset(), end.offset())), Some((3, 12)), "printing must retain source selection");
+                assert!(
+                    doc.buffer.can_redo(),
+                    "printing must not reset source undo history"
+                );
+                assert_eq!(
+                    doc.buffer
+                        .selection_bounds()
+                        .map(|(start, end)| (start.offset(), end.offset())),
+                    Some((3, 12)),
+                    "printing must retain source selection"
+                );
                 doc.buffer.redo();
-                assert_eq!(buffer_text(&doc.buffer), format!("{source}// PRINT-UNDO-MARKER\n"));
+                assert_eq!(
+                    buffer_text(&doc.buffer),
+                    format!("{source}// PRINT-UNDO-MARKER\n")
+                );
                 doc.buffer.undo();
                 assert_eq!(buffer_text(&doc.buffer), source);
-                assert!(!doc.buffer.is_modified(), "printing must preserve the saved undo boundary");
+                assert!(
+                    !doc.buffer.is_modified(),
+                    "printing must preserve the saved undo boundary"
+                );
 
                 assert_eq!(std::fs::read(&source_path).unwrap(), source_bytes);
                 ui.load_path(hex_path.clone());
@@ -651,7 +747,12 @@ pub fn run_selftest(ui: Rc<Ui>) {
                 let text = "# Rich print\n\n**Bold** and *italic*, non-breaking\u{a0}space Ελληνικά 🌈.\n\n- first\n- second\n\n| A | B |\n| --- | --- |\n| Ω | 42 |\n\nRICH-FINAL-SENTINEL\n";
                 ui.add_document("rich-print.md", text);
                 *rich_baseline.borrow_mut() = text.into();
-                current().rich_toggle.borrow().as_ref().unwrap().set_active(true);
+                current()
+                    .rich_toggle
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .set_active(true);
                 stage.set(11);
             }
             11 => {
@@ -898,9 +999,17 @@ fn run_raster(
             .into()));
         return;
     }
-    let options = match printing::values(lang) { Ok(value) => value, Err(error) => { done(Err(error)); return; } };
+    let options = match printing::values(lang) {
+        Ok(value) => value,
+        Err(error) => {
+            done(Err(error));
+            return;
+        }
+    };
     let decorated = !source.is_pdf();
-    let header = gtk::CheckButton::with_label(lang.text("Kopf- und Fußzeile drucken", "Print header and footer"));
+    let header = gtk::CheckButton::with_label(
+        lang.text("Kopf- und Fußzeile drucken", "Print header and footer"),
+    );
     header.set_active(options.header_footer);
     header.set_visible(decorated);
     header.connect_toggled(|choice| printing::header_footer(choice.is_active()));
@@ -920,8 +1029,12 @@ fn run_raster(
     note.set_wrap(true);
     note.set_max_width_chars(60);
     let choices = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    choices.set_margin_top(10); choices.set_margin_bottom(10); choices.set_margin_start(18); choices.set_margin_end(18);
-    choices.append(&header); choices.append(&note);
+    choices.set_margin_top(10);
+    choices.set_margin_bottom(10);
+    choices.set_margin_start(18);
+    choices.set_margin_end(18);
+    choices.append(&header);
+    choices.append(&note);
     printing::feedback(lang, &choices);
     operation.connect_create_custom_widget(move |_| Some(choices.clone().upcast()));
     let state = Rc::new(RasterState {
@@ -1030,7 +1143,7 @@ fn run_raster(
     });
     let action = match destination {
         Destination::Dialog => gtk::PrintOperationAction::PrintDialog,
-        #[cfg(debug_assertions)]
+        #[cfg(any(windows, debug_assertions))]
         Destination::Pdf(path) => {
             operation.set_export_filename(path);
             gtk::PrintOperationAction::Export
@@ -1046,45 +1159,38 @@ fn run_raster(
 // falschen Kopiertext bei Bindestrichen zwischen Großbuchstaben.
 const PRINT_CSS: &str = r#"@media print{html,body{color:#111!important;background:white!important;font-size:10pt!important;font-variant-ligatures:none!important;font-feature-settings:"calt" 0!important}body{margin:0!important;padding:0!important}#fastra-visual{min-height:0!important}h1,h2,h3,h4,h5,h6{color:#111!important;break-after:avoid}p,li{orphans:2;widows:2}pre,code,blockquote,th{color:#111!important;background:#eee!important}pre{white-space:pre-wrap;overflow:visible;overflow-wrap:anywhere}table{width:100%;table-layout:fixed;border-collapse:collapse}thead{display:table-header-group;page-break-inside:avoid}td,th{color:#111!important;border-color:#aaa!important;overflow-wrap:anywhere}tr{break-inside:avoid;page-break-inside:avoid}img,svg{max-width:100%!important;max-height:240mm!important;break-inside:avoid}a{color:#111!important}.protected{color:#111!important;border-color:#aaa!important}mark{color:#111!important;background:#ffeb90!important}}"#;
 struct WebInput {
-    view: webkit6::WebView,
+    view: crate::web::View,
     preview: Option<Rc<markdown::MarkdownView>>,
     rich: Option<Rc<rich_editor::RichEditor>>,
     token: Option<String>,
     doc: Rc<Document>,
 }
-fn web_evaluate(view: &webkit6::WebView, code: &str, done: impl FnOnce(bool) + 'static) {
-    view.call_async_javascript_function(
-        code,
-        None,
-        None,
-        None,
-        None::<&gio::Cancellable>,
-        move |result| {
-            #[cfg(debug_assertions)]
-            if let Err(error) = result.as_ref() {
-                eprintln!("Print preparation JavaScript: {error}");
-            }
-            let value = result
-                .ok()
-                .and_then(|v| serde_json::from_str::<serde_json::Value>(&v.to_str()).ok());
-            #[cfg(debug_assertions)]
-            if value.as_ref() != Some(&serde_json::Value::Bool(true)) {
-                eprintln!("Print preparation result: {value:?}");
-            }
-            done(value == Some(serde_json::Value::Bool(true)));
-        },
-    );
+fn web_evaluate(view: &crate::web::View, code: &str, done: impl FnOnce(bool) + 'static) {
+    view.evaluate_async(code, move |result| {
+        #[cfg(debug_assertions)]
+        if let Err(error) = result.as_ref() {
+            eprintln!("Print preparation JavaScript: {error}");
+        }
+        let value = result
+            .ok()
+            .and_then(|v| serde_json::from_str::<serde_json::Value>(&v.to_str()).ok());
+        #[cfg(debug_assertions)]
+        if value.as_ref() != Some(&serde_json::Value::Bool(true)) {
+            eprintln!("Print preparation result: {value:?}");
+        }
+        done(value == Some(serde_json::Value::Bool(true)));
+    });
 }
-fn web_evaluate_loaded(view: &webkit6::WebView, code: String, done: impl FnOnce(bool) + 'static) {
+fn web_evaluate_loaded(view: &crate::web::View, code: String, done: impl FnOnce(bool) + 'static) {
     let view = view.clone();
     let pending = RefCell::new(Some(done));
     let began = std::time::Instant::now();
     glib::timeout_add_local(Duration::from_millis(20), move || {
-        if view.is_loading() && began.elapsed() < Duration::from_secs(5) {
+        if view.is_document_loading() && began.elapsed() < Duration::from_secs(5) {
             return glib::ControlFlow::Continue;
         }
         let done = pending.borrow_mut().take().unwrap();
-        if view.is_loading() {
+        if view.is_document_loading() {
             done(false);
         } else {
             web_evaluate(&view, &code, done);
@@ -1102,12 +1208,39 @@ fn run_web(
 ) {
     let options = match printing::values(lang) {
         Ok(value) => value,
-        Err(error) => { if let Some(editor) = input.rich.as_ref() { editor.release(); } done(Err(error)); return; }
+        Err(error) => {
+            if let Some(editor) = input.rich.as_ref() {
+                editor.release();
+            }
+            done(Err(error));
+            return;
+        }
+    };
+    let target = match destination {
+        Destination::Dialog => crate::web::PrintTarget::Dialog,
+        #[cfg(all(unix, debug_assertions))]
+        Destination::Pdf(path) => crate::web::PrintTarget::Pdf(path),
+        #[cfg(windows)]
+        Destination::Pdf(path) => {
+            let mut sources = if let Some(editor) = input.rich.as_ref() {
+                editor.print_images()
+            } else if let Some(preview) = input.preview.as_ref() {
+                preview.print_images()
+            } else {
+                Vec::new()
+            };
+            if let Some(source) = input.doc.disk_path() {
+                sources.push((source, input.doc.source_identity()));
+            }
+            crate::web::PrintTarget::Pdf(markdown::export::PdfExport::new(path, sources, lang))
+        }
     };
     // Nur die Renderberechtigung pausieren: der gebundene DOM bleibt zum Drucken sichtbar.
     if let Some(preview) = input.preview.as_ref() {
         preview.visible.set(false);
     }
+    #[cfg(windows)]
+    let print_title = safe_title(&input.doc.name);
     let container_sensitive = input.doc.container.property::<bool>("sensitive");
     input.doc.container.set_sensitive(false);
     let mode_doc = input.doc.clone();
@@ -1143,16 +1276,10 @@ fn run_web(
     let restored_view = view.clone();
     let style_id = id.clone();
     let completion = Rc::new(RefCell::new(Some(Box::new(move |result| {
-        restored_view.evaluate_javascript(
-            &format!(
-                "document.getElementById({})?.remove()",
-                serde_json::json!(style_id)
-            ),
-            None,
-            None,
-            None::<&gio::Cancellable>,
-            |_| {},
-        );
+        restored_view.evaluate(&format!(
+            "document.getElementById({})?.remove()",
+            serde_json::json!(style_id)
+        ));
         input.doc.container.set_sensitive(container_sensitive);
         if let Some(rich) = input.rich.as_ref() {
             rich.release();
@@ -1177,7 +1304,10 @@ fn run_web(
         }
         done(result);
     }) as Completion)));
-    let css = serde_json::json!(PRINT_CSS.replace("font-size:10pt!important", &format!("font-size:{}pt!important", options.font_size)));
+    let css = serde_json::json!(PRINT_CSS.replace(
+        "font-size:10pt!important",
+        &format!("font-size:{}pt!important", options.font_size)
+    ));
     let script = format!(
         r#"const token={token};const until=Date.now()+5000;while(token!==null && (!window.fastraPreviewReady || document.documentElement.dataset.fastraRender!==token) && Date.now()<until)await new Promise(r=>setTimeout(r,20));if(token!==null && (!window.fastraPreviewReady || document.documentElement.dataset.fastraRender!==token))return JSON.stringify("render-token-not-ready");if(new TextEncoder().encode(document.body.textContent).length>2097152 || document.querySelectorAll('*').length>50000 || document.querySelectorAll('p,li,pre,tr,h1,h2,h3,h4,h5,h6').length>10000)return JSON.stringify("document-size-limit");let pixels=0;for(const image of document.images){{const count=image.naturalWidth*image.naturalHeight;pixels+=count;if(count>32000000 || pixels>64000000)return JSON.stringify("image-pixel-limit");}}for(const row of document.querySelectorAll('table tr')){{if(row.cells.length>12)return JSON.stringify("table-column-limit");}}const style=document.createElement('style');style.id={};style.textContent={css};document.head.append(style);await document.fonts.ready;return JSON.stringify(token===null || document.documentElement.dataset.fastraRender===token);"#,
         serde_json::json!(id)
@@ -1204,39 +1334,18 @@ fn run_web(
             return;
         }
         native_started.set(true);
-        let operation = webkit6::PrintOperation::new(&prepared_view);
-        operation.set_page_setup(&page_setup());
-        let error = Rc::new(RefCell::new(None::<String>));
-        let failed = error.clone();
-        operation.connect_failed(move |_, detail| {
-            *failed.borrow_mut() = Some(detail.to_string());
+        let options = crate::web::PrintOptions {
+            page: page_setup(),
+            #[cfg(windows)]
+            header_footer: options.header_footer,
+            #[cfg(windows)]
+            background: options.syntax_colors,
+            #[cfg(windows)]
+            title: print_title,
+        };
+        prepared_view.print(&parent, target, options, move |result| {
+            finish(&completed, result)
         });
-        let done = completed.clone();
-        operation.connect_finished(move |_| {
-            finish(&done, error.borrow_mut().take().map_or(Ok(()), Err));
-        });
-        match destination {
-            Destination::Dialog => {
-                if operation.run_dialog(Some(&parent)) == webkit6::PrintOperationResponse::Cancel {
-                    finish(
-                        &completed,
-                        Err(lang
-                            .text("Drucken abgebrochen.", "Printing cancelled.")
-                            .into()),
-                    );
-                }
-            }
-            #[cfg(debug_assertions)]
-            Destination::Pdf(path) => {
-                let settings = gtk::PrintSettings::new();
-                settings.set_printer("Print to File");
-                let uri = gio::File::for_path(path).uri();
-                settings.set("output-uri", Some(&uri));
-                settings.set("output-file-format", Some("pdf"));
-                operation.set_print_settings(&settings);
-                operation.print();
-            }
-        }
     });
     glib::timeout_add_local_once(Duration::from_secs(15), move || {
         // Nach Beginn des nativen Dialogs bzw. Druckauftrags besitzt WebKit dessen Lebensdauer.
@@ -1269,6 +1378,8 @@ enum Target {
     Visible,
     Source,
     Markdown,
+    #[cfg(windows)]
+    WebPdf,
 }
 fn report(ui: &std::rc::Weak<Ui>, doc: &std::rc::Weak<Document>, result: Result<(), String>) {
     let (Some(ui), Some(doc)) = (ui.upgrade(), doc.upgrade()) else {
@@ -1409,9 +1520,14 @@ fn prepare(
             return;
         }
     }
-    let rich_visible = matches!(target, Target::Visible) && held.is_some();
+    #[cfg(windows)]
+    let pdf = matches!(target, Target::WebPdf);
+    #[cfg(unix)]
+    let pdf = false;
+    let rich_visible = (matches!(target, Target::Visible) || pdf) && held.is_some();
     let preview = doc.markdown.borrow().clone().filter(|v| v.visible.get());
     if rich_visible
+        || pdf
         || matches!(target, Target::Markdown)
         || (matches!(target, Target::Visible) && preview.is_some())
     {
@@ -1444,20 +1560,37 @@ fn prepare(
             };
             (preview.view.clone(), Some(token), None, Some(preview))
         };
-        run_web(
-            &ui.window,
-            WebInput {
-                view,
-                preview,
-                rich,
-                token,
-                doc,
-            },
-            ui.lang,
-            Destination::Dialog,
-            owner,
-            done,
-        );
+        let input = WebInput {
+            view,
+            preview,
+            rich,
+            token,
+            doc,
+        };
+        #[cfg(windows)]
+        if pdf {
+            let dialog = gtk::FileDialog::builder()
+                .title(ui.lang.text("Als PDF sichern", "Save as PDF"))
+                .initial_name(format!("{}.pdf", safe_title(&input.doc.name)))
+                .build();
+            let parent = ui.window.clone();
+            let lang = ui.lang;
+            let target = parent.clone();
+            dialog.save(Some(&parent), gio::Cancellable::NONE, move |result| {
+                if let Some(path) = result.ok().and_then(|file| file.path()).filter(|_| owner()) {
+                    run_web(&target, input, lang, Destination::Pdf(path), owner, done);
+                } else {
+                    if let Some(editor) = input.rich {
+                        editor.release();
+                    }
+                    done(Err(lang
+                        .text("PDF-Sicherung abgebrochen.", "PDF export cancelled.")
+                        .into()));
+                }
+            });
+            return;
+        }
+        run_web(&ui.window, input, ui.lang, Destination::Dialog, owner, done);
         return;
     }
     if let Some(editor) = held {
@@ -1547,6 +1680,22 @@ pub fn menu(ui: &Rc<Ui>) -> gtk::MenuButton {
             popover.popdown();
             if let Some(ui) = weak.upgrade() {
                 request(&ui, target);
+            }
+        });
+        contents.append(&item);
+    }
+    #[cfg(windows)]
+    {
+        let item = gtk::Button::with_label(
+            ui.lang
+                .text("Markdown als PDF sichern …", "Save Markdown as PDF …"),
+        );
+        let weak = Rc::downgrade(ui);
+        let popup = popover.clone();
+        item.connect_clicked(move |_| {
+            popup.popdown();
+            if let Some(ui) = weak.upgrade() {
+                request(&ui, Target::WebPdf);
             }
         });
         contents.append(&item);

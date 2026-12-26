@@ -223,6 +223,8 @@ func fileLoadKeepsScratchAndRestoresItAfterFailure() async {
         .canonicalFileURL
     var result: Bool?
 
+    var warnings: [Workspace.Warning] = []
+    workspace.warningHandler = { warnings.append($0) }
     workspace.loadFile(at: missing) { result = $0 }
     // Während des Ladens: Lade-Platzhalter aktiv, Start-Tab bleibt daneben
     // stehen, kein Willkommens-Platzhalter sichtbar.
@@ -233,6 +235,7 @@ func fileLoadKeepsScratchAndRestoresItAfterFailure() async {
     #expect(await waitUntil { result != nil })
 
     #expect(result == false)
+    #expect(warnings == [.loadFailed(missing)])
     #expect(workspace.projectURL == nil)
     #expect(workspace.tabs.count == 1)
     #expect(workspace.tabs[0].isPristineScratch)

@@ -1,14 +1,25 @@
 //! Gespeicherte Definitionen und begrenzte Vorschauen; keine Dokumentdateien schreiben.
+pub mod comparison_preferences;
 mod engine;
 mod model;
+mod path_storage;
 pub mod patterns;
-pub mod comparison_preferences;
 pub mod recent_projects;
 pub mod search_history;
 pub mod search_locations;
 mod snippet;
 pub mod store;
 mod store_file;
+
+/// Standardverzeichnis der privaten Sammlungen für den Windows-Host.
+#[cfg(windows)]
+pub fn default_config_root() -> Result<std::path::PathBuf, Error> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .map(|root| root.join("Fastra"))
+        .ok_or_else(|| Error::Invalid("LOCALAPPDATA".into()))
+}
 mod unicode;
 pub use engine::{preview, preview_with_locale, Preview, StepPreview};
 pub use model::{

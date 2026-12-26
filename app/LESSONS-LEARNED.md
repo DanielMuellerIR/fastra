@@ -161,7 +161,7 @@ Fatal error: Loading sourcekitdInProc.framework/Versions/A/sourcekitdInProc fail
 
 Das `sourcekitdInProc.framework` existiert sowohl in CommandLineTools (`/Library/Developer/CommandLineTools/usr/lib/`) als auch in Xcode (`/Applications/Xcode.app/.../XcodeDefault.xctoolchain/usr/lib/`). `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` allein und auch `--disable-sandbox` reichen nicht — das prebuilt Binary findet das Framework über `@rpath` nicht.
 
-**Workaround:** Lokal die `plugins: [.plugin(name: "SwiftLint", …)]`-Blöcke und die `SwiftLintPlugin`-Dependency aus den `Package.swift`-Dateien im `.build/checkouts/`-Ordner herauskommentieren. Das Build-Skript `build.sh` macht das automatisch via `perl -i -0pe`-Patches und re-applied sie nach jedem `swift package update`.
+**Workaround:** Lokal die `plugins: [.plugin(name: "SwiftLint", …)]`-Blöcke und die `SwiftLintPlugin`-Dependency aus den `Package.swift`-Dateien im `.build/checkouts/`-Ordner herauskommentieren. Das Build-Skript `build.sh` macht das automatisch via `perl -i -0pe`-Patches und re-applied sie nach jedem `swift package update`. Für kalte Checkouts bleibt der Pin `swiftlintplugin` in `app/Package.resolved` bewusst eingecheckt und wird beim ersten `swift package resolve --disable-automatic-resolution` vor den Patches geprüft; warme Neuauflösungen gegen gepatchte Manifeste dürfen diesen Pin nicht aus `Package.resolved` entfernen.
 
 ### F.3 CodeEditSymbols vergisst seine eigenen Resources
 

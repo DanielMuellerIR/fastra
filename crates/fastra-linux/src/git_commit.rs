@@ -113,19 +113,20 @@ impl State {
                 .upgrade()
                 .is_some_and(|u| self.owner.borrow().as_ref().is_some_and(|o| o.current(&u)))
     }
+    fn message_is_blank(&self) -> bool {
+        let buffer = self.message.buffer();
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), true)
+            .trim()
+            .is_empty()
+    }
     fn controls(&self) {
         let busy = self.job.get().is_some();
         let ready = !busy && self.owned() && self.loaded.borrow().is_some();
         self.reload.set_sensitive(!busy);
         self.message.set_editable(ready);
-        let message = self.message.buffer();
-        self.prepare.set_sensitive(
-            ready
-                && !message
-                    .text(&message.start_iter(), &message.end_iter(), true)
-                    .trim()
-                    .is_empty(),
-        );
+        self.prepare
+            .set_sensitive(ready && !self.message_is_blank());
         self.approved
             .set_sensitive(ready && self.preview.borrow().is_some());
         self.start
@@ -181,6 +182,11 @@ impl State {
         };
         let owner = git_fetch::Owner::capture(&ui);
         if !owner.current(&ui) {
+            self.status.set_text(self.lang().text(
+                "Commit-Vorbereitung nicht möglich, solange ein anderer Vorgang läuft.",
+                "Commit preparation is unavailable while another operation is running.",
+            ));
+            self.controls();
             return;
         }
         *self.owner.borrow_mut() = Some(owner);
@@ -498,10 +504,18 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, path: PathBuf) -> Rc<State> {
     s.message.buffer().connect_changed(move |_| {
         if let Some(s) = weak.upgrade() {
             if !s.changing.get() {
-                s.invalidate(s.lang().text(
-                    "Nachricht geändert. Neue Vorschau und Bestätigung erforderlich.",
-                    "Message changed. Prepare and approve a new preview.",
-                ));
+                let hint = if s.message_is_blank() {
+                    s.lang().text(
+                        "Bitte eine Commit-Nachricht eingeben.",
+                        "Please enter a commit message.",
+                    )
+                } else {
+                    s.lang().text(
+                        "Nachricht geändert. Neue Vorschau und Bestätigung erforderlich.",
+                        "Message changed. Prepare and approve a new preview.",
+                    )
+                };
+                s.invalidate(hint);
             }
         }
     });
@@ -568,13 +582,17 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, path: PathBuf) -> Rc<State> {
         all.push(Rc::downgrade(&s));
     });
     support::hold(&window, s.clone(), |s| s.cancellation.borrow().cancel());
+    s.controls();
+    // Nur den Startfokus festlegen. Das asynchrone Laden darf eine
+    // zwischenzeitliche Auswahl im Repository-Feld nicht verdrängen.
+    gtk::prelude::GtkWindowExt::set_focus(&window, Some(&s.message));
     window.present();
     s.load();
     s
 }
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>) {
     gui_test::run(ui);
 }

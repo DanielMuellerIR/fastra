@@ -45,9 +45,13 @@ pub(super) fn loaded(state: &Rc<State>, windows: Vec<store::Window>) {
         begin(state, &app);
     }
 }
-fn create(state: &State, app: &gtk::Application) -> Rc<Ui> {
+fn create(
+    state: &State,
+    app: &gtk::Application,
+    initial: Option<crate::desktop_open::InitialDocument>,
+) -> Rc<Ui> {
     let factory = state.boot.factory.borrow().clone().unwrap();
-    let ui = factory(app);
+    let ui = factory(app, initial);
     if let Some(error) = state.error.borrow().as_ref() {
         ui.status.set_text(&format!(
             "{}: {error}",
@@ -78,7 +82,7 @@ fn begin(state: &Rc<State>, app: &gtk::Application) {
         // darf dem Nutzer nicht plötzlich ein neues Vorderfenster aufziehen.
         let records: Vec<_> = state.boot.windows.borrow_mut().drain(..).collect();
         for record in records {
-            let ui = create(state, app);
+            let ui = create(state, app, None);
             let pristine = ui.active().map(|doc| Rc::downgrade(&doc));
             if let Some(project) = record.project.as_ref() {
                 crate::project_view::open_path(&ui, store::path(project));
@@ -105,11 +109,11 @@ fn begin(state: &Rc<State>, app: &gtk::Application) {
                 open_after_restore(state, app, files);
                 return;
             }
-            let ui = create(state, app);
+            let ui = create(state, app, None);
             crate::desktop_open::open_files(&ui, &files);
             continue;
         }
-        create(state, app);
+        create(state, app, None);
     }
 }
 fn open_after_restore(state: &Rc<State>, app: &gtk::Application, files: Vec<gio::File>) {
@@ -125,7 +129,7 @@ fn open_after_restore(state: &Rc<State>, app: &gtk::Application, files: Vec<gio:
         files,
         state.boot.startup_loads.clone(),
         move || current.boot.generation.get() == generation,
-        move || create(&owner, &window_app),
+        move |initial| create(&owner, &window_app, initial),
         move || {
             state.boot.routing_open.set(false);
             begin(&state, &app);

@@ -4,7 +4,6 @@ use fastra_process as process;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{Read, Write},
-    path::Path,
     sync::{mpsc, OnceLock},
     time::Duration,
 };
@@ -69,7 +68,10 @@ fn request(job: &Job) -> Result<Vec<Region>, Failure> {
     let output = process::run_with_input_in(
         process::Domain::Isolated,
         &executable,
-        Path::new("/"),
+        #[cfg(unix)]
+        std::path::Path::new("/"),
+        #[cfg(windows)]
+        executable.parent().ok_or(Failure::Unavailable)?,
         &[SWITCH.into()],
         &input,
         process::Policy {
@@ -87,15 +89,11 @@ fn request(job: &Job) -> Result<Vec<Region>, Failure> {
         _ => Failure::Unavailable,
     })?;
     if !output.success() {
-        return Err(
-            if output.signal.is_some_and(|signal| {
-                matches!(signal, libc::SIGXCPU | libc::SIGABRT | libc::SIGKILL)
-            }) {
-                Failure::Limit
-            } else {
-                Failure::Unavailable
-            },
-        );
+        return Err(if process_limit(&output) {
+            Failure::Limit
+        } else {
+            Failure::Unavailable
+        });
     }
     if job.cancel.is_cancelled() {
         return Err(Failure::Cancelled);
@@ -115,6 +113,25 @@ fn request(job: &Job) -> Result<Vec<Region>, Failure> {
     }
     Ok(regions)
 }
+#[cfg(unix)]
+fn process_limit(output: &process::Output) -> bool {
+    output
+        .signal
+        .is_some_and(|signal| matches!(signal, libc::SIGXCPU | libc::SIGABRT | libc::SIGKILL))
+}
+#[cfg(windows)]
+fn process_limit(output: &process::Output) -> bool {
+    output
+        .exit_code
+        .is_some_and(|code| matches!(code as u32, 0xc0000017 | 0xc000009a))
+}
+
+#[cfg(windows)]
+fn limits() -> bool {
+    crate::windows_native::worker_limits(768 * 1024 * 1024, 5)
+}
+
+#[cfg(unix)]
 fn limits() -> bool {
     let parent = unsafe { libc::getppid() };
     if parent <= 1

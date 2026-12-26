@@ -124,6 +124,23 @@ pub(super) fn bytes(bytes: &[u8]) -> String {
             .collect(),
     }
 }
+#[cfg(windows)]
+pub(super) fn find_program(name: &str) -> Option<PathBuf> {
+    if name == "git" {
+        return fastra_git::Git::from_system()
+            .ok()
+            .map(|git| git.executable().to_owned());
+    }
+    let program = if name.ends_with(".exe") {
+        name.to_owned()
+    } else {
+        format!("{name}.exe")
+    };
+    fastra_process::host::resolve_program(std::ffi::OsStr::new(&program))
+        .ok()
+        .flatten()
+}
+#[cfg(unix)]
 pub(super) fn find_program(name: &str) -> Option<PathBuf> {
     if fastra_process::host::is_active().unwrap_or(true) {
         return fastra_process::host::resolve_program(std::ffi::OsStr::new(name))
@@ -389,10 +406,16 @@ impl State {
                 if state.generation.get() != generation {
                     return;
                 }
-                state.no_repository.set(matches!(&result, Ok(ReadView::NoRepository(_))));
+                state
+                    .no_repository
+                    .set(matches!(&result, Ok(ReadView::NoRepository(_))));
                 state.update_read_buttons(false);
                 match result {
-                    Ok(ReadView::Snapshot { root, identity, text }) => {
+                    Ok(ReadView::Snapshot {
+                        root,
+                        identity,
+                        text,
+                    }) => {
                         state.repository_identity.set(Some(identity));
                         *state.repository_root.borrow_mut() = Some(root);
                         state.view.buffer().set_text(&text);
@@ -461,7 +484,10 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf) -> Rc<State> {
             ReadAction::StagedDiff,
             lang.text("Bereitgestellter Diff", "Staged diff"),
         ),
-        (ReadAction::WorkingDiff, lang.text("Arbeits-Diff", "Working diff")),
+        (
+            ReadAction::WorkingDiff,
+            lang.text("Arbeits-Diff", "Working diff"),
+        ),
     ]
     .map(|(action, title)| {
         let button = gtk::Button::with_label(title);
@@ -483,7 +509,7 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf) -> Rc<State> {
     root.append(&branches);
     let switch = gtk::Button::with_label(lang.text("Branch wechseln …", "Switch branch …"));
     root.append(&switch);
-    let commit=gtk::Button::with_label(lang.text("Commit erstellen …","Create commit …"));
+    let commit = gtk::Button::with_label(lang.text("Commit erstellen …", "Create commit …"));
     root.append(&commit);
     let status = label(lang.text(
         "Ordner wählen und eine Ansicht laden.",
@@ -538,7 +564,18 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf) -> Rc<State> {
             super::git_fetch::open(&ui, state.program.clone(), path);
         }
     });
-    let weak=Rc::downgrade(&state);let owner=Rc::downgrade(ui);pull.connect_clicked(move |_|{if let (Some(state),Some(ui))=(weak.upgrade(),owner.upgrade()){let path=state.raw_path.borrow().clone().unwrap_or_else(||PathBuf::from(state.path.text().as_str()));super::git_pull::open(&ui,state.program.clone(),path);}});
+    let weak = Rc::downgrade(&state);
+    let owner = Rc::downgrade(ui);
+    pull.connect_clicked(move |_| {
+        if let (Some(state), Some(ui)) = (weak.upgrade(), owner.upgrade()) {
+            let path = state
+                .raw_path
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(state.path.text().as_str()));
+            super::git_pull::open(&ui, state.program.clone(), path);
+        }
+    });
     let weak = Rc::downgrade(&state);
     let owner = Rc::downgrade(ui);
     push.connect_clicked(move |_| {
@@ -566,13 +603,27 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf) -> Rc<State> {
     let weak = Rc::downgrade(&state);
     let owner = Rc::downgrade(ui);
     switch.connect_clicked(move |_| {
-        if let (Some(state),Some(ui))=(weak.upgrade(),owner.upgrade()) {
-            let path=state.raw_path.borrow().clone().unwrap_or_else(||PathBuf::from(state.path.text().as_str()));
-            super::git_switch::open(&ui,state.program.clone(),path);
+        if let (Some(state), Some(ui)) = (weak.upgrade(), owner.upgrade()) {
+            let path = state
+                .raw_path
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(state.path.text().as_str()));
+            super::git_switch::open(&ui, state.program.clone(), path);
         }
     });
-    let weak=Rc::downgrade(&state);let owner=Rc::downgrade(ui);
-    commit.connect_clicked(move |_|{if let (Some(state),Some(ui))=(weak.upgrade(),owner.upgrade()) {let path=state.raw_path.borrow().clone().unwrap_or_else(||PathBuf::from(state.path.text().as_str()));super::git_commit::open(&ui,state.program.clone(),path);}});
+    let weak = Rc::downgrade(&state);
+    let owner = Rc::downgrade(ui);
+    commit.connect_clicked(move |_| {
+        if let (Some(state), Some(ui)) = (weak.upgrade(), owner.upgrade()) {
+            let path = state
+                .raw_path
+                .borrow()
+                .clone()
+                .unwrap_or_else(|| PathBuf::from(state.path.text().as_str()));
+            super::git_commit::open(&ui, state.program.clone(), path);
+        }
+    });
     let weak = Rc::downgrade(&state);
     super::git_fetch::observe(&window, move |root, identity| {
         if let Some(state) = weak.upgrade() {
@@ -961,16 +1012,20 @@ impl IndexState {
                                 match &change.kind {
                                     fastra_git::ChangeKind::RenameOrCopy { original, .. } =>
                                         format!(" ← {}", display_path(original.bytes())),
-                                    fastra_git::ChangeKind::UntrackedDirectory => s.lang.text(
-                                        "/ · Verzeichnis · nicht stagebar",
-                                        "/ · Directory · cannot be staged",
-                                    ).into(),
+                                    fastra_git::ChangeKind::UntrackedDirectory => s
+                                        .lang
+                                        .text(
+                                            "/ · Verzeichnis · nicht stagebar",
+                                            "/ · Directory · cannot be staged",
+                                        )
+                                        .into(),
                                     _ => String::new(),
                                 }
                             );
                             let check = gtk::CheckButton::with_label(&title);
                             check.set_sensitive(!matches!(
-                                change.kind, fastra_git::ChangeKind::UntrackedDirectory
+                                change.kind,
+                                fastra_git::ChangeKind::UntrackedDirectory
                             ));
                             check.set_tooltip_text(Some(&title));
                             if let Some(label) =
@@ -1447,7 +1502,7 @@ pub(super) fn balance_panes(panes: &gtk::Paned) {
     });
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn try_capture_x11(
     window: &impl IsA<gtk::Widget>,
     name: &str,
@@ -1555,7 +1610,7 @@ pub(super) fn test_size(window: &gtk::Window) {
         window.set_default_size(width, 760);
     }
 }
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>, mode: &str) {
     assert_eq!(
         std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(),
@@ -1570,7 +1625,7 @@ pub(super) fn selftest(ui: Rc<Ui>, mode: &str) {
         _ => panic!("unknown tool selftest"),
     }
 }
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 fn git_test(ui: Rc<Ui>) {
     let fixture = PathBuf::from(std::env::var_os("FASTRA_TOOL_FIXTURE").unwrap());
     let state = open(&ui, PathBuf::from("/usr/bin/git"));
@@ -1587,7 +1642,11 @@ fn git_test(ui: Rc<Ui>) {
             "Git tool timed out: {}",
             state.status.text()
         );
-        if state.buttons.iter().any(|(_, button)| !button.is_sensitive()) {
+        if state
+            .buttons
+            .iter()
+            .any(|(_, button)| !button.is_sensitive())
+        {
             return glib::ControlFlow::Continue;
         }
         let buffer = state.view.buffer();
@@ -1664,7 +1723,7 @@ pub(super) fn menu_test(ui: Rc<Ui>, menu: gtk::MenuButton, buttons: Vec<gtk::But
     });
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 fn index_test(ui: Rc<Ui>) {
     use std::os::unix::ffi::OsStringExt;
     let fixture = PathBuf::from(std::env::var_os("FASTRA_TOOL_FIXTURE").unwrap())
@@ -1922,7 +1981,9 @@ pub(super) fn test_keys(widget: &impl IsA<gtk::Widget>, keys: &[&str]) {
 }
 #[cfg(debug_assertions)]
 pub(super) fn test_input_completed(
-    widget: &impl IsA<gtk::Widget>, keys: &[&str], click: bool,
+    widget: &impl IsA<gtk::Widget>,
+    keys: &[&str],
+    click: bool,
 ) -> mpsc::Receiver<()> {
     native_input(widget, keys, u32::from(click), None, None, None)
 }
@@ -2013,7 +2074,32 @@ fn native_input(
         drag,
     )
 }
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, windows))]
+fn native_input_with_pointer(
+    _: &impl IsA<gtk::Widget>,
+    _: &[&str],
+    _: NativePointer,
+    _: Option<(f32, f32)>,
+    _: Option<String>,
+    _: Option<(i32, i32)>,
+) -> mpsc::Receiver<()> {
+    eprintln!("X11 input self-test requires a Linux display");
+    std::process::exit(2)
+}
+#[cfg(all(debug_assertions, windows))]
+pub(super) fn try_capture_x11(
+    window: &impl IsA<gtk::Widget>,
+    name: &str,
+    _: &RefCell<Option<mpsc::Receiver<bool>>>,
+) -> bool {
+    window
+        .as_ref()
+        .root()
+        .and_downcast::<gtk::Window>()
+        .is_some_and(|window| try_capture(&window, name))
+}
+
+#[cfg(all(debug_assertions, unix))]
 fn native_input_with_pointer(
     widget: &impl IsA<gtk::Widget>,
     keys: &[&str],

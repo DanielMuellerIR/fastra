@@ -414,7 +414,7 @@ final class DocumentFileLoads {
                 read.outcome?(.cancelled)
                 return
             }
-            NSSound.beep()
+            adapter.reportLoadFailure(at: read.url)
             adapter.discardPlaceholder(tabID: read.tabID, previousActiveTabID: read.previousActiveTabID)
             read.outcome?(.failed)
         }

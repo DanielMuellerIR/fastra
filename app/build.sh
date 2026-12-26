@@ -51,7 +51,7 @@ CHECKOUTS=".build/checkouts"
 # 1. Sources erst resolven, damit .build/checkouts/ existiert
 if [ ! -d "$CHECKOUTS/CodeEditSourceEditor" ]; then
   echo "→ Dependencies werden gelöst…"
-  DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun --toolchain XcodeDefault swift package resolve
+  DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun --toolchain XcodeDefault swift package resolve --disable-automatic-resolution
 fi
 
 # 2. Patch CodeEditSourceEditor — SwiftLint-Plugin entfernen

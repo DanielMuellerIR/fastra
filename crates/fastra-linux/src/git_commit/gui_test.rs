@@ -178,14 +178,50 @@ fn check(ui: Rc<Ui>, fixture: Fixture, text: fastra_document::TextDocument) {
             b.text(&b.start_iter(), &b.end_iter(), true).to_string()
         };
         let idle = || s.job.get().is_none();
+        // Ein nativer Mausklick kommt asynchron an. Vor der Verarbeitung
+        // ist der Dialog ebenfalls untätig, aber noch ohne Ergebnis.
+        let waiting_for_preview = || !idle() || (s.preview.borrow().is_none() && out().is_empty());
         match stage.get() {
             1 => {
                 if !idle() || s.loaded.borrow().is_none() {
                     return glib::ControlFlow::Continue;
                 }
+                assert!(s.message.has_focus());
+                s.load();
+                assert!(s.basis.grab_focus());
+                stage.set(100);
+            }
+            100 => {
+                if !idle() || s.loaded.borrow().is_none() {
+                    return glib::ControlFlow::Continue;
+                }
+                assert!(s.basis.has_focus());
+                for blank in [" \t\n", ""] {
+                    s.message.buffer().set_text(blank);
+                    assert!(!s.prepare.is_sensitive() && !s.start.is_sensitive());
+                    assert_eq!(
+                        s.status.text().as_str(),
+                        s.lang().text(
+                            "Bitte eine Commit-Nachricht eingeben.",
+                            "Please enter a commit message.",
+                        )
+                    );
+                }
+                // Erst nach dem nächsten Layout aufnehmen und klicken. Ein
+                // erneutes set_text bei jedem Versuch verwirft den Bildstand.
+                stage.set(101);
+            }
+            101 => {
+                if !support::try_capture(&s.window, "git-commit-empty") {
+                    return glib::ControlFlow::Continue;
+                }
                 s.message
                     .buffer()
                     .set_text("approved · Grüße 🚀\n\ncomplete body\n");
+                assert!(s.prepare.is_sensitive());
+                stage.set(102);
+            }
+            102 => {
                 if !support::try_capture(&s.window, "git-commit-loaded") {
                     return glib::ControlFlow::Continue;
                 }
@@ -193,7 +229,7 @@ fn check(ui: Rc<Ui>, fixture: Fixture, text: fastra_document::TextDocument) {
                 stage.set(2);
             }
             2 => {
-                if !idle() {
+                if waiting_for_preview() {
                     return glib::ControlFlow::Continue;
                 }
                 assert!(s.preview.borrow().is_some(), "{}", out());
@@ -219,11 +255,14 @@ fn check(ui: Rc<Ui>, fixture: Fixture, text: fastra_document::TextDocument) {
                 s.message
                     .buffer()
                     .set_text("approved · Grüße 🚀\n\ncomplete body\n");
+                stage.set(104);
+            }
+            104 => {
                 support::test_click(&s.prepare, &[]);
                 stage.set(4);
             }
             4 => {
-                if !idle() {
+                if waiting_for_preview() {
                     return glib::ControlFlow::Continue;
                 }
                 assert!(s.preview.borrow().is_some(), "{}", out());
@@ -270,7 +309,7 @@ fn check(ui: Rc<Ui>, fixture: Fixture, text: fastra_document::TextDocument) {
                 stage.set(9);
             }
             9 => {
-                if !idle() {
+                if waiting_for_preview() {
                     return glib::ControlFlow::Continue;
                 }
                 assert!(s.preview.borrow().is_some(), "{}", out());
@@ -313,7 +352,7 @@ fn check(ui: Rc<Ui>, fixture: Fixture, text: fastra_document::TextDocument) {
                 stage.set(13);
             }
             13 => {
-                if !idle() {
+                if waiting_for_preview() {
                     return glib::ControlFlow::Continue;
                 }
                 assert!(s.preview.borrow().is_some(), "{}", out());
@@ -400,11 +439,14 @@ fn check(ui: Rc<Ui>, fixture: Fixture, text: fastra_document::TextDocument) {
                 s.message
                     .buffer()
                     .set_text("hook must not change approved tree\n");
+                stage.set(117);
+            }
+            117 => {
                 support::test_click(&s.prepare, &[]);
                 stage.set(17);
             }
             17 => {
-                if !idle() {
+                if waiting_for_preview() {
                     return glib::ControlFlow::Continue;
                 }
                 assert!(s.preview.borrow().is_some(), "{}", out());
@@ -468,11 +510,14 @@ fn check(ui: Rc<Ui>, fixture: Fixture, text: fastra_document::TextDocument) {
                     return glib::ControlFlow::Continue;
                 }
                 s.message.buffer().set_text("cancel native hook\n");
+                stage.set(121);
+            }
+            121 => {
                 support::test_click(&s.prepare, &[]);
                 stage.set(21);
             }
             21 => {
-                if !idle() {
+                if waiting_for_preview() {
                     return glib::ControlFlow::Continue;
                 }
                 assert!(s.preview.borrow().is_some(), "{}", out());

@@ -86,7 +86,11 @@ pub(super) fn install(ui: &Rc<Ui>, doc: &Rc<Document>, row: &gtk::Box) {
     crate::chrome::tab_reorder::install_source(ui, doc, &handle, true);
 }
 
-pub(crate) fn content(ui: &Ui, doc: &Document, show_error: bool) -> Option<gtk::gdk::ContentProvider> {
+pub(crate) fn content(
+    ui: &Ui,
+    doc: &Document,
+    show_error: bool,
+) -> Option<gtk::gdk::ContentProvider> {
     let path = doc.disk_path()?;
     match file(&path) {
         Ok(file) => Some(gtk::gdk::ContentProvider::for_value(
@@ -108,7 +112,7 @@ pub(crate) fn content(ui: &Ui, doc: &Document, show_error: bool) -> Option<gtk::
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]

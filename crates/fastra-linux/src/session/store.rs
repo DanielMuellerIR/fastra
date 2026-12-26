@@ -1,16 +1,16 @@
 //! Private, atomare Sitzungsdateien; pro Fenster hält ein flock die lebende Sicherung exklusiv.
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::{
-    ffi::{CString, OsStr},
+    ffi::CString,
     fs::{self, File},
     io::{Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::{
-            ffi::{OsStrExt, OsStringExt},
-            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-        },
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
+};
+use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -70,6 +70,7 @@ pub enum Tab<'a> {
 pub struct Session {
     pub version: u32,
     pub active: usize,
+    #[cfg_attr(unix, serde(serialize_with = "archive_width"))]
     pub width: i32,
     pub height: i32,
     pub documents: Vec<Record>,
@@ -78,6 +79,60 @@ pub struct Session {
     #[serde(default)]
     pub recovery_journals: Vec<Vec<u8>>,
 }
+// Bis 1.243.86 verhindert schon ein einziges schmaleres Archiv das
+// Einlesen aller Sicherungen. Zusätzliche JSON-Felder sind ebenfalls verboten.
+#[cfg(unix)]
+const LEGACY_MIN_WIDTH: i32 = 760;
+#[cfg(unix)]
+const WIDTH_ATTRIBUTE: &std::ffi::CStr = c"user.fastra.window-width";
+
+#[cfg(unix)]
+fn archive_width<S: serde::Serializer>(width: &i32, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_i32((*width).max(LEGACY_MIN_WIDTH))
+}
+
+// Das optionale Attribut gehört zum selben Inode wie die atomar ersetzte
+// Sicherung. Ohne xattr-Unterstützung bleibt die kompatible Breite erhalten.
+#[cfg(unix)]
+fn store_width(file: &File, width: i32) {
+    if width < LEGACY_MIN_WIDTH {
+        let bytes = width.to_le_bytes();
+        // SAFETY: Dateideskriptor, Name und Puffer bleiben für den Aufruf gültig.
+        unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                WIDTH_ATTRIBUTE.as_ptr(),
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                0,
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+fn decode_session(file: &File, bytes: &[u8]) -> Result<Session, String> {
+    let mut session: Session = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    session.validate()?;
+    if session.width == LEGACY_MIN_WIDTH {
+        let mut bytes = [0; 4];
+        // SAFETY: Nur der angegebene Puffer wird während des Aufrufs beschrieben.
+        let count = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                WIDTH_ATTRIBUTE.as_ptr(),
+                bytes.as_mut_ptr().cast(),
+                bytes.len(),
+            )
+        };
+        let width = i32::from_le_bytes(bytes);
+        if count == 4 && (crate::MIN_WINDOW_WIDTH..LEGACY_MIN_WIDTH).contains(&width) {
+            session.width = width;
+        }
+    }
+    Ok(session)
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8] = b"0123456789abcdef";
     let mut result = String::with_capacity(bytes.len() * 2);
@@ -158,7 +213,7 @@ impl Session {
             || self.version == 1 && !self.read_only_sources.is_empty()
             || self.tab_count() > MAX_DOCS
             || (self.tab_count() > 0 && self.active >= self.tab_count())
-            || !(760..=4000).contains(&self.width)
+            || !(crate::MIN_WINDOW_WIDTH..=4000).contains(&self.width)
             || !(700..=2400).contains(&self.height)
         {
             return Err("Session schema/window limit".into());
@@ -205,7 +260,7 @@ impl Session {
             if let Some(path) = &record.path {
                 if path.len() > 4096
                     || path.contains(&0)
-                    || !Path::new(OsStr::from_bytes(path)).is_absolute()
+                    || !source_path(path).is_absolute()
                     || record.device.is_none()
                     || record.inode.is_none()
                 {
@@ -242,9 +297,17 @@ impl Session {
         Ok(())
     }
 }
+#[cfg(windows)]
+#[path = "store_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub use windows::{Directory, Lease};
+
+#[cfg(unix)]
 fn error() -> String {
     std::io::Error::last_os_error().to_string()
 }
+#[cfg(unix)]
 fn c_name(name: &str) -> Result<CString, String> {
     if name.len() > 128
         || !name
@@ -255,6 +318,7 @@ fn c_name(name: &str) -> Result<CString, String> {
     }
     CString::new(name).map_err(|e| e.to_string())
 }
+#[cfg(unix)]
 fn regular(file: &File) -> Result<(), String> {
     let m = file.metadata().map_err(|e| e.to_string())?;
     if !m.is_file()
@@ -266,11 +330,13 @@ fn regular(file: &File) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct Directory {
     file: File,
     path: PathBuf,
 }
+#[cfg(unix)]
 impl Directory {
     pub fn open(base: &Path) -> Result<Arc<Self>, String> {
         if !base.is_absolute() {
@@ -477,8 +543,7 @@ impl Directory {
             if bytes.len() > MAX_JSON {
                 return Err("Session JSON grew past limit".into());
             }
-            let session: Session = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-            session.validate()?;
+            let session = decode_session(&file, &bytes)?;
             if session.tab_count() == 0 && session.recovery_journals.is_empty() {
                 lease.remove()?;
                 continue;
@@ -490,12 +555,14 @@ impl Directory {
         Ok(archives)
     }
 }
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct Lease {
     directory: Arc<Directory>,
     pub name: String,
     _file: File,
 }
+#[cfg(unix)]
 impl Lease {
     fn bound(&self) -> Result<(), String> {
         self.directory.bound()?;
@@ -543,8 +610,7 @@ impl Lease {
         if bytes.len() > MAX_JSON {
             return Err("Session JSON grew past limit".into());
         }
-        let session: Session = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-        session.validate()?;
+        let session = decode_session(&file, &bytes)?;
         self.bound()?;
         Ok(Some(session))
     }
@@ -561,6 +627,7 @@ impl Lease {
             .open_file(&temporary, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
         let result = (|| {
             file.write_all(&bytes).map_err(|e| e.to_string())?;
+            store_width(&file, session.width);
             file.sync_all().map_err(|e| e.to_string())?;
             self.bound()?;
             let from = c_name(&temporary)?;
@@ -616,13 +683,16 @@ pub struct Archive {
     pub session: Session,
 }
 pub fn source_path(bytes: &[u8]) -> PathBuf {
-    PathBuf::from(std::ffi::OsString::from_vec(bytes.to_owned()))
+    crate::platform::path(bytes)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::PermissionsExt,
+    };
     #[test]
     fn fresh_leases_never_adopt_existing_json_or_lock_names() {
         let root = tempfile::tempdir().unwrap();
@@ -704,6 +774,31 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(&directory.path).unwrap().count(), 0);
     }
+    #[test]
+    fn narrow_document_and_journal_archives_remain_readable_together() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = Directory::open(root.path()).unwrap();
+        for width in [380, 759, 900] {
+            let lease = directory.create().unwrap();
+            let mut session = sample();
+            session.width = width;
+            if width == 759 {
+                session.documents.clear();
+                session.recovery_journals = vec![b"/local/.fastra-transaction-test".to_vec()];
+            }
+            lease.write(&session).unwrap();
+            let bytes = fs::read(directory.path.join(&lease.name)).unwrap();
+            let legacy: Session = serde_json::from_slice(&bytes).unwrap();
+            assert!((760..=4000).contains(&legacy.width));
+            legacy.validate().unwrap();
+            assert_eq!(lease.read_optional().unwrap().unwrap().width, width);
+        }
+        let archives = directory.inactive().unwrap();
+        let mut widths: Vec<_> = archives.iter().map(|a| a.session.width).collect();
+        widths.sort_unstable();
+        assert_eq!(widths, [380, 759, 900]);
+    }
+
     #[test]
     fn journal_metadata_keeps_raw_paths_and_never_needs_editor_text() {
         let root = tempfile::tempdir().unwrap();

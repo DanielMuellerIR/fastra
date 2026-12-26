@@ -6,10 +6,9 @@ use std::{
 };
 static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub(super) fn button(root: &gtk::Widget, label: &str) -> Option<gtk::Button> {
-    if let Some(button) = root
-        .downcast_ref::<gtk::Button>()
-        .filter(|b| b.label().as_deref() == Some(label) || b.tooltip_text().as_deref() == Some(label))
-    {
+    if let Some(button) = root.downcast_ref::<gtk::Button>().filter(|b| {
+        b.label().as_deref() == Some(label) || b.tooltip_text().as_deref() == Some(label)
+    }) {
         return Some(button.clone());
     }
     let mut child = root.first_child();
@@ -38,10 +37,9 @@ fn check(root: &gtk::Widget, label: &str) -> Option<gtk::CheckButton> {
     None
 }
 pub(super) fn menu(root: &gtk::Widget, label: &str) -> Option<gtk::MenuButton> {
-    if let Some(item) = root
-        .downcast_ref::<gtk::MenuButton>()
-        .filter(|m| m.label().as_deref() == Some(label) || m.tooltip_text().as_deref() == Some(label))
-    {
+    if let Some(item) = root.downcast_ref::<gtk::MenuButton>().filter(|m| {
+        m.label().as_deref() == Some(label) || m.tooltip_text().as_deref() == Some(label)
+    }) {
         return Some(item.clone());
     }
     let mut child = root.first_child();
@@ -53,32 +51,47 @@ pub(super) fn menu(root: &gtk::Widget, label: &str) -> Option<gtk::MenuButton> {
     }
     None
 }
+#[cfg(unix)]
 pub(super) fn xid(widget: &impl IsA<gtk::Widget>) -> String {
     let native = widget.as_ref().native().unwrap();
     let surface = native.surface().unwrap();
-    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_surface_get_xid".as_ptr()) };
-    assert!(!symbol.is_null());
-    let getter: unsafe extern "C" fn(*mut std::ffi::c_void) -> libc::c_ulong =
-        unsafe { std::mem::transmute(symbol) };
-    unsafe { getter(surface.as_ptr().cast()) }.to_string()
+    crate::web::surface_handle(&surface).unwrap().to_string()
 }
+#[cfg(unix)]
 pub(super) fn input(widget: &impl IsA<gtk::Widget>, click: bool, keys: &[&str]) {
     let widget = widget.as_ref();
     if !widget.is_mapped() {
-        let mut parent=widget.parent();let mut menu=None;
-        while let Some(node)=parent {
-            parent=node.parent();
-            if let Some(popover)=node.downcast_ref::<gtk::Popover>() {
-                if let Some(button)=popover.parent().and_then(|p|p.downcast::<gtk::MenuButton>().ok()).filter(|b|b.is_mapped()) {menu=Some(button);break;}
+        let mut parent = widget.parent();
+        let mut menu = None;
+        while let Some(node) = parent {
+            parent = node.parent();
+            if let Some(popover) = node.downcast_ref::<gtk::Popover>() {
+                if let Some(button) = popover
+                    .parent()
+                    .and_then(|p| p.downcast::<gtk::MenuButton>().ok())
+                    .filter(|b| b.is_mapped())
+                {
+                    menu = Some(button);
+                    break;
+                }
             }
         }
-        if let Some(menu)=menu {
-            input(&menu,true,&[]);
-            let widget=widget.clone();let keys=keys.iter().map(|key|key.to_string()).collect::<Vec<_>>();
-            glib::timeout_add_local_once(Duration::from_millis(60),move|| {
-                assert!(widget.is_mapped(),"Nested Rich action must be visible after opening More");
-                input(&widget,click,&keys.iter().map(String::as_str).collect::<Vec<_>>());
-            });return;
+        if let Some(menu) = menu {
+            input(&menu, true, &[]);
+            let widget = widget.clone();
+            let keys = keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+            glib::timeout_add_local_once(Duration::from_millis(60), move || {
+                assert!(
+                    widget.is_mapped(),
+                    "Nested Rich action must be visible after opening More"
+                );
+                input(
+                    &widget,
+                    click,
+                    &keys.iter().map(String::as_str).collect::<Vec<_>>(),
+                );
+            });
+            return;
         }
     }
     let id = xid(widget);
@@ -128,12 +141,15 @@ fn js(editor: &Rc<RichEditor>, code: &str, reply: &Rc<RefCell<Option<Value>>>) {
     let reply = reply.clone();
     editor.evaluate(code, move |result| *reply.borrow_mut() = result);
 }
+#[cfg(unix)]
 pub(super) fn capture(
     window: &impl IsA<gtk::Widget>,
     name: &str,
     pending: &RefCell<Option<mpsc::Receiver<bool>>>,
 ) -> bool {
-    let Some(directory) = std::env::var_os("FASTRA_RICH_SCREENSHOTS").or_else(|| std::env::var_os("FASTRA_TOOL_SCREENSHOTS")) else {
+    let Some(directory) = std::env::var_os("FASTRA_RICH_SCREENSHOTS")
+        .or_else(|| std::env::var_os("FASTRA_TOOL_SCREENSHOTS"))
+    else {
         return true;
     };
     if pending.borrow().is_none() {
@@ -163,6 +179,31 @@ pub(super) fn capture(
         Err(_) => panic!("capture stopped"),
     }
 }
+#[cfg(windows)]
+pub(super) fn skip_x11() -> ! {
+    eprintln!("SKIP: This GUI self-test requires X11 input or capture.");
+    std::process::exit(2);
+}
+
+#[cfg(windows)]
+pub(super) fn input(_widget: &impl IsA<gtk::Widget>, _click: bool, _keys: &[&str]) {
+    skip_x11();
+}
+
+#[cfg(windows)]
+pub(super) fn capture(
+    _window: &impl IsA<gtk::Widget>,
+    _name: &str,
+    _pending: &RefCell<Option<mpsc::Receiver<bool>>>,
+) -> bool {
+    if std::env::var_os("FASTRA_RICH_SCREENSHOTS").is_some()
+        || std::env::var_os("FASTRA_TOOL_SCREENSHOTS").is_some()
+    {
+        skip_x11();
+    }
+    true
+}
+
 fn set_html(editor: &Rc<RichEditor>, html: &str) {
     editor
         .view
@@ -252,7 +293,8 @@ pub(super) fn run(a: Rc<Ui>) {
                     .set_active(true);
                 check(
                     bd.container.upcast_ref(),
-                    b.lang.text("Quelltextansicht teilen", "Split source editor"),
+                    b.lang
+                        .text("Quelltextansicht teilen", "Split source editor"),
                 )
                 .unwrap()
                 .set_active(true);
@@ -442,7 +484,9 @@ pub(super) fn run(a: Rc<Ui>) {
                 .unwrap()
                 .popover()
                 .unwrap();
-                if !popup.is_mapped() {return glib::ControlFlow::Continue;}
+                if !popup.is_mapped() {
+                    return glib::ControlFlow::Continue;
+                }
                 input(
                     &button(
                         popup.child().unwrap().upcast_ref(),
@@ -560,7 +604,8 @@ pub(super) fn run(a: Rc<Ui>) {
                 assert!(
                     check(
                         db.borrow().as_ref().unwrap().container.upcast_ref(),
-                        b.lang.text("Quelltextansicht teilen", "Split source editor")
+                        b.lang
+                            .text("Quelltextansicht teilen", "Split source editor")
                     )
                     .unwrap()
                     .is_active(),
@@ -622,8 +667,14 @@ pub(super) fn run(a: Rc<Ui>) {
                     return glib::ControlFlow::Continue;
                 };
                 let expected = scroll.get().min(value["max"].as_f64().unwrap());
-                assert!((value["y"].as_f64().unwrap() - expected).abs() < 1.0,
-                    "restored scroll {} expected {} (saved {}, max {})",value["y"],expected,scroll.get(),value["max"]);
+                assert!(
+                    (value["y"].as_f64().unwrap() - expected).abs() < 1.0,
+                    "restored scroll {} expected {} (saved {}, max {})",
+                    value["y"],
+                    expected,
+                    scroll.get(),
+                    value["max"]
+                );
                 assert_eq!(value["marked"], "Marked");
                 assert_eq!(value["bad"], "undefinedundefined");
                 assert_eq!(std::fs::read_to_string(&pb).unwrap(), *saved.borrow());
@@ -781,7 +832,9 @@ pub(super) fn run(a: Rc<Ui>) {
                     return glib::ControlFlow::Continue;
                 }
                 let page = b.tabs.current_page().unwrap();
-                let other = (0..b.tabs.n_pages()).find(|index| *index != page).expect("distinct tab for ABA");
+                let other = (0..b.tabs.n_pages())
+                    .find(|index| *index != page)
+                    .expect("distinct tab for ABA");
                 b.tabs.set_current_page(Some(other));
                 b.tabs.set_current_page(Some(page));
                 advance(25);
@@ -928,7 +981,9 @@ pub(super) fn run(a: Rc<Ui>) {
                 advance(35);
             }
             35 => {
-                if buffer_text(&db.borrow().as_ref().unwrap().buffer) != *before_cut.borrow() { return glib::ControlFlow::Continue; }
+                if buffer_text(&db.borrow().as_ref().unwrap().buffer) != *before_cut.borrow() {
+                    return glib::ControlFlow::Continue;
+                }
                 *saved.borrow_mut() = before_cut.borrow().clone();
                 crate::git_view::test_keys(&b.window, &["ctrl+s"]);
                 advance(36);

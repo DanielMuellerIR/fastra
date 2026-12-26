@@ -20,6 +20,13 @@ fn actual_foundation_provider_contracts() {
     let cases: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/swift-go-to-target.json")).unwrap();
     assert_eq!(cases.len(), 620);
+    // Ein absoluter Windows-Pfad braucht auch für das virtuelle Fixture ein Laufwerk.
+    let root = if cfg!(windows) {
+        "C:/fixture"
+    } else {
+        "/fixture"
+    };
+    let fixture = Path::new(root);
     let files = [
         "Project/Sources/Methods/Ziel Methode.4dm",
         "Project/Sources/Classes/Kunde.4dm",
@@ -28,14 +35,11 @@ fn actual_foundation_provider_contracts() {
         "docs/space#name.md",
         "docs/malformed%ZZ.md",
     ]
-    .map(|s| Path::new("/fixture").join(s));
-    let dirs = ["Project/Sources", "Sources"].map(|s| Path::new("/fixture").join(s));
+    .map(|s| fixture.join(s));
+    let dirs = ["Project/Sources", "Sources"].map(|s| fixture.join(s));
     for case in cases {
         let input = &case["input"];
-        let source = input["source"]
-            .as_str()
-            .unwrap()
-            .replace("$ROOT", "/fixture");
+        let source = input["source"].as_str().unwrap().replace("$ROOT", root);
         let offset = input["location"].as_u64().unwrap_or(0) as usize;
         let cancel = Cancellation::default();
         let expected = &case["expected"];
@@ -51,9 +55,7 @@ fn actual_foundation_provider_contracts() {
                 range(heading_range(&source, input["anchor"].as_str().unwrap(), &cancel).unwrap())
             }
             _ => {
-                let document = input["document"]
-                    .as_str()
-                    .map(|s| Path::new("/fixture").join(s));
+                let document = input["document"].as_str().map(|s| fixture.join(s));
                 let action = resolve(
                     Context {
                         source: &source,
@@ -64,10 +66,7 @@ fn actual_foundation_provider_contracts() {
                             Format::Markdown
                         },
                         document: document.as_deref(),
-                        project: input["project"]
-                            .as_bool()
-                            .unwrap()
-                            .then_some(Path::new("/fixture")),
+                        project: input["project"].as_bool().unwrap().then_some(fixture),
                     },
                     |p| dirs.iter().any(|v| v == p),
                     |p| files.iter().find(|v| v == &p).cloned(),
@@ -78,7 +77,12 @@ fn actual_foundation_provider_contracts() {
                     None => Value::Null,
                     Some(Action::Jump(r)) => json!({"range":[r.location,r.length]}),
                     Some(Action::OpenFile(p)) => {
-                        json!({"file":p.to_str().unwrap().replace("/fixture","$ROOT")})
+                        let relative = expected["file"]
+                            .as_str()
+                            .and_then(|path| path.strip_prefix("$ROOT/"))
+                            .unwrap_or_else(|| panic!("unexpected file action: {p:?}, {input}"));
+                        assert_eq!(p, fixture.join(relative), "{input}");
+                        expected.clone()
                     }
                     // Foundation bewahrt zusätzlich die kanonische URI. Deren Plattformprüfung
                     // erfolgt an der nativen Grenze; hier bleibt das unveränderte Linkziel geprüft.

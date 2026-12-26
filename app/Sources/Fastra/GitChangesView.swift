@@ -32,6 +32,8 @@ struct GitChangesView: View {
     /// Mehrfachauswahl per Shift-/Cmd-Klick. Die testbare Auswahllogik liegt
     /// in `GitChangesSelection`.
     @State private var selection = GitChangesSelection()
+    @State private var showMissingMessage = false
+    @FocusState private var commitMessageFocused: Bool
     /// Aufklappzustand getrennt nach Index und Working Tree. Gleichnamige
     /// Ordner in beiden Abschnitten sollen unabhängig inspiziert werden.
     @State private var expandedStagedFolders: Set<String> = []
@@ -330,6 +332,13 @@ struct GitChangesView: View {
             case .commit:
                 TextField("Nachricht (⌘Enter committet)",
                           text: $workspace.commitMessage, axis: .vertical)
+                    .focused($commitMessageFocused)
+                    .onChange(of: workspace.commitMessage) {
+                        if !workspace.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            showMissingMessage = false
+                        }
+                    }
+                    .onDisappear { showMissingMessage = false }
                     .textFieldStyle(.plain)
                     .fastraFont(.small)
                     .lineLimit(1...4)
@@ -343,10 +352,23 @@ struct GitChangesView: View {
                             )
                     )
 
+                if showMissingMessage {
+                    Label("Bitte eine Commit-Nachricht eingeben.", systemImage: "exclamationmark.circle")
+                        .fastraFont(.small)
+                        .foregroundColor(Theme.gitModified)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(SelfTestMarker(id: "gitMissingCommitMessage"))
+                }
+
                 primaryButton(title: L10n.string("Commit"),
                               systemImage: "checkmark") {
-                    workspace.gitCommit(message: workspace.commitMessage)
+                    workspace.gitCommit(message: workspace.commitMessage) {
+                        showMissingMessage = true
+                        commitMessageFocused = true
+                    }
                 }
+                .background(SelfTestMarker(id: "gitPrimaryCommit"))
                 .keyboardShortcut(.return, modifiers: .command)
                 // fastraHelp statt .help: Der Tooltip muss den Knopf auch
                 // erklären, solange er wegen eines laufenden Git-Vorgangs

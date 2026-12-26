@@ -1,9 +1,9 @@
 //! Vergleichsoptionen, Spaltenteilung und Dateiverlauf teilen die bestehende private Byteablage.
+use crate::path_storage::{decode_path, encode_path, valid_absolute};
 use crate::{store_file::PrivateStore, Error};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
 };
 const MAX_BYTES: usize = 2 * 1024 * 1024;
@@ -44,7 +44,7 @@ impl Settings {
             || value
                 .recent
                 .iter()
-                .any(|path| !valid_path(path) || !unique.insert(path))
+                .any(|path| !valid_absolute(path) || !unique.insert(path))
         {
             return Err(Error::Invalid("comparison preferences".into()));
         }
@@ -52,14 +52,8 @@ impl Settings {
         Ok(value)
     }
     pub fn recent_files(&self) -> Vec<PathBuf> {
-        self.recent
-            .iter()
-            .map(|raw| std::ffi::OsString::from_vec(raw.clone()).into())
-            .collect()
+        self.recent.iter().map(|raw| decode_path(&raw)).collect()
     }
-}
-fn valid_path(path: &[u8]) -> bool {
-    path.first() == Some(&b'/') && path.len() <= 4096 && !path.contains(&0)
 }
 pub enum Change {
     SplitRatio(u16),
@@ -88,7 +82,7 @@ impl Store {
         mut observed: impl FnMut(),
     ) -> Result<Settings, Error> {
         if let Change::Opened(path) | Change::Remove(path) = change {
-            if !valid_path(path.as_os_str().as_bytes()) {
+            if !valid_absolute(encode_path(path).as_ref()) {
                 return Err(Error::Invalid("recent file path".into()));
             }
         }
@@ -105,17 +99,19 @@ impl Store {
                         .ok_or_else(|| Error::Invalid("comparison option".into()))? = *value
                 }
                 Change::Opened(path) => {
-                    let raw = path.as_os_str().as_bytes();
-                    if !valid_path(raw) {
+                    let raw = encode_path(path);
+                    if !valid_absolute(raw.as_ref()) {
                         return Err(Error::Invalid("recent file path".into()));
                     }
-                    settings.recent.retain(|other| other != raw);
+                    settings
+                        .recent
+                        .retain(|other| other.as_slice() != raw.as_ref());
                     settings.recent.insert(0, raw.into());
                     settings.recent.truncate(MAX_RECENT);
                 }
                 Change::Remove(path) => settings
                     .recent
-                    .retain(|other| other != path.as_os_str().as_bytes()),
+                    .retain(|other| other != encode_path(path).as_ref()),
             }
             let bytes = serde_json::to_vec(&settings)?;
             Settings::decode(Some(&bytes))?;
@@ -131,7 +127,7 @@ impl Store {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]

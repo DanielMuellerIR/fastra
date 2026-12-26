@@ -67,14 +67,13 @@ fn prepare(
         escape(name),
     );
     let mut remaining = html.as_str();
+    let marker = format!("src=\"{}", super::IMAGES);
     while let Some((before, after)) = remaining.split_once("<img ") {
         cancel
             .check()
             .map_err(|_| lang.text("Abgebrochen.", "Cancelled.").to_owned())?;
         let (tag, tail) = after.split_once('>').ok_or_else(unresolved)?;
-        let (prefix, rest) = tag
-            .split_once("src=\"fastra-preview://image/")
-            .ok_or_else(unresolved)?;
+        let (prefix, rest) = tag.split_once(marker.as_str()).ok_or_else(unresolved)?;
         let (token, suffix) = rest.split_once('"').ok_or_else(unresolved)?;
         let resource = images.get(token).ok_or_else(unresolved)?;
         let encoded_size = resource.bytes.len().div_ceil(3) * 4;
@@ -104,6 +103,137 @@ fn prepare(
             .map(|image| (image.path, image.identity))
             .collect(),
     })
+}
+
+#[cfg(windows)]
+pub(crate) struct PdfExport {
+    pub destination: PathBuf,
+    sources: Vec<(PathBuf, Option<fastra_io::FileIdentity>)>,
+    lang: Language,
+    target: Option<fastra_io::save_target::Target>,
+}
+
+#[cfg(windows)]
+impl PdfExport {
+    pub(crate) fn new(
+        destination: PathBuf,
+        sources: Vec<(PathBuf, Option<fastra_io::FileIdentity>)>,
+        lang: Language,
+    ) -> Self {
+        Self {
+            destination,
+            sources,
+            lang,
+            target: None,
+        }
+    }
+
+    pub(crate) fn bind(mut self) -> std::io::Result<Self> {
+        let cancel = fastra_core::Cancellation::default();
+        self.target = Some(
+            fastra_io::save_target::Target::capture(&self.destination, &cancel)
+                .map_err(|error| self.publish_error(error))?,
+        );
+        for (path, identity) in &mut self.sources {
+            if identity.is_none() {
+                *identity = Self::identity(path)?;
+            }
+        }
+        self.check()?;
+        Ok(self)
+    }
+
+    fn identity(path: &Path) -> std::io::Result<Option<fastra_io::FileIdentity>> {
+        use crate::windows_native::files;
+        use std::io;
+
+        match files::open(path, false) {
+            Ok(file) => Ok(Some(fastra_io::file_identity(&file)?)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn target(&self) -> std::io::Result<&fastra_io::save_target::Target> {
+        self.target
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("PDF target was not bound"))
+    }
+
+    pub(crate) fn publish_error(&self, error: fastra_io::Error) -> std::io::Error {
+        use std::io;
+        match error {
+            fastra_io::Error::Stale
+                if self
+                    .target
+                    .as_ref()
+                    .is_some_and(|target| target.existing().is_none())
+                    && std::fs::symlink_metadata(&self.destination).is_ok() =>
+            {
+                io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    self.lang.text(
+                        "Das gewählte PDF-Ziel ist inzwischen belegt.",
+                        "The selected PDF destination is now occupied.",
+                    ),
+                )
+            }
+            fastra_io::Error::Stale => io::Error::other(self.lang.text(
+                "Das gewählte PDF-Ziel hat sich geändert. Bitte wähle es erneut.",
+                "The selected PDF destination changed. Select it again.",
+            )),
+            fastra_io::Error::Limit => io::Error::other(self.lang.text(
+                "Eine vorhandene PDF-Datei kann nur ersetzt werden, wenn beide Dateien höchstens 32 MiB groß sind. Wähle einen neuen Dateinamen.",
+                "An existing PDF can only be replaced if both files are at most 32 MiB. Choose a new filename.",
+            )),
+            fastra_io::Error::Io(error) => error,
+            error => io::Error::other(error),
+        }
+    }
+
+    pub(crate) fn check(&self) -> std::io::Result<()> {
+        use crate::windows_native::files;
+        use std::{ffi::OsStr, io, os::windows::ffi::OsStrExt};
+        use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
+
+        let resolve_parent = |path: &Path| {
+            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            Ok::<_, io::Error>(files::path(&files::open(parent, true)?)?.join(name))
+        };
+        let equal = |a: &OsStr, b: &OsStr| {
+            let a: Vec<_> = a.encode_wide().collect();
+            let b: Vec<_> = b.encode_wide().collect();
+            unsafe {
+                CompareStringOrdinal(a.as_ptr(), a.len() as i32, b.as_ptr(), b.len() as i32, 1)
+                    == CSTR_EQUAL
+            }
+        };
+
+        // Die sichere Öffnung prüft den vollständigen Pfad vor der Auflösung.
+        let target_id = Self::identity(&self.destination)?;
+        let target = resolve_parent(&self.destination)?;
+        for (source, saved_id) in &self.sources {
+            let current_id = Self::identity(source)?;
+            let same_path = equal(source.as_os_str(), self.destination.as_os_str())
+                || match resolve_parent(source) {
+                    Ok(path) => equal(path.as_os_str(), target.as_os_str()),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                    Err(error) => return Err(error),
+                };
+            if same_path
+                || target_id.is_some_and(|id| Some(id) == *saved_id || Some(id) == current_id)
+            {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, self.lang.text(
+                    "Der PDF-Export darf weder Markdown-Quelle noch verwendete Bilder überschreiben.",
+                    "The PDF export must not overwrite the Markdown source or any of its images.",
+                )));
+            }
+        }
+        self.target()?
+            .verify(&fastra_core::Cancellation::default())
+            .map_err(|error| self.publish_error(error))
+    }
 }
 
 pub(crate) fn present(ui: &Rc<Ui>) {

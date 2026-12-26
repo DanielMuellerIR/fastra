@@ -1,8 +1,8 @@
 //! Appweite Auswahl wie NSApp.appearance; verändert keine Desktop-Einstellungen.
 use super::*;
 use gtk::gio;
-mod controls;
 mod choice;
+mod controls;
 mod store;
 mod web;
 use store::Mode;
@@ -40,9 +40,26 @@ impl State {
     fn apply(&self) {
         if !self.applying.replace(true) {
             if let Some(settings) = self.settings.borrow().upgrade() {
+                #[cfg(unix)]
                 match self.mode.get().explicit() {
-                    Some(dark) => settings.set_gtk_application_prefer_dark_theme(dark),
+                    Some(dark) => set_preferred_dark(&settings, dark),
                     None => settings.reset_property("gtk-application-prefer-dark-theme"),
+                }
+                #[cfg(windows)]
+                set_preferred_dark(
+                    &settings,
+                    self.mode
+                        .get()
+                        .explicit()
+                        .or_else(crate::windows_native::system_dark)
+                        .unwrap_or(false),
+                );
+                #[cfg(windows)]
+                if let Some(app) = self.app.borrow().upgrade() {
+                    let dark = dark(&settings);
+                    for window in app.windows() {
+                        crate::windows_native::title_theme(&window, dark);
+                    }
                 }
             }
             self.applying.set(false);
@@ -140,10 +157,41 @@ impl State {
 pub(crate) fn explicit() -> Option<bool> {
     state().mode.get().explicit()
 }
+fn dark_theme_override(theme: &str) -> bool {
+    let theme = theme.to_ascii_lowercase();
+    theme.ends_with(":dark") || theme.ends_with("-dark")
+}
+#[cfg(windows)]
+pub(crate) const COLOR_PROPERTY: &str = "gtk-interface-color-scheme";
+#[cfg(unix)]
+pub(crate) const COLOR_PROPERTY: &str = "gtk-application-prefer-dark-theme";
+
+pub(crate) fn set_preferred_dark(settings: &gtk::Settings, dark: bool) {
+    #[cfg(unix)]
+    settings.set_gtk_application_prefer_dark_theme(dark);
+    #[cfg(windows)]
+    settings.set_gtk_interface_color_scheme(if dark {
+        gtk::InterfaceColorScheme::Dark
+    } else {
+        gtk::InterfaceColorScheme::Light
+    });
+}
+
+pub(crate) fn prefers_dark(settings: &gtk::Settings) -> bool {
+    #[cfg(windows)]
+    {
+        settings.gtk_interface_color_scheme() == gtk::InterfaceColorScheme::Dark
+    }
+    #[cfg(unix)]
+    {
+        settings.is_gtk_application_prefer_dark_theme()
+    }
+}
+
 pub(crate) fn dark(settings: &gtk::Settings) -> bool {
     explicit().unwrap_or_else(|| {
-        settings.is_gtk_application_prefer_dark_theme()
-            || std::env::var("GTK_THEME").is_ok_and(|theme| theme.ends_with(":dark"))
+        prefers_dark(settings)
+            || std::env::var("GTK_THEME").is_ok_and(|theme| dark_theme_override(&theme))
             || settings
                 .gtk_theme_name()
                 .is_some_and(|name| name.to_lowercase().contains("dark"))
@@ -153,6 +201,13 @@ pub(crate) fn watch(callback: impl Fn() -> bool + 'static) {
     state().watchers.borrow_mut().push(Rc::new(callback));
 }
 pub(crate) fn install(app: &gtk::Application) {
+    #[cfg(windows)]
+    app.connect_window_added(|_, window| {
+        window.connect_realize(|window| {
+            let settings = window.settings();
+            crate::windows_native::title_theme(window, dark(&settings));
+        });
+    });
     let state = state();
     *state.app.borrow_mut() = app.downgrade();
     let owner = state.clone();
@@ -161,7 +216,7 @@ pub(crate) fn install(app: &gtk::Application) {
             return;
         };
         *owner.settings.borrow_mut() = settings.downgrade();
-        for property in ["gtk-theme-name", "gtk-application-prefer-dark-theme"] {
+        for property in ["gtk-theme-name", COLOR_PROPERTY] {
             let weak = Rc::downgrade(&owner);
             settings.connect_notify_local(Some(property), move |_, _| {
                 if let Some(state) = weak.upgrade().filter(|state| !state.applying.get()) {
@@ -170,6 +225,24 @@ pub(crate) fn install(app: &gtk::Application) {
             });
         }
         owner.apply();
+        #[cfg(windows)]
+        {
+            let mut last = crate::windows_native::system_dark();
+            let weak = Rc::downgrade(&owner);
+            glib::timeout_add_local(std::time::Duration::from_secs(2), move || {
+                let Some(state) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                let current = crate::windows_native::system_dark();
+                if current != last {
+                    last = current;
+                    if state.mode.get().explicit().is_none() {
+                        state.apply();
+                    }
+                }
+                glib::ControlFlow::Continue
+            });
+        }
     });
     state.load();
 }
@@ -200,4 +273,32 @@ pub(crate) fn run_selftest(ui: Rc<Ui>) {
     selftest::run(ui);
 }
 
-pub(super) fn resize_controls(window: &gtk::Window) { controls::resize(window); }
+pub(super) fn resize_controls(window: &gtk::Window) {
+    controls::resize(window);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dark_theme_override;
+
+    #[test]
+    fn gtk_theme_dark_variants_are_case_insensitive() {
+        for theme in [
+            "Adwaita:dark",
+            "Adwaita:DARK",
+            "Adwaita-dark",
+            "Adwaita-DaRk",
+        ] {
+            assert!(dark_theme_override(theme), "{theme}");
+        }
+        for theme in [
+            "",
+            "Adwaita",
+            "Adwaita:light",
+            "DarkAdwaita",
+            "Adwaita-dark:light",
+        ] {
+            assert!(!dark_theme_override(theme), "{theme}");
+        }
+    }
+}

@@ -595,11 +595,15 @@ impl RecoveryFile {
     pub fn original_bytes(&self) -> &[u8] {
         &self.original
     }
+    pub fn has_original_bytes(&self) -> bool {
+        true
+    }
 }
 #[derive(Debug)]
 pub struct RecoveryPreview {
     journal: [u64; 2],
     phase: Phase,
+    cleanup_only: bool,
     intent: Fingerprint,
     targets: Vec<Fingerprint>,
     files: Vec<RecoveryFile>,
@@ -610,6 +614,15 @@ impl RecoveryPreview {
     }
     pub fn phase(&self) -> Phase {
         self.phase
+    }
+    pub fn cleanup_only(&self) -> bool {
+        self.cleanup_only
+    }
+    pub fn can_restore(&self) -> bool {
+        self.phase != Phase::Undone && !self.cleanup_only
+    }
+    pub fn can_cleanup(&self) -> bool {
+        self.phase == Phase::Undone || self.cleanup_only
     }
 }
 
@@ -1340,6 +1353,7 @@ impl Transaction {
         let preview = RecoveryPreview {
             journal: self.journal.identity,
             phase: self.manifest.phase,
+            cleanup_only: false,
             intent,
             targets,
             files,

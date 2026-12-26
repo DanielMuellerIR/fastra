@@ -1,5 +1,9 @@
 #include "regex-syntax/runtime/include/tree_sitter/api.h"
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <time.h>
+#endif
 
 typedef bool (*Emit)(void *, int32_t, const char *, uint32_t, uint32_t, bool);
 typedef bool (*Cancelled)(void *);
@@ -14,9 +18,21 @@ struct Parse {
     void *context;
 };
 static uint64_t now(void) {
+#ifdef _WIN32
+    LARGE_INTEGER counter, frequency;
+    if (!QueryPerformanceFrequency(&frequency) || !QueryPerformanceCounter(&counter)) {
+        return UINT64_MAX;
+    }
+    uint64_t ticks = (uint64_t)counter.QuadPart;
+    uint64_t ticks_per_second = (uint64_t)frequency.QuadPart;
+    // Ganze Sekunden getrennt umrechnen, damit lange Laufzeiten das Produkt nicht überlaufen lassen.
+    return (ticks / ticks_per_second) * 1000000000
+         + (ticks % ticks_per_second) * 1000000000 / ticks_per_second;
+#else
     struct timespec value;
     if (clock_gettime(CLOCK_MONOTONIC, &value) != 0) return UINT64_MAX;
     return (uint64_t)value.tv_sec * 1000000000 + (uint64_t)value.tv_nsec;
+#endif
 }
 static const char *read_text(void *payload, uint32_t byte, TSPoint point, uint32_t *length) {
     (void)point;

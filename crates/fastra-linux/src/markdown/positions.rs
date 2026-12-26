@@ -20,7 +20,9 @@ impl<'a> Markers<'a> {
             table_head: false,
         }
     }
-    pub(super) fn line_at(&self, byte: usize) -> usize { self.lines.partition_point(|start| *start <= byte).max(1) }
+    pub(super) fn line_at(&self, byte: usize) -> usize {
+        self.lines.partition_point(|start| *start <= byte).max(1)
+    }
     pub fn record(&mut self, event: &Event<'_>, byte: usize) {
         let line = self.line_at(byte);
         let name = match event {
@@ -125,7 +127,8 @@ impl Binding {
         (preview.visible.get()
             && preview.view.is_mapped()
             && ui.window.is_visible()
-            && doc.has_source_text() && !doc.is_rich_active()
+            && doc.has_source_text()
+            && !doc.is_rich_active()
             && !doc.close_pending.get()
             && !ui.close_committed.get()
             && ui.active().is_some_and(|active| Rc::ptr_eq(&active, &doc))
@@ -196,9 +199,7 @@ pub(super) fn ready(preview: &Rc<MarkdownView>) {
         "document.documentElement.dataset.fastraPositionEpoch={};window.fastraCancelSourceReveal?.();",
         serde_json::json!(preview.positions.epoch())
     );
-    preview
-        .view
-        .evaluate_javascript(&code, None, None, None::<&gio::Cancellable>, |_| {});
+    preview.view.evaluate(&code);
 }
 pub(crate) fn install(doc: &Rc<Document>, view: &sourceview5::View) {
     let pointer = gtk::GestureClick::builder()
@@ -220,7 +221,9 @@ pub(crate) fn install(doc: &Rc<Document>, view: &sourceview5::View) {
         else {
             return;
         };
-        if !ui.active().is_some_and(|active| Rc::ptr_eq(&active, &doc)) || !doc.has_source_text() || doc.is_rich_active()
+        if !ui.active().is_some_and(|active| Rc::ptr_eq(&active, &doc))
+            || !doc.has_source_text()
+            || doc.is_rich_active()
         {
             return;
         }
@@ -278,13 +281,7 @@ pub(crate) fn install(doc: &Rc<Document>, view: &sourceview5::View) {
                     .input
                     .set(preview.positions.input.get().wrapping_add(1));
                 if preview.positions.reveal.take().is_some() {
-                    preview.view.evaluate_javascript(
-                        "window.fastraCancelSourceReveal?.()",
-                        None,
-                        None,
-                        None::<&gio::Cancellable>,
-                        |_| {},
-                    );
+                    preview.view.evaluate("window.fastraCancelSourceReveal?.()");
                 }
             }
         }
@@ -312,22 +309,15 @@ pub(super) fn apply_reveal(preview: &Rc<MarkdownView>) {
         serde_json::json!(preview.positions.epoch())
     );
     let weak = Rc::downgrade(preview);
-    preview.view.call_async_javascript_function(
-        &code,
-        None,
-        None,
-        None,
-        None::<&gio::Cancellable>,
-        move |result| {
-            if let Some(preview) = weak.upgrade() {
-                if preview.positions.navigation.get() == generation
-                    && result.is_ok_and(|value| value.is_boolean())
-                {
-                    preview.positions.reveal.set(None);
-                }
+    preview.view.evaluate_async(&code, move |result| {
+        if let Some(preview) = weak.upgrade() {
+            if preview.positions.navigation.get() == generation
+                && result.is_ok_and(|value| value.is_boolean())
+            {
+                preview.positions.reveal.set(None);
             }
-        },
-    );
+        }
+    });
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -368,7 +358,9 @@ pub(super) fn message(preview: &Rc<MarkdownView>, value: serde_json::Value) {
         .iter()
         .map(|r| r.selection_generation())
         .collect();
-    let Some(target)=crate::source_panes::capture(&doc) else {return};
+    let Some(target) = crate::source_panes::capture(&doc) else {
+        return;
+    };
     let source = buffer_text(&doc.buffer);
     let weak = Rc::downgrade(preview);
     git_view::background(
@@ -415,8 +407,8 @@ pub(super) fn message(preview: &Rc<MarkdownView>, value: serde_json::Value) {
             {
                 return;
             }
-            let Ok(destination)=result else {return};
-            let view=target.view;
+            let Ok(destination) = result else { return };
+            let view = target.view;
             if doc.folded.borrow().is_some() {
                 if let Some(button) = preview.positions.unfold.upgrade() {
                     button.emit_clicked();
@@ -425,7 +417,9 @@ pub(super) fn message(preview: &Rc<MarkdownView>, value: serde_json::Value) {
             for rect in doc.rectangles.borrow().iter() {
                 rect.clear();
             }
-            let mut at=target.buffer.iter_at_offset(destination.character_offset as i32);
+            let mut at = target
+                .buffer
+                .iter_at_offset(destination.character_offset as i32);
             target.buffer.place_cursor(&at);
             view.scroll_to_iter(&mut at, 0.15, true, 0., 0.5);
             view.grab_focus();
@@ -499,7 +493,10 @@ mod tests {
                 );
             }
             assert!(!result.html.contains("<p data-srcline=\"999\""));
-            assert!(result.warnings > 0, "forged raw source markers are rejected");
+            assert!(
+                result.warnings > 0,
+                "forged raw source markers are rejected"
+            );
         }
     }
     #[test]

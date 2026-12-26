@@ -1,6 +1,6 @@
 use super::*;
+use crate::web::ViewExt as _;
 use std::time::Instant;
-use webkit6::prelude::*;
 pub(super) fn find<T: IsA<gtk::Widget> + glib::object::ObjectType>(
     root: &gtk::Widget,
     label: &str,
@@ -359,7 +359,7 @@ pub(crate) fn run(ui: Rc<Ui>) {
                         .rich
                         .borrow()
                         .as_ref()
-                        .is_some_and(|editor| editor.view.is_loading())
+                        .is_some_and(|editor| editor.view.is_document_loading())
                 {
                     return glib::ControlFlow::Continue;
                 }

@@ -8,15 +8,29 @@ pub struct Target {
     existing: Option<Snapshot>,
 }
 impl Target {
+    pub const MAX_BYTES: usize = MAX_BYTES;
+
     pub fn capture(path: &Path, cancel: &Cancellation) -> Result<Self> {
         cancel.check()?;
         crate::check_runtime_path(path)?;
-        let parent = Arc::new(Directory::open(path.parent().ok_or(Error::InvalidPath)?)?);
-        parent.supported()?;
-        let name = path.file_name().ok_or(Error::InvalidPath)?.to_owned();
+        #[cfg(target_os = "linux")]
+        let (parent, name) = {
+            let parent = Directory::open(path.parent().ok_or(Error::InvalidPath)?)?;
+            parent.supported()?;
+            (parent, path.file_name().ok_or(Error::InvalidPath)?.to_owned())
+        };
+        #[cfg(windows)]
+        let (parent, name) = Directory::split(path)?;
+        let parent = Arc::new(parent);
         let existing = match parent.regular(&name) {
             Ok(file) => {
+                #[cfg(target_os = "linux")]
                 let (bytes, fingerprint) = read_file(file, cancel, MAX_BYTES)?;
+                #[cfg(windows)]
+                let (bytes, fingerprint) = {
+                    fs::verify_component(&file, &name)?;
+                    read_file(&file, cancel, MAX_BYTES, true)?
+                };
                 Some(Snapshot {
                     parent: parent.binding(),
                     name: name.clone(),
@@ -24,7 +38,10 @@ impl Target {
                     fingerprint,
                 })
             }
+            #[cfg(target_os = "linux")]
             Err(Error::Io(error)) if error.raw_os_error() == Some(libc::ENOENT) => None,
+            #[cfg(windows)]
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
         };
         parent.bound()?;
@@ -59,6 +76,19 @@ impl Target {
         if let Some(snapshot) = &self.existing {
             return snapshot.verify_in(&self.parent, cancel);
         }
+        self.verify_absent()
+    }
+
+    #[cfg(windows)]
+    fn verify_absent(&self) -> Result<()> {
+        if self.parent.exists(&self.name)? {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verify_absent(&self) -> Result<()> {
         let name = name(&self.name)?;
         let mut metadata: libc::stat = unsafe { std::mem::zeroed() };
         if unsafe {
@@ -131,7 +161,7 @@ impl Target {
         })
     }
 }
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "save_target/tests.rs"]
 mod tests;
 
@@ -148,12 +178,13 @@ pub struct PublishFailure {
     pub journal: Option<PathBuf>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 type RaceHook = Box<dyn FnMut(&str, &Path)>;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 thread_local! {static RACE:std::cell::RefCell<Option<RaceHook>>=const{std::cell::RefCell::new(None)};}
+#[cfg(target_os = "linux")]
 pub(super) fn checkpoint(phase: &str, path: &Path) {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     RACE.with(|hook| {
         let callback = hook.borrow_mut().take();
         if let Some(mut callback) = callback {
@@ -161,6 +192,6 @@ pub(super) fn checkpoint(phase: &str, path: &Path) {
             *hook.borrow_mut() = Some(callback);
         }
     });
-    #[cfg(not(test))]
+    #[cfg(not(all(test, target_os = "linux")))]
     let _ = (phase, path);
 }

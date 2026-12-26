@@ -141,9 +141,7 @@ fn html_contains_local_img(raw: &str) -> bool {
                         }
                     } else {
                         let val_start = i;
-                        while i < bytes.len()
-                            && !bytes[i].is_ascii_whitespace()
-                            && bytes[i] != b'>'
+                        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>'
                         {
                             i += 1;
                         }
@@ -249,7 +247,7 @@ pub(crate) fn prepare_source_markdown_assets(
     let mut copied = BTreeMap::new();
     let mut ref_picture = Vec::new();
     for reference in &refs {
-        let key = resolve(&reference.url, base.as_deref())?;
+        let key = resolve(&reference.url, base.as_deref(), &cancel.core())?;
         let index = if let Some(index) = copied.get(&key) {
             *index
         } else {
@@ -304,11 +302,16 @@ pub(crate) fn prepare_source_markdown_assets(
     if source.len() > fastra_document::EDITABLE_BYTES {
         return Err("Markdown result exceeds its limit".into());
     }
-    Ok(Some(SourcePrepared { plan, snippet: source }))
+    Ok(Some(SourcePrepared {
+        plan,
+        snippet: source,
+    }))
 }
 
 pub(crate) fn references(source: &str) -> Result<Vec<Reference>, String> {
-    let mut parser = crate::markdown::syntax::events(source, &Cancellation::default()).map_err(|_| "Markdown image analysis limit")?.into_iter();
+    let mut parser = crate::markdown::syntax::events(source, &Cancellation::default())
+        .map_err(|_| "Markdown image analysis limit")?
+        .into_iter();
     let mut output = Vec::new();
     let mut count = 0;
     while let Some((event, range, _)) = parser.next() {
@@ -356,7 +359,16 @@ fn normalized(path: &Path) -> Result<PathBuf, String> {
     let mut output = PathBuf::new();
     for component in path.components() {
         match component {
-            std::path::Component::RootDir => output.push("/"),
+            #[cfg(windows)]
+            std::path::Component::Prefix(prefix)
+                if matches!(
+                    prefix.kind(),
+                    std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
+                ) =>
+            {
+                output.push(prefix.as_os_str());
+            }
+            std::path::Component::RootDir => output.push(component.as_os_str()),
             std::path::Component::Normal(value) => output.push(value),
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
@@ -367,20 +379,19 @@ fn normalized(path: &Path) -> Result<PathBuf, String> {
             _ => return Err("Invalid image path".into()),
         }
     }
-    Ok(output)
+    Ok(fastra_io::normalize_local_path(output))
 }
-pub(crate) fn resolve(raw: &str, base: Option<&Path>) -> Result<PathBuf, String> {
-    let path = crate::markdown::decode_path(raw)?;
-    if path.is_absolute() {
-        normalized(&path)
-    } else {
-        normalized(
-            &base
-                .and_then(Path::parent)
-                .ok_or("Image package has no source location")?
-                .join(path),
-        )
+fn resolve(raw: &str, base: Option<&Path>, cancel: &Cancellation) -> Result<PathBuf, String> {
+    cancel.check().map_err(|e| e.to_string())?;
+    let path = crate::markdown::image_path(crate::markdown::decode_path(raw)?, base)?;
+    #[cfg(windows)]
+    if path
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        return fastra_io::resolve_local_path(&path, cancel).map_err(|e| e.to_string());
     }
+    normalized(&path)
 }
 struct BatchBudget {
     bytes: usize,
@@ -493,13 +504,17 @@ fn prepare_with_budget(
             for path in paths {
                 if let Some(extension) = images::extension(&path) {
                     let (remaining_bytes, _) = budget.next()?;
-                    let canonical = path.canonicalize().map_err(|e| e.to_string())?;
-                    let snapshot = fastra_io::Snapshot::read_bounded(
-                        &canonical,
-                        remaining_bytes,
-                        &cancel.core(),
-                    )
-                    .map_err(|e| e.to_string())?;
+                    #[cfg(windows)]
+                    use fastra_io::ReadSnapshot as Snapshot;
+                    #[cfg(unix)]
+                    use fastra_io::Snapshot;
+
+                    #[cfg(unix)]
+                    let local = path.canonicalize().map_err(|e| e.to_string())?;
+                    #[cfg(windows)]
+                    let local = &path;
+                    let snapshot = Snapshot::read_bounded(&local, remaining_bytes, &cancel.core())
+                        .map_err(|e| e.to_string())?;
                     let name = path
                         .file_stem()
                         .and_then(|v| v.to_str())
@@ -512,16 +527,15 @@ fn prepare_with_budget(
                         cancel,
                         &mut budget,
                     )?;
-                    let after = fastra_io::Snapshot::read_bounded(
-                        &canonical,
-                        remaining_bytes,
-                        &cancel.core(),
-                    )
-                    .map_err(|e| e.to_string())?;
-                    if path.canonicalize().map_err(|e| e.to_string())? != canonical
-                        || snapshot.binding_digest().map_err(|e| e.to_string())?
-                            != after.binding_digest().map_err(|e| e.to_string())?
-                    {
+                    let after = Snapshot::read_bounded(&local, remaining_bytes, &cancel.core())
+                        .map_err(|e| e.to_string())?;
+                    #[cfg(unix)]
+                    let unchanged = path.canonicalize().map_err(|e| e.to_string())? == local
+                        && snapshot.binding_digest().map_err(|e| e.to_string())?
+                            == after.binding_digest().map_err(|e| e.to_string())?;
+                    #[cfg(windows)]
+                    let unchanged = snapshot.same_source(&after);
+                    if !unchanged {
                         return Err("Source image changed during preparation".into());
                     }
                     pictures.push(prepared);
@@ -552,7 +566,7 @@ fn prepare_with_budget(
             let mut copied = BTreeMap::new();
             let mut used = BTreeSet::new();
             for reference in &refs {
-                let key = resolve(&reference.url, base.as_deref())?;
+                let key = resolve(&reference.url, base.as_deref(), &cancel.core())?;
                 used.insert(key.clone());
                 let index = if let Some(index) = copied.get(&key) {
                     *index
@@ -650,6 +664,8 @@ fn prepare_with_budget(
             images::Image {
                 source: registered.clone(),
                 version: images::version(&registered.path, &p.bytes),
+                #[cfg(windows)]
+                identity: None,
                 original: p.bytes.clone(),
                 displayed: p.bytes.clone(),
                 mime: match p.extension {
@@ -681,12 +697,25 @@ mod tests {
     use super::*;
     #[test]
     fn source_markdown_image_refs_detects_local_images_without_blocking_links_or_html() {
-        assert!(!source_markdown_has_local_images("Siehe [Guide](docs/guide.md) und ![Web](https://example.com/a.png)").unwrap());
-        assert!(!source_markdown_has_local_images("<table><tr><td><img src=\"https://example.com/a.png\"></td></tr></table>").unwrap());
+        assert!(!source_markdown_has_local_images(
+            "Siehe [Guide](docs/guide.md) und ![Web](https://example.com/a.png)"
+        )
+        .unwrap());
+        assert!(!source_markdown_has_local_images(
+            "<table><tr><td><img src=\"https://example.com/a.png\"></td></tr></table>"
+        )
+        .unwrap());
         assert!(source_markdown_has_local_images("<img src=\"images/lokal.png\">").is_err());
-        assert!(source_markdown_has_local_images("<img alt=\"src\" src=\"images/lokal.png\">").is_err());
-        assert!(!source_markdown_has_local_images("<img alt=\"src=lokal.png\" src=\"https://example.com/a.png\">").unwrap());
-        assert!(!source_markdown_has_local_images("<!-- <img src=\"images/lokal.png\"> -->").unwrap());
+        assert!(
+            source_markdown_has_local_images("<img alt=\"src\" src=\"images/lokal.png\">").is_err()
+        );
+        assert!(!source_markdown_has_local_images(
+            "<img alt=\"src=lokal.png\" src=\"https://example.com/a.png\">"
+        )
+        .unwrap());
+        assert!(
+            !source_markdown_has_local_images("<!-- <img src=\"images/lokal.png\"> -->").unwrap()
+        );
         let refs = source_markdown_image_refs("Text ![Foto](images/foto.png \"Titel\")").unwrap();
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].url, "images/foto.png");
@@ -777,22 +806,45 @@ mod tests {
         assert_eq!(parsed[0].alt, "a[b]\\c");
         assert_eq!(parsed[0].title, "title\"\\");
     }
+    #[cfg(unix)]
     #[test]
     fn package_locations_are_lexical_and_never_grant_implicit_file_authority() {
         assert_eq!(
             resolve(
                 "../images/a%23b.png",
-                Some(Path::new("/project/docs/main.md"))
+                Some(Path::new("/project/docs/main.md")),
+                &Cancellation::default()
             )
             .unwrap(),
             PathBuf::from("/project/images/a#b.png")
         );
         assert!(resolve(
             "https://example.invalid/a.png",
-            Some(Path::new("/project/main.md"))
+            Some(Path::new("/project/main.md")),
+            &Cancellation::default()
         )
         .is_err());
-        assert!(resolve("images/a.png", None).is_err());
+        assert!(resolve("images/a.png", None, &Cancellation::default()).is_err());
         assert!(references("<img src='/private/a.png'>").is_err());
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn rich_package_resolves_parent_images_with_a_checked_base() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let root = fastra_io::canonicalize_local(dir.path()).unwrap();
+    std::fs::create_dir(root.join("docs")).unwrap();
+    let base = root.join("docs/main.md");
+    let cancel = Cancellation::default();
+    assert_eq!(
+        resolve("../images/a%23b.png", Some(&base), &cancel).unwrap(),
+        root.join("images/a#b.png")
+    );
+    assert!(resolve(
+        "../images/a%23b.png",
+        Some(Path::new(r"C:\main.md")),
+        &cancel
+    )
+    .is_err());
 }

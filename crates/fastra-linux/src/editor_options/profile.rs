@@ -154,7 +154,11 @@ pub(super) fn pending() -> bool {
     WRITING.with(Cell::get) || WRITES.with(|q| !q.borrow().is_empty())
 }
 pub(super) fn guide_status() -> (bool, bool, Option<String>) {
-    (WRITING.with(Cell::get), pending(), WRITE_ERROR.with(|slot| slot.borrow().clone()))
+    (
+        WRITING.with(Cell::get),
+        pending(),
+        WRITE_ERROR.with(|slot| slot.borrow().clone()),
+    )
 }
 pub(super) fn retry() {
     next_write();
@@ -305,7 +309,11 @@ pub(super) fn install(state: &Rc<Options>) {
 }
 impl Options {
     fn format_key(&self) -> String {
-        if self.doc.upgrade().is_some_and(|doc| doc.comparison.borrow().is_some()) {
+        if self
+            .doc
+            .upgrade()
+            .is_some_and(|doc| doc.comparison.borrow().is_some())
+        {
             return "file-comparison".into();
         }
         self.doc
@@ -340,8 +348,12 @@ impl Options {
                 });
             }
         }
-        if let Some(enabled)=profile.wrap {
-            if let Some(doc)=self.doc.upgrade(){if let Some(comparison)=doc.comparison.borrow().as_ref(){comparison.set_wrap(enabled);}}
+        if let Some(enabled) = profile.wrap {
+            if let Some(doc) = self.doc.upgrade() {
+                if let Some(comparison) = doc.comparison.borrow().as_ref() {
+                    comparison.set_wrap(enabled);
+                }
+            }
         }
         if let Some(w) = self.wrap_widget.borrow().as_ref().and_then(|w| w.upgrade()) {
             if let Some(v) = profile.wrap {
@@ -599,17 +611,15 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(
-            set(
-                root.path(),
-                "rust",
-                &Patch {
-                    indent: Some(0),
-                    ..Patch::default()
-                }
-            )
-            .is_err()
-        );
+        assert!(set(
+            root.path(),
+            "rust",
+            &Patch {
+                indent: Some(0),
+                ..Patch::default()
+            }
+        )
+        .is_err());
         assert_eq!(get(root.path(), "rust").unwrap().tab, Some(8));
     }
     #[test]
@@ -656,6 +666,7 @@ mod tests {
             assert_eq!(get(root.path(), key).unwrap().wrap, Some(wrap));
         }
     }
+    #[cfg(unix)]
     #[test]
     fn unsafe_profile_does_not_overwrite_its_target_or_language_choices() {
         use std::os::unix::fs::symlink;
@@ -664,17 +675,15 @@ mod tests {
         let target = root.path().join("target");
         std::fs::write(&target, b"keep").unwrap();
         symlink(&target, root.path().join("fastra-editor/profiles.json")).unwrap();
-        assert!(
-            set(
-                root.path(),
-                "rust",
-                &Patch {
-                    tab: Some(8),
-                    ..Patch::default()
-                }
-            )
-            .is_err()
-        );
+        assert!(set(
+            root.path(),
+            "rust",
+            &Patch {
+                tab: Some(8),
+                ..Patch::default()
+            }
+        )
+        .is_err());
         assert_eq!(std::fs::read(target).unwrap(), b"keep");
         assert_eq!(
             store::get(root.path(), std::path::Path::new("/legacy"))
@@ -744,16 +753,14 @@ mod guide_tests {
         );
         let before = std::fs::read(root.path().join("fastra-editor/profiles.json")).unwrap();
         for column in [0, 19, 501, u32::MAX] {
-            assert!(
-                set_guide(
-                    root.path(),
-                    &Guide {
-                        column: Some(column),
-                        visible: None
-                    }
-                )
-                .is_err()
-            );
+            assert!(set_guide(
+                root.path(),
+                &Guide {
+                    column: Some(column),
+                    visible: None
+                }
+            )
+            .is_err());
         }
         assert_eq!(
             std::fs::read(root.path().join("fastra-editor/profiles.json")).unwrap(),

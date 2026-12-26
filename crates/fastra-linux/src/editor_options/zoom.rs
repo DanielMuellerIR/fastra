@@ -1,7 +1,7 @@
 //! Getrennte, globale Vergrößerung wie auf dem Mac; Dokumentinhalte bleiben unberührt.
 use super::*;
+use crate::web::ViewExt as _;
 use gtk::gio;
-use webkit6::prelude::*;
 mod controls;
 mod keys;
 mod store;
@@ -190,17 +190,14 @@ pub(crate) fn stylesheet() -> String {
         13. * scale(true)
     )
 }
-pub(crate) fn install_web(view: &webkit6::WebView) {
-    if let Some(settings) = webkit6::prelude::WebViewExt::settings(view) {
-        settings.set_zoom_text_only(true);
-    }
-    view.set_zoom_level(scale(true));
+pub(crate) fn install_web(view: &crate::web::View) {
+    view.set_text_zoom(scale(true));
     let weak = view.downgrade();
     watch(move || {
         let Some(view) = weak.upgrade() else {
             return false;
         };
-        view.set_zoom_level(scale(true));
+        view.set_text_zoom(scale(true));
         true
     });
 }

@@ -2,11 +2,17 @@
 use crate::{commit::*, *};
 use std::{
     io::{Read, Write},
-    os::unix::process::CommandExt,
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
-    process::{Command, Stdio},
-    sync::atomic::{AtomicI32, Ordering},
     time::Duration,
+};
+#[cfg(unix)]
+use std::{
+    os::unix::ffi::OsStrExt,
+    process::{Command, Stdio},
+};
+#[cfg(target_os = "linux")]
+use std::{
+    os::unix::process::CommandExt,
+    sync::atomic::{AtomicI32, Ordering},
 };
 #[cfg(target_os = "linux")]
 static EXPECTED_PARENT: AtomicI32 = AtomicI32::new(0);
@@ -60,7 +66,7 @@ fn arm_helper() -> Result<(), Error> {
     }
     Ok(())
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn arm_helper() -> Result<(), Error> {
     Err(Error::InvalidInput(
         "commit helper parent-loss ownership requires Linux",
@@ -70,13 +76,14 @@ fn diagnostic(e: Error) -> i32 {
     eprintln!("Fastra commit validation refused: {e}");
     1
 }
+#[cfg(unix)]
 fn original(
     ctx: &Context,
     name: &std::ffi::OsStr,
     native: &[OsString],
     input: Option<&[u8]>,
 ) -> Result<i32, Error> {
-    let target = path(&ctx.original).join(name);
+    let target = path(&ctx.original)?.join(name);
     let meta = match fs::metadata(&target) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
@@ -86,7 +93,7 @@ fn original(
         return Ok(0);
     }
     let mut cmd = Command::new(&target);
-    cmd.current_dir(path(&ctx.roots[0]))
+    cmd.current_dir(path(&ctx.roots[0])?)
         .args(native)
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
@@ -136,7 +143,81 @@ fn original(
     let status = child.wait().map_err(io)?;
     Ok(status.code().unwrap_or(1))
 }
+#[cfg(windows)]
+fn original(
+    ctx: &Context,
+    name: &std::ffi::OsStr,
+    native: &[OsString],
+    input: Option<&[u8]>,
+) -> Result<i32, Error> {
+    let hooks = path(&ctx.original)?;
+    let Some(name) = windows_hook_name(&hooks.join(name)).map_err(io)? else {
+        return Ok(0);
+    };
+    // Git für Windows übernimmt Shebangs und .exe-Hooks. Der eigene Runner
+    // bindet das Kind weiterhin an den äußeren Commit-Job.
+    let mut hook_setting = OsString::from("core.hooksPath=");
+    hook_setting.push(hooks);
+    let mut arguments = vec!["-c".into(), hook_setting, "hook".into(), "run".into()];
+    let input_file = input
+        .map(|bytes| -> Result<_, Error> {
+            let approval = path(&ctx.marker)?;
+            let dir = approval.parent().ok_or(Error::StalePreview)?;
+            let mut file = tempfile::NamedTempFile::new_in(dir).map_err(io)?;
+            file.write_all(bytes).map_err(io)?;
+            Ok(file.into_temp_path())
+        })
+        .transpose()?;
+    if let Some(file) = &input_file {
+        let mut option = OsString::from("--to-stdin=");
+        option.push(file.as_os_str());
+        arguments.push(option);
+    }
+    arguments.push(name.to_owned());
+    arguments.push("--".into());
+    arguments.extend_from_slice(native);
+    let mut environment = fastra_process::Environment {
+        remove_prefixes: [
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_",
+            "GIT_CONFIG_VALUE_",
+            "FASTRA_COMMIT_",
+        ]
+        .map(OsString::from)
+        .into(),
+        ..Default::default()
+    };
+    finish_command(&mut arguments, &mut environment);
+    let out = fastra_process::run_with_stderr(
+        &path(&ctx.git)?,
+        &path(&ctx.roots[0])?,
+        &arguments,
+        Policy {
+            timeout: Duration::from_secs(30),
+            ..Default::default()
+        },
+        &Cancellation::default(),
+        &environment,
+        fastra_process::ParentLoss::Terminate,
+        &mut |bytes| {
+            let _ = std::io::stderr().write_all(bytes);
+        },
+    )?;
+    std::io::stdout().write_all(&out.stdout).map_err(io)?;
+    Ok(out.exit_code.unwrap_or(1))
+}
+
+fn is_hook_parent(hook: &Path, expected: &Path) -> bool {
+    #[cfg(unix)]
+    return hook.parent() == Some(expected);
+    #[cfg(windows)]
+    hook.parent()
+        .is_some_and(|parent| identity(parent).is_ok_and(|id| identity(expected) == Ok(id)))
+}
+
 fn run() -> Result<i32, Error> {
+    #[cfg(unix)]
     arm_helper()?;
     let argv: Vec<_> = std::env::args_os().collect();
     if argv.len() < 3 {
@@ -150,11 +231,7 @@ fn run() -> Result<i32, Error> {
         .ok_or(Error::InvalidInput("missing commit approval"))?;
     let expected = std::env::var("FASTRA_COMMIT_DIGEST")
         .map_err(|_| Error::InvalidInput("missing commit approval digest"))?;
-    let f = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(context_path)
-        .map_err(io)?;
+    let f = read_file(Path::new(&context_path), false)?;
     let (_, serialized) = file_bytes(&f, META_LIMIT, &Cancellation::default())?;
     if expected.len() != 64 || hex(&hash(&serialized)) != expected {
         return Err(Error::StalePreview);
@@ -164,7 +241,7 @@ fn run() -> Result<i32, Error> {
     if ctx.version != 1
         || ctx.roots.len() != 3
         || ctx.identities.len() != 3
-        || hook_path.parent() != Some(path(&ctx.hook_dir).as_path())
+        || !is_hook_parent(&hook_path, &path(&ctx.hook_dir)?)
     {
         return Err(Error::InvalidInput("invalid commit helper context"));
     }
@@ -201,15 +278,21 @@ fn run() -> Result<i32, Error> {
     if phase == "committed" && !targets.is_empty() {
         let oid = targets[0][1];
         check_oid(oid)?;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(path(&ctx.marker))
-            .map_err(io)?;
-        f.write_all(oid).map_err(io)?;
-        f.write_all(b"\n").map_err(io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(path(&ctx.marker)?)
+                .map_err(io)?;
+            file.write_all(oid).map_err(io)?;
+            file.write_all(b"\n").map_err(io)?;
+        }
+        #[cfg(windows)]
+        write_new(&path(&ctx.marker)?, &[oid, b"\n"].concat(), 0o600)?;
     }
     let original_result = original(&ctx, name, native, Some(&input))?;
     if original_result != 0 {
@@ -226,9 +309,9 @@ fn run() -> Result<i32, Error> {
         stderr_bytes: 128 * 1024,
         ..Default::default()
     };
-    let mut git = Git::new(path(&ctx.git))?;
+    let mut git = Git::new(path(&ctx.git)?)?;
     git.terminate_on_parent_loss = true;
-    let repo = git.discover(&path(&ctx.roots[0]), policy, &cancel)?;
+    let repo = git.discover(&path(&ctx.roots[0])?, policy, &cancel)?;
     let mut budget = Budget::new(policy);
     repo.commit_verify(&ctx, &mut budget, &cancel)?;
     if targets.is_empty() {
@@ -258,7 +341,7 @@ fn run() -> Result<i32, Error> {
         }
     }
     let mut a = args(&["cat-file", "commit"]);
-    a.push(OsString::from_vec(new.to_vec()));
+    a.push(git_arg(new.to_vec())?);
     let out = repo.commit_read(a, &mut budget, &cancel)?;
     let split = out
         .stdout

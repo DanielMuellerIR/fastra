@@ -22,9 +22,7 @@ pub(super) struct Menu {
     queue: RefCell<VecDeque<Option<Change>>>,
 }
 fn config_root() -> Result<PathBuf, String> {
-    let root = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    let root = crate::platform::base("XDG_CONFIG_HOME", ".config")
         .ok_or("No configuration directory available")?;
     if !root.is_absolute() {
         return Err("Configuration directory must be absolute".into());
@@ -304,10 +302,10 @@ pub(super) fn remember(ui: &Ui) {
         menu.remember(ui.find.text().into(), ui.replace.text().into());
     }
 }
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 #[path = "search_history/gui_test.rs"]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>) {
     gui_test::run(ui);
 }

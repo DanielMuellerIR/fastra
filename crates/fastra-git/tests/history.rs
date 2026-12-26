@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use fastra_git::*;
 use std::{fs, os::unix::ffi::OsStringExt, path::Path, process::Command};
 fn git(root: &Path, args: &[&str]) -> String {
@@ -37,7 +39,9 @@ fn repo(root: &Path) -> Repository {
 #[test]
 fn newly_initialized_repositories_have_an_empty_history_graph() {
     let t = setup();
-    let history = repo(t.path()).history(10, Policy::default(), &Cancellation::default()).unwrap();
+    let history = repo(t.path())
+        .history(10, Policy::default(), &Cancellation::default())
+        .unwrap();
     assert!(history.commits.is_empty());
     assert!(history.graph.unwrap().stdout.is_empty());
 }
@@ -106,9 +110,16 @@ fn historical_blob_limit_reports_size_one_byte_above_the_accepted_boundary() {
     let cancel = Cancellation::default();
     let policy = Policy::default();
 
-    let accepted = repository.commit_changes(&within_limit, 0, policy, &cancel).unwrap();
-    assert_eq!(accepted.pair(0, policy, &cancel).unwrap().after.bytes.len(), maximum_bytes);
-    let refused = repository.commit_changes(&above_limit, 0, policy, &cancel).unwrap();
+    let accepted = repository
+        .commit_changes(&within_limit, 0, policy, &cancel)
+        .unwrap();
+    assert_eq!(
+        accepted.pair(0, policy, &cancel).unwrap().after.bytes.len(),
+        maximum_bytes
+    );
+    let refused = repository
+        .commit_changes(&above_limit, 0, policy, &cancel)
+        .unwrap();
     assert!(matches!(
         refused.pair(0, policy, &cancel),
         Err(Error::HistoricalBlobTooLarge { actual_bytes, maximum_bytes: limit })
@@ -140,7 +151,11 @@ fn history_search_uses_literal_occurrence_counts_and_opens_immutable_diffs() {
     let cancel = Cancellation::default();
     let history = repo.search_history(term, 200, policy, &cancel).unwrap();
     assert_eq!(
-        history.commits.iter().map(|commit| &commit.oid).collect::<Vec<_>>(),
+        history
+            .commits
+            .iter()
+            .map(|commit| &commit.oid)
+            .collect::<Vec<_>>(),
         [&removed, &added]
     );
     assert!(!history.has_more);
@@ -151,7 +166,11 @@ fn history_search_uses_literal_occurrence_counts_and_opens_immutable_diffs() {
     let limited = repo.search_history(term, 1, policy, &cancel).unwrap();
     assert!(limited.has_more);
     assert_eq!(limited.commits[0].oid, removed);
-    assert!(repo.search_history("absent", 200, policy, &cancel).unwrap().commits.is_empty());
+    assert!(repo
+        .search_history("absent", 200, policy, &cancel)
+        .unwrap()
+        .commits
+        .is_empty());
 }
 #[test]
 fn merge_parent_choice_is_explicit() {
@@ -399,7 +418,9 @@ fn review_uses_real_parents_when_shallow_metadata_hides_them() {
     let repository = repo(root);
     let cancel = Cancellation::default();
     let policy = Policy::default();
-    let base = repository.review_changes(&first, None, policy, &cancel).unwrap();
+    let base = repository
+        .review_changes(&first, None, policy, &cancel)
+        .unwrap();
     assert_eq!(base.parent, None);
 
     fs::write(root.join(".git/shallow"), format!("{reviewed}\n")).unwrap();
@@ -407,11 +428,16 @@ fn review_uses_real_parents_when_shallow_metadata_hides_them() {
         repository.review_changes(&reviewed, None, policy, &cancel),
         Err(Error::InvalidInput("review parent"))
     ));
-    let review = repository.review_changes(&reviewed, Some(&first), policy, &cancel).unwrap();
+    let review = repository
+        .review_changes(&reviewed, Some(&first), policy, &cancel)
+        .unwrap();
     let pair = review.pair(0, policy, &cancel).unwrap();
     assert_eq!(pair.before.text(), Some("old 🚀\r\n"));
     assert_eq!(pair.after.text(), Some("new 🚀\r\n"));
-    assert_eq!(fs::read_to_string(root.join("policy.txt")).unwrap(), "later working content\n");
+    assert_eq!(
+        fs::read_to_string(root.join("policy.txt")).unwrap(),
+        "later working content\n"
+    );
 }
 
 #[test]
@@ -422,20 +448,39 @@ fn history_search_retains_matches_past_the_first_page() {
     let r = t.path();
     let term = "paged[needle]";
     let mut import = Command::new("/usr/bin/git")
-        .arg("-C").arg(r).arg("fast-import").arg("--quiet")
+        .arg("-C")
+        .arg(r)
+        .arg("fast-import")
+        .arg("--quiet")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .stdin(Stdio::piped()).spawn().unwrap();
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut input = import.stdin.take().unwrap();
     for index in 0..=420 {
         let subject = format!("event {index}");
         writeln!(input, "commit refs/heads/main\ncommitter Synthetic <synthetic@example.invalid> {} +0000\ndata {}\n{subject}",
             1_700_000_000 + index, subject.len()).unwrap();
         let body = format!("note {index}\n");
-        writeln!(input, "M 100644 inline noise.txt\ndata {}\n{body}", body.len()).unwrap();
+        writeln!(
+            input,
+            "M 100644 inline noise.txt\ndata {}\n{body}",
+            body.len()
+        )
+        .unwrap();
         if index % 2 == 0 {
-            let body = if index % 4 == 2 { format!("{term}\n") } else { "absent\n".into() };
-            writeln!(input, "M 100644 inline note.txt\ndata {}\n{body}", body.len()).unwrap();
+            let body = if index % 4 == 2 {
+                format!("{term}\n")
+            } else {
+                "absent\n".into()
+            };
+            writeln!(
+                input,
+                "M 100644 inline note.txt\ndata {}\n{body}",
+                body.len()
+            )
+            .unwrap();
         }
         writeln!(input).unwrap();
     }
@@ -444,7 +489,11 @@ fn history_search_retains_matches_past_the_first_page() {
     git(r, &["reset", "--hard", "--quiet", "main"]);
     let repository = repo(r);
     let cancel = Cancellation::default();
-    let search = |count| repository.search_history(term, count, Policy::default(), &cancel).unwrap();
+    let search = |count| {
+        repository
+            .search_history(term, count, Policy::default(), &cancel)
+            .unwrap()
+    };
     let first = search(200);
     assert!(first.has_more);
     let all = search(MAX_HISTORY_SEARCH_MATCHES);
@@ -459,5 +508,11 @@ fn history_search_retains_matches_past_the_first_page() {
     git(r, &["add", "--", "note.txt"]);
     git(r, &["commit", "-qm", "advance HEAD"]);
     assert_eq!(search(MAX_HISTORY_SEARCH_MATCHES).commits.len(), 211);
-    assert_eq!(all.commit_changes(209, 0, Policy::default(), &cancel).unwrap().commit.oid, oldest);
+    assert_eq!(
+        all.commit_changes(209, 0, Policy::default(), &cancel)
+            .unwrap()
+            .commit
+            .oid,
+        oldest
+    );
 }

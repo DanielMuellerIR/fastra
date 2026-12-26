@@ -8,6 +8,11 @@ Treeeinträge mit Modus, Typ, Objekt-ID und Rohpfad. Eingabe-, Dokument-, Fenste
 oder Projektwechsel entwerten Vorschau und Zustimmung synchron. Die ausdrückliche
 Zustimmung wird vor dem Auftrag verbraucht.
 
+Eine leere Nachricht oder eine Eingabe aus Leerraum verhindert den Commit.
+Der Dialog zeigt „Bitte eine Commit-Nachricht eingeben.“ an. Auf dem Mac geht
+der Fokus bei der abgewiesenen Eingabe zurück ins Nachrichtenfeld. Unter Linux
+erfordert die korrigierte Nachricht eine neue Vorschau und Bestätigung.
+
 ## Native Vorbereitung und Veröffentlichung
 
 Die Vorbereitung verwendet einen eigenen nativen Bare-Scratch mit eigener

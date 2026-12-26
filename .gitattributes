@@ -1,2 +1,6 @@
 # Unveränderte Upstream-Lizenztexte behalten ihre ursprünglichen Abschlusszeilen.
 crates/fastra-core/native/folding/**/LICENSE whitespace=-blank-at-eof
+
+crates/fastra-linux/native/cmark/vendor/** -text
+
+tools/windows-native/*.patch -text -whitespace

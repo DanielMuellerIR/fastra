@@ -644,6 +644,23 @@ private func drainMainQueue() async {
 @MainActor
 @Suite("Projektgebundene Git-Aktionsketten", .serialized)
 struct GitActionContextTests {
+    @Test("Eine fehlende Commit-Nachricht zeigt einen Hinweis, ohne Git zu starten")
+    func emptyCommitMessageRequestsInput() async {
+        let (executor, workspace, defaults, suite) = makeWorkspace()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        workspace.openProject(at: repository("empty-message"))
+        completeInitialRefresh(executor)
+        await drainMainQueue()
+        let before = executor.count
+        var hints = 0
+        for message in ["", "  \t\n", "\u{00a0}"] {
+            workspace.gitCommit(message: message) { hints += 1 }
+        }
+        await drainMainQueue()
+        #expect(hints == 3)
+        #expect(executor.count == before)
+    }
+
     @Test("Commit hält die Identitätssperre und erhält gestagte Dateitypänderungen")
     func normalCommitHonorsIdentityBarrierAndStagedTypeChange() async throws {
         let (executor, workspace, defaults, suite) = makeWorkspace()

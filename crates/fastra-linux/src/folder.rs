@@ -2,7 +2,103 @@ use super::*;
 use fastra_search::{FolderPreview, Request};
 #[path = "folder_workflow.rs"]
 mod workflow;
-use std::{path::PathBuf, sync::Arc};
+use fastra_io::{FileIdentity, Snapshot};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+type FileIdentities = HashMap<PathBuf, FileIdentity>;
+
+#[derive(Clone)]
+pub(super) struct RefreshSnapshot {
+    pub(super) previous: Option<FileIdentity>,
+    pub(super) snapshot: Snapshot,
+}
+
+impl From<Snapshot> for RefreshSnapshot {
+    fn from(snapshot: Snapshot) -> Self {
+        Self {
+            previous: None,
+            snapshot,
+        }
+    }
+}
+
+pub(super) fn file_matches(
+    open_identity: Option<FileIdentity>,
+    open_path: Option<&Path>,
+    basis_identity: Option<FileIdentity>,
+    basis_path: &Path,
+) -> bool {
+    match (open_identity, basis_identity) {
+        (Some(open), Some(basis)) => {
+            // Dieselbe Datei-ID kann nach einer externen Umbenennung zu einem anderen Pfad gehören.
+            open == basis && open_path.is_some_and(|path| same_refresh_path(path, basis_path))
+        }
+        // Ohne bestätigte vorherige Datei-ID (z. B. Hex-Speichern oder Recovery) exakt vergleichen,
+        // damit case-sensitive NTFS-Verzeichnisse keinen anderen Tab aktualisieren.
+        _ => open_path.is_some_and(|path| {
+            fastra_io::normalize_local_path(path.to_owned())
+                == fastra_io::normalize_local_path(basis_path.to_owned())
+        }),
+    }
+}
+
+#[cfg(windows)]
+fn same_refresh_path(left: &Path, right: &Path) -> bool {
+    use crate::windows_native::files::wide;
+    use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
+
+    let left = wide(fastra_io::normalize_local_path(left.to_owned()).as_os_str());
+    let right = wide(fastra_io::normalize_local_path(right.to_owned()).as_os_str());
+    unsafe { CompareStringOrdinal(left.as_ptr(), -1, right.as_ptr(), -1, 1) == CSTR_EQUAL }
+}
+
+#[cfg(not(windows))]
+fn same_refresh_path(left: &Path, right: &Path) -> bool {
+    left == right
+}
+
+fn matches_affected(
+    files: &FileIdentities,
+    identity: Option<FileIdentity>,
+    path: Option<&Path>,
+) -> bool {
+    identity.is_some_and(|id| files.values().any(|basis| *basis == id))
+        || path.is_some_and(|path| {
+            files.contains_key(&fastra_io::normalize_local_path(path.to_owned()))
+        })
+}
+
+fn bind_snapshots(
+    snapshots: Vec<Snapshot>,
+    previous: &FileIdentities,
+) -> Result<Vec<RefreshSnapshot>, fastra_io::Error> {
+    // Der Plattenstand nach dem Schreiben hat eine neue Datei-ID.
+    let bound: Vec<_> = snapshots
+        .into_iter()
+        .filter_map(|snapshot| {
+            let identity = *previous.get(&snapshot.path())?;
+            Some(RefreshSnapshot {
+                previous: Some(identity),
+                snapshot,
+            })
+        })
+        .collect();
+    if bound.len() != previous.len() {
+        return Err(fastra_io::Error::Stale);
+    }
+    Ok(bound)
+}
+
+fn applied_identities(snapshots: &[RefreshSnapshot]) -> FileIdentities {
+    snapshots
+        .iter()
+        .map(|refresh| (refresh.snapshot.path(), refresh.snapshot.file_identity()))
+        .collect()
+}
 
 enum WorkError {
     ProjectUnavailable,
@@ -84,7 +180,8 @@ struct FolderWindow {
     cancel: RefCell<Cancellation>,
     pending: RefCell<Option<Arc<FolderPreview>>>,
     transaction: RefCell<Option<fastra_io::Transaction>>,
-    transaction_paths: RefCell<std::collections::HashSet<PathBuf>>,
+    transaction_files: RefCell<FileIdentities>,
+    applied_files: RefCell<FileIdentities>,
     parent_handler: RefCell<Option<glib::SignalHandlerId>>,
 }
 thread_local! {
@@ -268,7 +365,8 @@ impl FolderWindow {
     }
     fn project_stale(&self) {
         if self.transaction.borrow().is_none() {
-            self.transaction_paths.borrow_mut().clear();
+            self.transaction_files.borrow_mut().clear();
+            self.applied_files.borrow_mut().clear();
         }
         self.invalidate();
         let notice = self.host.lang.text(
@@ -513,8 +611,8 @@ impl FolderWindow {
                         Ok(Ok(preview)) => {
                             if state.workflow.is_some() {
                                 let paths =
-                                    preview.files().iter().map(|file| file.path()).collect();
-                                if state.overlaps_dirty(&paths, &std::collections::HashSet::new()) {
+                                    preview.files().iter().map(|file| (file.path(), file.file_identity())).collect();
+                                if state.overlaps_dirty(&paths, &FileIdentities::new()) {
                                     state.status.set_text(state.host.lang.text("Betroffene offene Dateien zuerst speichern oder schließen. Keine anwendbare Dateivorschau erzeugt.","Save or close affected open files first. No applicable file preview was created."));
                                     state.set_busy(false);
                                     return glib::ControlFlow::Break;
@@ -694,7 +792,8 @@ impl FolderWindow {
         if !stale && !limit && !matches!(error, Error::SavedFile(_) | Error::SavedFolder {..} | Error::File(fastra_io::Error::RecoveryRequired(_))) {
             return false;
         }
-        self.transaction_paths.borrow_mut().clear();
+        self.transaction_files.borrow_mut().clear();
+        self.applied_files.borrow_mut().clear();
         self.invalidate();
         self.status.set_visible(true);
         if stale {
@@ -717,23 +816,37 @@ impl FolderWindow {
         }
         true
     }
-    fn overlaps_dirty(
-        &self,
-        paths: &std::collections::HashSet<PathBuf>,
-        readonly_paths: &std::collections::HashSet<PathBuf>,
-    ) -> bool {
-        self.host.documents.borrow().iter().any(|doc| {
-            doc.disk_path().is_some_and(|path| {
-                (readonly_paths.contains(&path) && doc.is_read_only())
-                    || (paths.contains(&path)
-                        && (doc.buffer.is_modified()
-                            || doc.saving.get()
-                            || doc.is_rich_active()
-                            || doc
-                                .hex_editor
-                                .borrow()
-                                .as_ref()
-                                .is_some_and(|hex| hex.dirty())))
+    fn editor_windows(&self) -> Vec<Rc<Ui>> {
+        let mut windows = application_lifecycle::ordinary_windows().unwrap_or_default();
+        if !windows.iter().any(|window| Rc::ptr_eq(window, &self.host)) {
+            windows.push(self.host.clone());
+        }
+        windows
+    }
+    fn refresh_documents(&self, snapshots: Vec<RefreshSnapshot>) {
+        for window in self.editor_windows() {
+            window.refresh_clean_documents(snapshots.clone());
+        }
+    }
+    fn overlaps_dirty(&self, files: &FileIdentities, readonly_files: &FileIdentities) -> bool {
+        self.editor_windows().iter().any(|window| {
+            window.documents.borrow().iter().any(|doc| {
+                let dirty = doc.buffer.is_modified()
+                    || doc.saving.get()
+                    || doc.is_rich_active()
+                    || doc
+                        .hex_editor
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|hex| hex.dirty());
+                let readonly = doc.is_read_only();
+                if !dirty && !readonly {
+                    return false;
+                }
+                let identity = doc.source_identity();
+                let path = doc.disk_path();
+                (dirty && matches_affected(files, identity, path.as_deref()))
+                    || (readonly && matches_affected(readonly_files, identity, path.as_deref()))
             })
         })
     }
@@ -804,7 +917,7 @@ impl FolderWindow {
                 if std::env::var_os("FASTRA_FOLDER_PARENT_HIDE_DELAY").is_some() {
                     std::thread::sleep(Duration::from_millis(250));
                 }
-                let paths = match planning.changed_paths_checked(generation, &planning_approvals, &planning_cancel,
+                let paths = match planning.changed_files_checked(generation, &planning_approvals, &planning_cancel,
                     |text| crate::text_limits::validate(text, lang).map_err(WorkError::Display)) {
                     Ok(paths) => paths,
                     Err(error) => return Ok(Err(error)),
@@ -853,9 +966,14 @@ impl FolderWindow {
                 };
                 match result {
                     Ok(paths) => {
-                        let paths: std::collections::HashSet<_> = paths.into_iter().collect();
+                        let paths: FileIdentities =
+                            paths.into_iter().map(|(id, path)| (path, id)).collect();
                         let guarded = if state.workflow.is_some() {
-                            preview.files().iter().map(|file| file.path()).collect()
+                            preview
+                                .files()
+                                .iter()
+                                .map(|file| (file.path(), file.file_identity()))
+                                .collect()
                         } else {
                             paths.clone()
                         };
@@ -873,7 +991,7 @@ impl FolderWindow {
                             state.report_apply_problem(state.host.lang.text("Betroffene offene Dateien zuerst speichern; ungesicherte Editoränderungen werden nicht überschrieben.","Save affected open files first; unsaved editor changes will not be overwritten."));
                             return;
                         }
-                        *state.transaction_paths.borrow_mut() = paths;
+                        *state.transaction_files.borrow_mut() = paths;
                         state.apply_ready(preview, approvals, generation, cancel);
                     }
                     Err(WorkError::ProjectUnavailable) => {
@@ -913,7 +1031,7 @@ impl FolderWindow {
             self.invalidate();
             return;
         }
-        let changed_paths = self.transaction_paths.borrow().clone();
+        let previous = self.transaction_files.borrow().clone();
         let (tx, rx) = mpsc::channel();
         let project = match self.work_binding(&cancel) {
             Ok(value) => value,
@@ -940,12 +1058,7 @@ impl FolderWindow {
                 let snapshots = match tx.as_ref() {
                     Some(transaction) => transaction
                         .applied_snapshots(&cancel)
-                        .map(|snapshots| {
-                            snapshots
-                                .into_iter()
-                                .filter(|snapshot| changed_paths.contains(&snapshot.path()))
-                                .collect()
-                        })
+                        .and_then(|snapshots| bind_snapshots(snapshots, &previous))
                         .map_err(fastra_search::Error::File),
                     None => Ok(vec![]),
                 };
@@ -983,7 +1096,8 @@ impl FolderWindow {
                                 .map(|t| super::project_view::display(t.path()));
                             *state.transaction.borrow_mut() = transaction;
                             if state.transaction.borrow().is_none() {
-                                state.transaction_paths.borrow_mut().clear();
+                                state.transaction_files.borrow_mut().clear();
+                                state.applied_files.borrow_mut().clear();
                             }
                             state
                                 .undo
@@ -995,7 +1109,11 @@ impl FolderWindow {
                                 state.pane.clear();
                             }
                             match snapshots {
-                                Ok(snapshots) => state.refresh(snapshots),
+                                Ok(snapshots) => {
+                                    *state.applied_files.borrow_mut() =
+                                        applied_identities(&snapshots);
+                                    state.refresh_documents(snapshots);
+                                }
                                 Err(error) => {
                                     state.error(&error);
                                     state.invalidate();
@@ -1027,9 +1145,47 @@ impl FolderWindow {
             }
         });
     }
-    fn refresh(&self, snapshots: Vec<fastra_io::Snapshot>) {
-        self.host.refresh_clean_documents(snapshots);
+    fn reload_undo_basis(
+        self: &Rc<Self>,
+        transaction: fastra_io::Transaction,
+        original: FileIdentities,
+    ) {
+        self.set_busy(true);
+        self.undo.set_sensitive(false);
+        let cancel = Cancellation::default();
+        *self.cancel.borrow_mut() = cancel.clone();
+        let weak = Rc::downgrade(self);
+        git_view::background(
+            move || {
+                let basis = transaction
+                    .applied_snapshots(&cancel)
+                    .and_then(|snapshots| bind_snapshots(snapshots, &original))
+                    .map(|snapshots| applied_identities(&snapshots));
+                Ok((transaction, basis))
+            },
+            move |result| {
+                let Some(state) = weak.upgrade() else { return };
+                state.set_busy(false);
+                match result {
+                    Ok((transaction, basis)) => {
+                        *state.transaction.borrow_mut() = Some(transaction);
+                        state.undo.set_sensitive(true);
+                        match basis {
+                            Ok(basis) => {
+                                *state.applied_files.borrow_mut() = basis;
+                                state.undo();
+                            }
+                            Err(error) => state
+                                .status
+                                .set_text(&io_error_text(state.host.lang, &error)),
+                        }
+                    }
+                    Err(error) => state.report_apply_problem(&error),
+                }
+            },
+        );
     }
+
     fn undo(self: &Rc<Self>) {
         if !super::git_pull::write_allowed(&self.host) {self.status.set_text(&self.host.status.text());return;}
         if !self.visible() {
@@ -1042,18 +1198,13 @@ impl FolderWindow {
             return;
         };
         // Neue Editoränderungen dürfen bei einem Platten-Undo nicht verloren gehen.
-        if self.host.documents.borrow().iter().any(|d| {
-            d.disk_path()
-                .is_some_and(|path| self.transaction_paths.borrow().contains(&path))
-                && (d.is_read_only()
-                    || d.buffer.is_modified()
-                    || d.saving.get()
-                    || d.is_rich_active()
-                    || d.hex_editor
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|hex| hex.dirty()))
-        }) {
+        let original = self.transaction_files.borrow().clone();
+        let applied = self.applied_files.borrow().clone();
+        if applied.len() != original.len() {
+            self.reload_undo_basis(transaction, original);
+            return;
+        }
+        if self.overlaps_dirty(&applied, &applied) || self.overlaps_dirty(&original, &original) {
             *self.transaction.borrow_mut() = Some(transaction);
             self.status.set_text(self.host.lang.text(
                 "Offene Änderungen zuerst speichern.",
@@ -1063,7 +1214,6 @@ impl FolderWindow {
         }
         self.set_busy(true);
         self.undo.set_sensitive(false);
-        let changed_paths = self.transaction_paths.borrow().clone();
         let cancel = Cancellation::default();
         *self.cancel.borrow_mut() = cancel.clone();
         let (tx, rx) = mpsc::channel();
@@ -1075,12 +1225,7 @@ impl FolderWindow {
             let result = transaction
                 .undo(&cancel)
                 .and_then(|_| transaction.restored_snapshots(&cancel))
-                .map(|snapshots| {
-                    snapshots
-                        .into_iter()
-                        .filter(|snapshot| changed_paths.contains(&snapshot.path()))
-                        .collect()
-                });
+                .and_then(|snapshots| bind_snapshots(snapshots, &applied));
             #[cfg(debug_assertions)] test_quit_pause("undo");
             let _ = tx.send((transaction, result));
         });
@@ -1095,8 +1240,9 @@ impl FolderWindow {
                     state.set_busy(false);
                     match result {
                         Ok(snapshots) => {
-                            state.transaction_paths.borrow_mut().clear();
-                            state.refresh(snapshots);
+                            state.transaction_files.borrow_mut().clear();
+                            state.applied_files.borrow_mut().clear();
+                            state.refresh_documents(snapshots);
                             state.pane.clear();
                             state.status.set_text(state.host.lang.text("Dateien wiederhergestellt. Die Sicherung bleibt für die Wiederaufnahme erhalten.","Files restored. Recovery data is retained."));
                             state.search.set_sensitive(true);
@@ -1401,7 +1547,8 @@ fn open_mode(
         cancel: RefCell::new(Cancellation::default()),
         pending: RefCell::new(None),
         transaction: RefCell::new(None),
-        transaction_paths: RefCell::new(std::collections::HashSet::new()),
+        transaction_files: RefCell::new(FileIdentities::new()),
+        applied_files: RefCell::new(FileIdentities::new()),
         parent_handler: RefCell::new(None),
     });
     if state.workflow.is_none() {
@@ -2085,3 +2232,104 @@ fn test_quit_pause(phase:&str){
 
 #[cfg(debug_assertions)]
 pub(super) mod readonly_test;
+
+#[cfg(all(test, windows))]
+#[test]
+fn folder_apply_and_undo_bind_tabs_with_different_parent_case() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let root = fastra_io::canonicalize_local(dir.path()).unwrap();
+    std::fs::create_dir(root.join("Projekt")).unwrap();
+    let tab_path = root.join("projekt/note.txt");
+    let path = root.join("Projekt/note.txt");
+    std::fs::write(&path, "original").unwrap();
+    let cancel = Cancellation::default();
+    let tab = Snapshot::read(&tab_path, &cancel).unwrap();
+    let request = Request {
+        roots: vec![std::fs::canonicalize(root.join("Projekt")).unwrap()],
+        search: fastra_core::SearchRequest {
+            pattern: "original".into(),
+            replacement: "changed".into(),
+            mode: fastra_core::SearchMode::Literal,
+            case_sensitive: true,
+            range: None,
+        },
+        flags: fastra_core::SearchFlags::default(),
+        exclusions: vec![],
+        include_hidden: false,
+        known_text_only: false,
+    };
+    let preview = fastra_search::preview(&request, 1, &cancel).unwrap();
+    let approvals = [vec![0]];
+    let before: FileIdentities = preview
+        .changed_files_checked::<fastra_search::Error>(1, &approvals, &cancel, |_| Ok(()))
+        .unwrap()
+        .into_iter()
+        .map(|(id, path)| (path, id))
+        .collect();
+    assert_ne!(tab.path(), path);
+    assert_eq!(before[&path], tab.file_identity());
+    assert!(matches_affected(
+        &before,
+        Some(tab.file_identity()),
+        Some(&tab.path())
+    ));
+
+    let mut transaction = preview.apply(1, &approvals, &cancel).unwrap().unwrap();
+    let applied = bind_snapshots(transaction.applied_snapshots(&cancel).unwrap(), &before).unwrap();
+    let before_undo = applied_identities(&applied);
+    assert_ne!(before_undo[&path], tab.file_identity());
+    assert!(file_matches(
+        Some(tab.file_identity()),
+        Some(&tab.path()),
+        applied[0].previous,
+        &path
+    ));
+    assert_eq!(applied[0].snapshot.bytes(), b"changed");
+    assert!(matches_affected(
+        &before_undo,
+        Some(applied[0].snapshot.file_identity()),
+        Some(&tab.path())
+    ));
+
+    transaction.undo(&cancel).unwrap();
+    let restored = bind_snapshots(
+        transaction.restored_snapshots(&cancel).unwrap(),
+        &before_undo,
+    )
+    .unwrap();
+    assert!(file_matches(
+        Some(applied[0].snapshot.file_identity()),
+        Some(&tab.path()),
+        restored[0].previous,
+        &path
+    ));
+    assert!(!file_matches(
+        Some(tab.file_identity()),
+        Some(&path),
+        restored[0].previous,
+        &path
+    ));
+    assert_eq!(restored[0].snapshot.bytes(), b"original");
+}
+
+#[cfg(test)]
+#[test]
+fn refresh_does_not_follow_an_externally_renamed_tab_file() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let root = fastra_io::canonicalize_local(dir.path()).unwrap();
+    let original = root.join("original.txt");
+    let moved = root.join("moved.txt");
+    std::fs::write(&original, b"old contents").unwrap();
+    let cancel = Cancellation::default();
+    let tab = Snapshot::read(&original, &cancel).unwrap();
+    std::fs::rename(&original, &moved).unwrap();
+    std::fs::write(&original, b"new file").unwrap();
+    let preview = Snapshot::read(&moved, &cancel).unwrap();
+    assert_eq!(tab.file_identity(), preview.file_identity());
+    assert!(!file_matches(
+        Some(tab.file_identity()),
+        Some(&tab.path()),
+        Some(preview.file_identity()),
+        &preview.path(),
+    ));
+}

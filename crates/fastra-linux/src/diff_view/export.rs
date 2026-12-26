@@ -1,6 +1,8 @@
 use super::*;
-use std::io::Write;
-use std::{os::unix::fs::MetadataExt, path::Path};
+use fastra_io::save_target::Target;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 
 fn protect_sources(
     sources: &[PathBuf],
@@ -8,10 +10,15 @@ fn protect_sources(
     destination: &Path,
     lang: Language,
 ) -> Result<(), String> {
-    protect_inputs(sources, identities, destination, lang.text(
-        "Der Bericht darf keine Vergleichsquelle überschreiben. Wähle eine andere Datei.",
-        "The report must not overwrite a comparison source. Choose another file.",
-    ))
+    protect_inputs(
+        sources,
+        identities,
+        destination,
+        lang.text(
+            "Der Bericht darf keine Vergleichsquelle überschreiben. Wähle eine andere Datei.",
+            "The report must not overwrite a comparison source. Choose another file.",
+        ),
+    )
 }
 
 fn protect_inputs(
@@ -33,10 +40,22 @@ fn protect_inputs(
     };
     let target = resolve(destination).map_err(|e| e.to_string())?;
     let identity = |path: &Path| -> Result<Option<fastra_io::FileIdentity>, String> {
+        #[cfg(unix)]
         match std::fs::metadata(path) {
             Ok(m) => Ok(Some(fastra_io::FileIdentity {
                 device: m.dev(),
                 inode: m.ino(),
+            })),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+        #[cfg(windows)]
+        match crate::windows_native::files::open(path, false)
+            .and_then(|file| crate::windows_native::files::stamp(&file))
+        {
+            Ok(stamp) => Ok(Some(fastra_io::FileIdentity {
+                device: stamp.0,
+                inode: stamp.1,
             })),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error.to_string()),
@@ -73,15 +92,17 @@ pub(super) fn report(
     lang: Language,
     cancel: &fastra_diff::Cancellation,
 ) -> Result<String, String> {
-    let limit = fastra_diff::Limits::default().max_report_bytes;
+    let limit = fastra_diff::Limits::default()
+        .max_report_bytes
+        .min(Target::MAX_BYTES);
     let mut output = String::new();
     let mut append = |text: &str| -> Result<(), String> {
         cancel.check().map_err(|error| diff_error(lang, error))?;
         if output.len().saturating_add(text.len()) > limit {
             return Err(lang
                 .text(
-                    "Der vollständige Bericht überschreitet die unterstützte Größe. Nichts exportiert.",
-                    "The complete report exceeds the supported size. Nothing exported.",
+                    "Der vollständige Bericht überschreitet die Exportgrenze von 32 MiB. Nichts exportiert.",
+                    "The complete report exceeds the 32 MiB export limit. Nothing exported.",
                 )
                 .into());
         }
@@ -120,7 +141,13 @@ pub(super) fn report(
         }
     };
     let blocks = annotations.map_or_else(
-        || comparison.blocks().iter().map(|block| block.rows.clone()).collect(),
+        || {
+            comparison
+                .blocks()
+                .iter()
+                .map(|block| block.rows.clone())
+                .collect()
+        },
         |annotations| annotations.blocks.clone(),
     );
     append(&format!(
@@ -147,12 +174,17 @@ pub(super) fn report(
         ))?;
         for index in block {
             let row = &comparison.rows()[index];
-            for (side, (marker, number)) in [("-", row.left_line), ("+", row.right_line)].into_iter().enumerate() {
+            for (side, (marker, number)) in [("-", row.left_line), ("+", row.right_line)]
+                .into_iter()
+                .enumerate()
+            {
                 if let Some(number) = number {
-                    let text = annotations.map_or_else(
-                        || comparison.content(side == 0, number),
-                        |annotations| annotations.rows[index][side].as_deref(),
-                    ).unwrap();
+                    let text = annotations
+                        .map_or_else(
+                            || comparison.content(side == 0, number),
+                            |annotations| annotations.rows[index][side].as_deref(),
+                        )
+                        .unwrap();
                     append(&format!("{marker} {number} | {text}\n"))?;
                 }
             }
@@ -245,13 +277,21 @@ pub(super) fn prompt(
     lang: Language,
     done: impl FnOnce(String) + 'static,
 ) {
-    prompt_document(window, report, sources, identities, lang, DocumentExport {
-        title: lang.text("Vergleich exportieren", "Export comparison"),
-        file_name: "Fastra-Diff.txt".into(),
-        initial_folder: None,
-        success: lang.text("Vergleich exportiert.", "Comparison exported."),
-        protection_error: None,
-    }, done);
+    prompt_document(
+        window,
+        report,
+        sources,
+        identities,
+        lang,
+        DocumentExport {
+            title: lang.text("Vergleich exportieren", "Export comparison"),
+            file_name: "Fastra-Diff.txt".into(),
+            initial_folder: None,
+            success: lang.text("Vergleich exportiert.", "Comparison exported."),
+            protection_error: None,
+        },
+        done,
+    );
 }
 
 pub(crate) struct DocumentExport {
@@ -260,6 +300,35 @@ pub(crate) struct DocumentExport {
     pub initial_folder: Option<PathBuf>,
     pub success: &'static str,
     pub protection_error: Option<&'static str>,
+}
+
+fn publish_report(
+    target: Target,
+    report: &str,
+    cancel: &fastra_core::Cancellation,
+) -> Result<(), fastra_io::Error> {
+    target
+        .publish_checked(report.as_bytes(), cancel)
+        .map(drop)
+        .map_err(|failure| failure.error)
+}
+
+fn export_error(lang: Language, error: fastra_io::Error) -> String {
+    match error {
+        fastra_io::Error::Limit => lang
+            .text(
+                "Der Export und die gewählte Zieldatei dürfen jeweils höchstens 32 MiB groß sein.",
+                "The export and the selected destination must each be at most 32 MiB.",
+            )
+            .into(),
+        fastra_io::Error::Stale => lang
+            .text(
+                "Das gewählte Ziel hat sich geändert. Bitte wähle es erneut.",
+                "The selected destination changed. Select it again.",
+            )
+            .into(),
+        error => crate::io_error_text(lang, &error),
+    }
 }
 
 pub(crate) fn prompt_document(
@@ -280,54 +349,91 @@ pub(crate) fn prompt_document(
         chooser.set_initial_folder(Some(&gio::File::for_path(directory)));
     }
     chooser.save(Some(window), None::<&gio::Cancellable>, move |result| {
-            let Ok(file) = result else { return };
-            let Some(window) = target.upgrade().filter(|window| window.is_visible()) else {
-                return;
-            };
-            let Some(path) = file.path() else {
-                done(
-                    lang.text(
-                        "Für den Export eine lokale Datei wählen.",
-                        "Choose a local file for export.",
-                    )
-                    .into(),
-                );
-                return;
-            };
-            let hold = window.application().map(|app| app.hold());
-            let protect = move |destination: &Path| match presentation.protection_error {
-                Some(message) => protect_inputs(&sources, &identities, destination, message),
-                None => protect_sources(&sources, &identities, destination, lang),
-            };
-            support::background(
-                move || {
-                    protect(&path)?;
-                    let parent = path.parent().ok_or("Missing output directory")?;
-                    let mut temporary =
-                        tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-                    temporary
-                        .write_all(report.as_bytes())
-                        .map_err(|e| e.to_string())?;
-                    temporary.as_file().sync_all().map_err(|e| e.to_string())?;
-                    protect(&path)?;
-                    temporary.persist(&path).map_err(|e| e.error.to_string())?;
-                    Ok(())
-                },
-                move |result| {
-                    done(match result {
-                        Ok(()) => presentation.success.into(),
-                        Err(error) => format!(
-                            "{} {error}",
-                            lang.text("Export nicht möglich:", "Cannot export:")
-                        ),
-                    });
-                    drop(hold);
-                },
+        let Ok(file) = result else { return };
+        let Some(window) = target.upgrade().filter(|window| window.is_visible()) else {
+            return;
+        };
+        let Some(path) = file.path() else {
+            done(
+                lang.text(
+                    "Für den Export eine lokale Datei wählen.",
+                    "Choose a local file for export.",
+                )
+                .into(),
             );
-        });
+            return;
+        };
+        let hold = window.application().map(|app| app.hold());
+        let protect = move |destination: &Path| match presentation.protection_error {
+            Some(message) => protect_inputs(&sources, &identities, destination, message),
+            None => protect_sources(&sources, &identities, destination, lang),
+        };
+        support::background(
+            move || {
+                let cancel = fastra_core::Cancellation::default();
+                let target = Target::capture(&path, &cancel);
+                protect(&path)?;
+                let target = target.map_err(|error| export_error(lang, error))?;
+                publish_report(target, &report, &cancel).map_err(|error| export_error(lang, error))
+            },
+            move |result| {
+                done(match result {
+                    Ok(()) => presentation.success.into(),
+                    Err(error) => format!(
+                        "{} {error}",
+                        lang.text("Export nicht möglich:", "Cannot export:")
+                    ),
+                });
+                drop(hold);
+            },
+        );
+    });
 }
 
 #[cfg(test)]
+mod publish_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn report_preserves_a_competing_file_at_a_vacant_target() {
+        let directory = tempfile::tempdir_in(".").unwrap();
+        let path = fs::canonicalize(directory.path())
+            .unwrap()
+            .join("report.txt");
+        let cancel = fastra_core::Cancellation::default();
+        let target = Target::capture(&path, &cancel).unwrap();
+        fs::write(&path, b"competing").unwrap();
+        assert!(matches!(
+            publish_report(target, "new", &cancel),
+            Err(fastra_io::Error::Stale)
+        ));
+        assert_eq!(fs::read(path).unwrap(), b"competing");
+    }
+
+    #[test]
+    fn report_preserves_modified_and_replaced_targets() {
+        let directory = tempfile::tempdir_in(".").unwrap();
+        let root = fs::canonicalize(directory.path()).unwrap();
+        let path = root.join("report.txt");
+        let cancel = fastra_core::Cancellation::default();
+        for replace in [false, true] {
+            fs::write(&path, b"old").unwrap();
+            let target = Target::capture(&path, &cancel).unwrap();
+            if replace {
+                fs::rename(&path, root.join("previous.txt")).unwrap();
+            }
+            fs::write(&path, b"changed").unwrap();
+            assert!(matches!(
+                publish_report(target, "new", &cancel),
+                Err(fastra_io::Error::Stale)
+            ));
+            assert_eq!(fs::read(&path).unwrap(), b"changed");
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]
@@ -376,6 +482,7 @@ mod tests {
         )
         .is_ok());
     }
+    #[cfg(unix)]
     #[test]
     fn report_cannot_replace_a_source_through_a_name_symlink_or_hardlink() {
         let root = tempfile::tempdir().unwrap();

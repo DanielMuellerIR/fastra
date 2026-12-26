@@ -13,9 +13,7 @@ struct TabBarView: View {
 
     @AppStorage("markdown.integratedPreview", store: AppDefaults.store) private var showPreview = true
 
-    private let sidebarMinWidth = SidebarLayout.minimumSidebarWidth
-    private let sidebarMaxWidth = SidebarLayout.maximumSidebarWidth
-    private let dividerWidth: CGFloat = 11
+    private let dividerWidth = ResizableDivider.thickness
 
     @State private var contentWidth: CGFloat = 0
     @ObservedObject private var tabDragSession = TabDragSession.shared
@@ -27,21 +25,21 @@ struct TabBarView: View {
     /// also auch kein Vorlauf in Seitenleistenbreite und kein Umschalter.
     private var hasProject: Bool { workspace.projectURL != nil }
     private var sidebarVisible: Bool {
-        SidebarVisibility.isVisible(userWantsSidebar: workspace.showSidebar, hasProject: hasProject)
+        SidebarVisibility.isVisible(userWantsSidebar: workspace.showSidebar, hasProject: hasProject, contentWidth: contentWidth)
     }
 
     // Die Seitenleisten-Breite liegt pro Fenster auf dem `workspace`, damit der
     // Titelleisten-Vorlauf exakt mit der Seitenleiste darunter fluchtet und der
     // Splitter nur dieses Fenster verändert.
     private var effectiveSidebarWidth: CGFloat {
-        let maximum = contentWidth > 0
-            ? SplitterSizing.leadingMaximum(
-                total: Double(contentWidth), splitter: Double(dividerWidth),
-                minimumLeading: sidebarMinWidth, minimumTrailing: 240,
-                absoluteMaximum: sidebarMaxWidth
-            )
-            : sidebarMaxWidth
-        return CGFloat(min(max(workspace.sidebarWidth, sidebarMinWidth), maximum))
+        SidebarVisibility.effectiveWidth(workspace.sidebarWidth, in: contentWidth)
+    }
+
+    private var sidebarHint: Text {
+        if !SidebarVisibility.fitsSidebar(contentWidth) {
+            return Text("Für die Seitenleiste das Fenster verbreitern")
+        }
+        return workspace.showSidebar ? Text("Seitenleiste ausblenden") : Text("Seitenleiste einblenden")
     }
 
     var body: some View {
@@ -100,11 +98,12 @@ struct TabBarView: View {
                 Button { workspace.showSidebar.toggle() } label: {
                     // Bewusst nur im eingeklappten Zustand hinterlegt: offen
                     // ruht der Schalter direkt über der Seitenleiste (surfaceBase).
-                    titlebarIcon("sidebar.left", active: !workspace.showSidebar)
+                    titlebarIcon("sidebar.left", active: !sidebarVisible)
                 }
                 .buttonStyle(.plain)
-                .help(workspace.showSidebar ? "Seitenleiste ausblenden" : "Seitenleiste einblenden")
-                .accessibilityLabel(workspace.showSidebar ? "Seitenleiste ausblenden" : "Seitenleiste einblenden")
+                .disabled(!SidebarVisibility.fitsSidebar(contentWidth))
+                .help(sidebarHint)
+                .accessibilityLabel(sidebarHint)
                 .padding(.trailing, 8)
             } else {
                 Spacer(minLength: 8)
@@ -118,17 +117,19 @@ struct TabBarView: View {
     /// Rechter Schalter für die integrierte Markdown-Vorschau. Bei normalen
     /// Textdateien bleibt er an Ort und Stelle, ist aber deaktiviert.
     private var previewToggle: some View {
-        Button {
+        let fits = SidebarVisibility.fitsPreview(contentWidth, occupiedLeading: sidebarVisible ? effectiveSidebarWidth + dividerWidth : 0)
+        let needsSpace = activeTabIsMarkdown && !workspace.activeMarkdownIsVisual && !fits
+        return Button {
             guard activeTabIsMarkdown else { return }
             showPreview.toggle()
         } label: {
-            titlebarIcon("sidebar.right", active: activeTabIsMarkdown && showPreview)
-                .foregroundColor(activeTabIsMarkdown && showPreview
+            titlebarIcon("sidebar.right", active: activeTabIsMarkdown && showPreview && !needsSpace)
+                .foregroundColor(activeTabIsMarkdown && showPreview && !needsSpace
                                  ? Theme.accentReadable : Theme.textSecondary)
         }
         .buttonStyle(.plain)
-        .disabled(!activeTabIsMarkdown)
-        .help(showPreview
+        .disabled(!activeTabIsMarkdown || needsSpace)
+        .help(needsSpace ? "Für die Vorschau das Fenster verbreitern oder die Seitenleiste ausblenden" : showPreview
               ? "Markdown-Vorschau ausblenden"
               : "Markdown-Vorschau einblenden")
     }

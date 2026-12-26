@@ -1,10 +1,13 @@
 use super::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    os::unix::fs::MetadataExt,
     path::PathBuf,
 };
 
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+
+#[cfg(unix)]
 #[derive(Clone, PartialEq, Eq)]
 struct Stamp {
     resolved: PathBuf,
@@ -14,27 +17,37 @@ struct Stamp {
     modified: (i64, i64),
     changed: (i64, i64),
 }
+#[cfg(windows)]
+type Stamp = (u64, u64, u64, i64, i64, i64, u32);
+
+#[cfg(windows)]
+fn stamp(path: &std::path::Path) -> Option<Stamp> {
+    use crate::windows_native::files;
+
+    files::stamp(&files::open(path, false).ok()?).ok()
+}
+
+#[cfg(unix)]
+fn stamp(path: &std::path::Path) -> Option<Stamp> {
+    let resolved = path.canonicalize().ok()?;
+    let metadata = std::fs::metadata(&resolved).ok()?;
+    Some(Stamp {
+        resolved,
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        size: metadata.len(),
+        modified: (metadata.mtime(), metadata.mtime_nsec()),
+        changed: (metadata.ctime(), metadata.ctime_nsec()),
+    })
+}
+
 type Stamps = BTreeMap<String, Option<Stamp>>;
 
 fn stamps(cache: &images::Cache) -> Stamps {
     cache
         .images
         .iter()
-        .map(|(key, image)| {
-            let stamp = (|| {
-                let resolved = image.source.path.canonicalize().ok()?;
-                let metadata = std::fs::metadata(&resolved).ok()?;
-                Some(Stamp {
-                    resolved,
-                    device: metadata.dev(),
-                    inode: metadata.ino(),
-                    size: metadata.len(),
-                    modified: (metadata.mtime(), metadata.mtime_nsec()),
-                    changed: (metadata.ctime(), metadata.ctime_nsec()),
-                })
-            })();
-            (key.clone(), stamp)
-        })
+        .map(|(key, image)| (key.clone(), stamp(&image.source.path)))
         .collect()
 }
 
@@ -47,7 +60,10 @@ fn refresh(
     let (kept, watched) = std::mem::take(&mut old.images)
         .into_iter()
         .partition(|(_, image)| retain(image));
-    let mut retained = images::Cache { images: kept, warnings: Vec::new() };
+    let mut retained = images::Cache {
+        images: kept,
+        warnings: Vec::new(),
+    };
     old.images = watched;
     let current = stamps(&old);
     if current == before {
@@ -89,17 +105,24 @@ fn refresh_referenced(
     let references = images::Sources::collect(source, path, session);
     // Zu einer erfolgreichen Bildrücknahme gehört ein vorübergehend fehlender
     // öffentlicher Name. Wiederholen prüft die erhaltenen Bytes vor der Freigabe.
-    let (cache, stamps, changed) = refresh(cache, before, |image| {
-        held_for_redo.contains(&image.source.path)
-            && references.as_ref().is_ok_and(|refs| !refs.0.contains_key(&image.source.raw))
-    }, cancel);
+    let (cache, stamps, changed) = refresh(
+        cache,
+        before,
+        |image| {
+            held_for_redo.contains(&image.source.path)
+                && references
+                    .as_ref()
+                    .is_ok_and(|refs| !refs.0.contains_key(&image.source.raw))
+        },
+        cancel,
+    );
     // Undo-Versionen bleiben im Cache. Nur vollständig geprüfte Quellverweise
     // erlauben es, Meldungen für nicht mehr verwendete Bilder auszublenden.
     let warnings = cache.images.values().any(|image| {
         image.version.is_empty()
-            && references
-                .as_ref()
-                .map_or(true, |references| references.0.contains_key(&image.source.raw))
+            && references.as_ref().map_or(true, |references| {
+                references.0.contains_key(&image.source.raw)
+            })
     });
     (cache, stamps, changed, warnings)
 }
@@ -156,14 +179,20 @@ pub(super) fn start(editor: &Rc<RichEditor>) {
         let input_revision = editor.input_revision.get();
         let operation = editor.operation.get();
         let path = editor.document.upgrade().and_then(|doc| doc.disk_path());
-        let held_for_redo = path.as_deref().and_then(std::path::Path::parent).map_or_else(
-            BTreeSet::new,
-            |parent| editor.assets.borrow().records.values()
-                .filter(|record| !record.visible && !record.receipt.is_applied())
-                .flat_map(|record| record.receipt.preview())
-                .map(|entry| parent.join(&entry.relative))
-                .collect(),
-        );
+        let held_for_redo = path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map_or_else(BTreeSet::new, |parent| {
+                editor
+                    .assets
+                    .borrow()
+                    .records
+                    .values()
+                    .filter(|record| !record.visible && !record.receipt.is_applied())
+                    .flat_map(|record| record.receipt.preview())
+                    .map(|entry| parent.join(&entry.relative))
+                    .collect()
+            });
         let source_path = path.clone();
         let source = editor.expected.borrow().clone();
         let session = editor.session.clone();
@@ -178,7 +207,15 @@ pub(super) fn start(editor: &Rc<RichEditor>) {
             .collect::<BTreeMap<_, _>>();
         crate::git_view::background(
             move || {
-                Ok(refresh_referenced(cache, old, &source, source_path.as_deref(), &session, &held_for_redo, &cancel))
+                Ok(refresh_referenced(
+                    cache,
+                    old,
+                    &source,
+                    source_path.as_deref(),
+                    &session,
+                    &held_for_redo,
+                    &cancel,
+                ))
             },
             move |result| {
                 busy.set(false);
@@ -251,14 +288,26 @@ mod tests {
         }
         assert!(images::Sources::collect(&source, Some(&path), "watch").is_err());
         let (mut cache, stamps, changed, warning) = refresh_referenced(
-            cache, Stamps::default(), &source, Some(&path), "watch", &BTreeSet::new(), &cancel,
+            cache,
+            Stamps::default(),
+            &source,
+            Some(&path),
+            "watch",
+            &BTreeSet::new(),
+            &cancel,
         );
         assert!(changed && warning);
         assert_eq!(cache.images.len(), 1);
         assert!(cache.images.values().all(|image| image.version.is_empty()));
         cache.warnings.clear();
         let (_, _, changed, warning) = refresh_referenced(
-            cache, stamps, &source, Some(&path), "watch", &BTreeSet::new(), &cancel,
+            cache,
+            stamps,
+            &source,
+            Some(&path),
+            "watch",
+            &BTreeSet::new(),
+            &cancel,
         );
         assert!(!changed && warning);
     }

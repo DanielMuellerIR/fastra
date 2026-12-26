@@ -1,10 +1,12 @@
 //! Konservative Verweisprüfung vor dem Verschieben eigener Bilddateien.
 use super::*;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::BTreeSet,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
 };
+
 thread_local! {static WINDOWS:RefCell<Vec<std::rc::Weak<Ui>>>=const{RefCell::new(Vec::new())};}
 pub(super) fn register(ui: &Rc<Ui>) {
     WINDOWS.with(|list| {
@@ -30,8 +32,13 @@ pub(crate) struct OpenSnapshot {
     pub complete: bool,
 }
 fn uncertain_unsaved(source: &str) -> bool {
-    let Ok(events) = crate::markdown::syntax::events(source, &Cancellation::default()) else { return true };
-    events.into_iter().enumerate().any(|(count, (event, _, _))| {
+    let Ok(events) = crate::markdown::syntax::events(source, &Cancellation::default()) else {
+        return true;
+    };
+    events
+        .into_iter()
+        .enumerate()
+        .any(|(count, (event, _, _))| {
             count > 100000
                 || match event {
                     Event::Start(Tag::Image { .. }) | Event::Html(_) | Event::InlineHtml(_) => true,
@@ -130,29 +137,51 @@ struct Entry {
     changed: (i64, i64),
 }
 fn folder(path: &Path) -> Result<Vec<Entry>, String> {
+    #[cfg(windows)]
+    let _directory = crate::windows_native::files::open(path, true).map_err(|e| e.to_string())?;
     let mut entries = Vec::new();
     for item in std::fs::read_dir(path).map_err(|e| e.to_string())? {
         if entries.len() >= 10000 {
             return Err("Reference directory entry limit".into());
         }
         let item = item.map_err(|e| e.to_string())?;
-        let meta = std::fs::symlink_metadata(item.path()).map_err(|e| e.to_string())?;
-        entries.push(Entry {
-            name: item.file_name(),
-            identity: (meta.dev(), meta.ino()),
-            file: meta.is_file(),
-            bytes: if meta.is_file() { meta.len() } else { 0 },
-            modified: if meta.is_file() {
-                (meta.mtime(), meta.mtime_nsec())
-            } else {
-                (0, 0)
-            },
-            changed: if meta.is_file() {
-                (meta.ctime(), meta.ctime_nsec())
-            } else {
-                (0, 0)
-            },
-        });
+        #[cfg(windows)]
+        {
+            use crate::windows_native::files;
+
+            let directory = item.file_type().map_err(|e| e.to_string())?.is_dir();
+            let stamp = files::open(&item.path(), directory)
+                .and_then(|file| files::stamp(&file))
+                .map_err(|e| e.to_string())?;
+            entries.push(Entry {
+                name: item.file_name(),
+                identity: (stamp.0, stamp.1),
+                file: !directory,
+                bytes: if directory { 0 } else { stamp.2 },
+                modified: if directory { (0, 0) } else { (stamp.3, 0) },
+                changed: if directory { (0, 0) } else { (stamp.4, 0) },
+            });
+        }
+        #[cfg(unix)]
+        {
+            let meta = std::fs::symlink_metadata(item.path()).map_err(|e| e.to_string())?;
+            entries.push(Entry {
+                name: item.file_name(),
+                identity: (meta.dev(), meta.ino()),
+                file: meta.is_file(),
+                bytes: if meta.is_file() { meta.len() } else { 0 },
+                modified: if meta.is_file() {
+                    (meta.mtime(), meta.mtime_nsec())
+                } else {
+                    (0, 0)
+                },
+                changed: if meta.is_file() {
+                    (meta.ctime(), meta.ctime_nsec())
+                } else {
+                    (0, 0)
+                },
+            });
+        }
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(entries)
@@ -165,27 +194,22 @@ pub(crate) struct Protection {
     entries: Vec<Entry>,
 }
 fn reference_path(raw: &str, document: &Path) -> Result<PathBuf, String> {
-    let path = crate::markdown::decode_path(raw)?;
-    let path = if path.is_absolute() {
-        path
-    } else {
-        document
-            .parent()
-            .ok_or("reference directory missing")?
-            .join(path)
-    };
-    if let Ok(path) = path.canonicalize() {
+    let path = crate::markdown::image_path(crate::markdown::decode_path(raw)?, Some(document))?;
+    #[cfg(windows)]
+    let path = fastra_io::resolve_local_path(&path, &Cancellation::default())
+        .map_err(|e| e.to_string())?;
+    if let Ok(path) = fastra_io::canonicalize_local(&path) {
         return Ok(path);
     }
-    Ok(path
-        .parent()
-        .ok_or("reference directory missing")?
-        .canonicalize()
+    Ok(fastra_io::canonicalize_local(path.parent().ok_or("reference directory missing")?)
         .map_err(|e| e.to_string())?
         .join(path.file_name().ok_or("reference name missing")?))
 }
 fn collect(source: &str, document: &Path, protection: &mut Protection) {
-    let Ok(events) = crate::markdown::syntax::events(source, &Cancellation::default()) else { protection.all = true; return };
+    let Ok(events) = crate::markdown::syntax::events(source, &Cancellation::default()) else {
+        protection.all = true;
+        return;
+    };
     for (count, (event, _, _)) in events.into_iter().enumerate() {
         if count > 100000 {
             protection.all = true;
@@ -224,12 +248,23 @@ impl Protection {
     ) -> Self {
         Self::scan_bound(document, opened, complete, true, cancel)
     }
-    pub fn scan_target(document: &Path, opened: &[(PathBuf,String)], complete: bool, cancel: &Cancellation) -> Self {
+    pub fn scan_target(
+        document: &Path,
+        opened: &[(PathBuf, String)],
+        complete: bool,
+        cancel: &Cancellation,
+    ) -> Self {
         let exists = std::fs::symlink_metadata(document);
         let readable = !matches!(&exists,Err(error) if error.kind()==std::io::ErrorKind::NotFound);
         Self::scan_bound(document, opened, complete, readable, cancel)
     }
-    fn scan_bound(document: &Path, opened: &[(PathBuf,String)], complete: bool, read_document: bool, cancel: &Cancellation) -> Self {
+    fn scan_bound(
+        document: &Path,
+        opened: &[(PathBuf, String)],
+        complete: bool,
+        read_document: bool,
+        cancel: &Cancellation,
+    ) -> Self {
         let folder_path = document
             .parent()
             .unwrap_or_else(|| Path::new("/"))
@@ -243,7 +278,11 @@ impl Protection {
         };
         let result = (|| {
             protection.entries = folder(&protection.folder)?;
-            let mut paths = if read_document { vec![document.to_owned()] } else { Vec::new() };
+            let mut paths = if read_document {
+                vec![document.to_owned()]
+            } else {
+                Vec::new()
+            };
             for entry in &protection.entries {
                 let path = protection.folder.join(&entry.name);
                 if path == document {
@@ -278,7 +317,7 @@ impl Protection {
                 // Auch ein direkt geöffnetes Bilddokument besitzt seinen Dateinamen, ohne einen Markdown-Verweis zu enthalten.
                 protection
                     .paths
-                    .insert(path.canonicalize().unwrap_or_else(|_| path.clone()));
+                    .insert(fastra_io::canonicalize_local(path).unwrap_or_else(|_| path.clone()));
                 collect(text, path, &mut protection);
             }
             Ok::<(), String>(())
@@ -394,4 +433,19 @@ mod tests {
         std::fs::write(&document, "changed").unwrap();
         assert!(!protection.current(&Cancellation::default()));
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn rich_reference_protection_resolves_parent_images() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let root = fastra_io::canonicalize_local(dir.path()).unwrap();
+    std::fs::create_dir(root.join("docs")).unwrap();
+    std::fs::create_dir(root.join("images")).unwrap();
+    let image = root.join("images/a#b.png");
+    std::fs::write(&image, b"image").unwrap();
+    assert_eq!(
+        reference_path("../images/a%23b.png", &root.join("docs/main.md")).unwrap(),
+        image
+    );
 }

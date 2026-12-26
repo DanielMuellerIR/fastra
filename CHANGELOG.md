@@ -7,6 +7,88 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.244.6] — 2026-12-26
+
+### Behoben
+
+- **Textdateien öffnen.** Fastra öffnet Dateien mit der Endung `.txt` und Dateien ohne Endung direkt, ohne auf das Importwerkzeug zu warten. Unter Windows und Linux zeigt das Startfenster bei einer einzelnen solchen Datei gleich das Dokument. Damit entfällt der Wechsel vom leeren Starttab, der unter Windows mit aktiven Bedienungshilfen zum Absturz führen konnte.
+
+## [v1.244.5] — 2026-12-26
+
+### Behoben
+
+- **Windows-Editor:** GTK und GtkSourceView prüfen native Einfügungen, Löschungen und Zeilenumbrüche vor der Textänderung. Die Pakete enthalten jetzt die dafür erforderlichen Anpassungen und den GLib-Helfer für den lokalen Sitzungsbus. Fastra verwendet die aktuelle GTK-Einstellung für das helle und dunkle Farbschema.
+
+## [v1.244.4] — 2026-12-26
+
+### Behoben
+
+- **4D-Sprachserver unter Windows:** Fastra prüft vor der Profilabfrage, ob es mit erhöhten Rechten läuft, und bricht in diesem Fall ab. Es öffnet oder erstellt den Ordner `%APPDATA%\tool4d` nur auf einem lokalen NTFS-Festlaufwerk. Bei umgeleiteten Profilen entfällt die vorherige Suche nach dem Ordner auf einem Netzwerkserver.
+
+## [v1.244.3] — 2026-12-26
+
+### Behoben
+
+- **4D-Sprachserver unter Windows:** Belegt ein anderes Programm die Window Station der Anmeldung, erstellt Fastra eine eigene Station für den isolierten Worker. Die vorhandene Station bleibt unverändert. Fehlt beim ersten Start der Profilordner `%APPDATA%\tool4d`, legt Fastra ihn mit normalen Benutzerrechten an. Damit können `tool4d.exe` 20.9 und 21.3 starten, ohne Schreibrechte auf das Benutzerprofil zu erhalten.
+
+## [v1.244.2] — 2026-12-26
+
+### Behoben
+
+- **4D-Sprachserver unter Windows:** `tool4d.exe` 20.9 und 21.3 können ihre GUI-Bibliotheken jetzt im isolierten Prozess laden. Zuvor brach der Start mit `0xC0000142` ab. Fastra erstellt dafür einen zufällig benannten Desktop auf einer nicht interaktiven Window Station. Eine bestehende Station wird nur mit passendem Besitzer, passenden Zugriffsrechten und niedriger Integritätsstufe verwendet. Bei erhöhten Rechten bricht Fastra den Start des Sprachservers ab. Fastra prüft die niedrige Integritätsstufe und die eingeschränkten Berechtigungen von Worker und Sprachserver. Nur der temporäre Arbeitsordner erhält dafür eine vererbbare Freigabe für Schreibzugriffe mit niedriger Integritätsstufe.
+
+## [v1.244.1] — 2026-12-26
+
+### Behoben
+
+- **Windows-Dateisicherheit & Export:** PDF-, Diff- und HTML-Exporte binden Elternverzeichnis sowie den ursprünglichen Zielzustand (frei vs. vorhanden) und überschreiben keine inzwischen angelegte Datei. Beim Ersetzen einer PDF-Datei gilt für beide Dateien eine Grenze von je 32 MiB; private Sitzungs- und Sperrdateien werden über denselben geprüften Handle gelöscht (`FileDispositionInfo`) statt mit Sharing-Violation abzubrechen.
+- **Windows-Pfade, Suche, Vergleich & 4D:** Einheitliche lokale Pfadnormalisierung für Projektbaum, Git-Status, Hunk-Staging, Ordner-Workflows (inkl. Identitätsabgleich bei abweichender Groß-/Kleinschreibung), Ordnervergleich (inkl. Erhalt der rechten Schreibweise), Viewer, Hex-Editor, „Speichern unter“, Sitzungs-Startwiederherstellung und relative `..`-Bildpfade in Markdown. 4D-Laufzeit verwendet durchgängig 64-Bit-`FILE_ID_INFO` und kopiert für LSP-Abfragen selektiv die Diagnose-Eingabebasis ohne fremde Datendateien.
+- **Windows-Dienste, Recovery & Vorlagen:** `fastra-control`- und `fastra-diff`-Named-Pipes bleiben nach frühen Client-Abbrüchen (`ERROR_NO_DATA`) aktiv; externe Diff-Validierung blockiert den Accept-Thread nicht mehr. Der Wiederherstellungsdialog unterstützt abgebrochene Einzeldokument-Bereinigungen (`finish_document_save`) ohne fehlende Originalkopie leer darzustellen. Die Suchvorlagenliste schützt ungesicherte Entwürfe vor Auswahlwechseln und zeigt Hinweise für geschützte oder erweiterte Vorlagen im rechten Bereich.
+- **Windows-UI, Gebietsschema, Instanzen & Setup:** Titel-Großschreibung liest das Windows-Benutzergebietsschema (`GetUserDefaultLocaleName`) unabhängig von der Oberflächensprache; WebView2-Vorschau, visueller Markdown-Editor und Titelleiste synchronisieren den Dunkelmodus auch bei erzwungenem dunklem GTK-Theme; eine SID-/Sitzungs-gebundene Einzelinstanz-Pipe leitet Aufrufe und Dienst-Flags sauber an die laufende Fastra-Instanz weiter. Installation, Deinstallation und In-App-Updater prüfen Registry-Eigentum, halten `DisplayVersion` synchron, verhindern das Wiederherstellen halb gelöschter Versionen und unterstützen `windows/package.ps1 -OfflineTest`.
+- **Ordneränderungen:** Übernehmen und Rückgängig prüfen offene Dateien fensterübergreifend und aktualisieren saubere Tabs am bisherigen Dateipfad.
+
+## [v1.244.0] — 2026-12-26
+
+### Hinzugefügt
+
+- **Windows 11 (x64 & ARM64):** Vollständige native Portierung von Fastra für Windows 11 auf x64 und ARM64 mit portablen ZIP-Paketen (`Fastra-*-windows-{arm64,x64}-portable.zip`) sowie Per-User-Setup-Paketen (`*-setup.zip`, `install.cmd`/`uninstall.cmd`, HKCU `App Paths\Fastra.exe`, atomarer Versionswechsel über `current-version.txt`) ohne Entwickler-PATH.
+- **Laufzeit & Barrierefreiheit (Windows):** Selbstgebaute `libgtk-4-1.dll` mit AccessKit (Windows UI Automation / Narrator), gepatchtes Pango 1.59 für den Soft-Wrap-Vertrag, gepinnte ICU 78.3, gebündelte Schriften (Geist, Geist Mono, Sora) und `Fastra.exe`-Launcher mit ausschließlichen Windows-Inbox-DLLs (`+crt-static`).
+- **Dateizugriff & Transaktionen (Windows):** NTFS-Handle- und Identitätsbindung (`NtCreateFile`, `FileIdInfo`, `NtSetInformationFile(FileRenameInformationEx)`), Schutz vor Reparse-Points/Junctions/ADS/Gerätenamen, Sharing-Violation-Erkennung, atomare Journale, Undo und Crash-Recovery.
+- **Markdown, WebView2 & Helfer (Windows):** Lokale Markdown-Vorschau, visueller ProseMirror-Editor und PDF-Druck über WebView2 mit strikter Netzwerksperre; Smart-Paste samt Undo über `md-clip.exe`; Dokumentimport über `poormans-text.exe` samt Rückweg „In Fastra öffnen“.
+- **Steuerung, Git, 4D & Updates (Windows):** SID-gebundene Named Pipes für `fastra-control.exe` und `fastra-diff.exe`, Git-Workflows mit racy-git-sicherem Temp-Index, isolierte 4D-/tool4d-Worker (Restricted Token & AppContainer) sowie Ed25519-signierter Windows-Update-Kanal (`windows-feed.json`, `windows/sign-feed.py`) mit ausdrücklicher Nutzerfreigabe.
+- **Doku & Tests (Windows):** Windows-Abschnitte in `README.md`, `README.de.md`, `docs/BUILD-AND-TEST.md`, `THIRD-PARTY-NOTICES.md`, Hilfe DE/EN sowie eigenständiges x64-Hardware-Abnahmeskript (`windows/test-hardware-x64.ps1`).
+
+## [v1.243.89] — 2026-12-22
+
+### Behoben
+
+- VoiceOver erklärt bei schmalen Projektfenstern, dass die Seitenleiste mehr Platz braucht.
+
+## [v1.243.88] — 2026-12-20
+
+### Behoben
+
+- Auf dem Mac bleibt der Quelltext in schmalen Projektfenstern sichtbar.
+  Die Markdown-Vorschau und die Seitenleiste kehren bei genügend Platz zurück.
+- „Alles committen“ behält die Nachricht bei laufenden Git-Vorgängen zur
+  erneuten Bestätigung und erklärt den Abbruch bei einem Projektwechsel.
+  Unter Linux respektiert der Commitdialog den gewählten Tastaturfokus.
+- Unter Linux lässt sich das Dokumentfenster ohne Seitenleiste auf 380 Pixel
+  verkleinern. Neue Sicherungen bleiben mit Version 1.243.86 lesbar.
+
+## [v1.243.87] — 2026-12-19
+
+### Behoben
+
+- In schmalen Dokumentfenstern bleibt der linke Rand des Markdown-Editors
+  sichtbar, auch bei eingeblendeten Tabellenwerkzeugen.
+
+## [v1.243.86] — 2026-12-17
+
+### Behoben
+
+- **Git.** Fehlt die Commit-Nachricht, zeigt Fastra einen Hinweis. Auf dem Mac setzt die Seitenleiste den Cursor ins Eingabefeld. Unter Linux bleibt nach dem Leeren des Feldes sichtbar, weshalb die Vorschau gesperrt ist.
+
 ## [v1.243.85] — 2026-12-17
 
 ### Behoben

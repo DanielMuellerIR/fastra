@@ -119,7 +119,8 @@ extension Workspace {
               let replacement = ConflictMarkerParser.replacement(
                 in: tab.content, block: block, choice: choice
               ) else {
-            NSSound.beep(); return
+            warningHandler(.conflictResolutionUnavailable)
+            return
         }
         let tabID = tab.id
         let request = ConflictEditorReplacementRequest(

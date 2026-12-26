@@ -22,6 +22,8 @@ struct View {
     job: Cell<u64>,
     cancel: RefCell<Cancellation>,
     picker: gtk::DropDown,
+    list: gtk::ListView,
+    selection: gtk::SingleSelection,
     form: gtk::Grid,
     name: gtk::Entry,
     category: gtk::DropDown,
@@ -58,9 +60,7 @@ pub(super) fn message(error: &Error, lang: Language) -> String {
     }
 }
 pub(super) fn config() -> Result<PathBuf, Error> {
-    let root = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))
+    let root = crate::platform::base("XDG_CONFIG_HOME", ".config")
         .ok_or_else(|| Error::Invalid("config directory".into()))?;
     if !root.is_absolute() {
         return Err(Error::Invalid("absolute config directory".into()));
@@ -194,7 +194,6 @@ pub fn show(ui: &Rc<Ui>) {
     let picker = git_view::file_dropdown();
     root.append(&picker);
     let info = label("");
-    root.append(&info);
     let form = gtk::Grid::builder()
         .column_spacing(12)
         .row_spacing(8)
@@ -255,38 +254,136 @@ pub fn show(ui: &Rc<Ui>) {
     // Wie die Mac-Bibliothek: Liste links, Definition rechts; Zusatzdaten
     // bleiben aufklappbar, ohne den gewöhnlichen Entwurf zu verdrängen.
     let main = gtk::Paned::new(gtk::Orientation::Horizontal);
-    main.set_resize_start_child(false); main.set_shrink_start_child(false); main.set_shrink_end_child(false); main.set_position(210); main.set_vexpand(true);
+    main.set_resize_start_child(false);
+    main.set_shrink_start_child(false);
+    main.set_shrink_end_child(false);
+    main.set_position(210);
+    main.set_vexpand(true);
     let selection = gtk::SingleSelection::new(None::<gtk::gio::ListModel>);
-    selection.set_autoselect(false); selection.set_can_unselect(true);
+    selection.set_autoselect(false);
+    selection.set_can_unselect(true);
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| { let item = item.downcast_ref::<gtk::ListItem>().unwrap(); let text = gtk::Label::new(None); text.set_xalign(0.); text.set_ellipsize(gtk::pango::EllipsizeMode::End); text.set_margin_start(10); text.set_margin_end(10); text.set_margin_top(5); text.set_margin_bottom(5); item.set_child(Some(&text)); });
-    factory.connect_bind(|_, item| { let item = item.downcast_ref::<gtk::ListItem>().unwrap(); let text = item.child().unwrap().downcast::<gtk::Label>().unwrap(); if let Some(value) = item.item().and_downcast::<gtk::StringObject>() { text.set_text(&value.string()); text.set_tooltip_text(Some(&value.string())); } });
-    let list = gtk::ListView::new(Some(selection.clone()), Some(factory)); list.add_css_class("tool-sidebar");
-    let model = selection.downgrade(); picker.connect_model_notify(move |picker| { if let Some(model) = model.upgrade() { model.set_model(picker.model().as_ref()); } });
-    picker.bind_property("selected", &selection, "selected").bidirectional().sync_create().build();
-    let left = gtk::Box::new(gtk::Orientation::Vertical, 6); left.set_width_request(180); left.append(&scroll(&list));
-    for item in [&new,&delete] { if let Some(parent) = item.parent().and_downcast::<gtk::FlowBoxChild>() { parent.set_child(None::<&gtk::Widget>); } }
-    let local = gtk::Box::new(gtk::Orientation::Horizontal, 8); local.append(&new); local.append(&delete);
+    factory.connect_setup(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let text = gtk::Label::new(None);
+        text.set_xalign(0.);
+        text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        text.set_margin_start(10);
+        text.set_margin_end(10);
+        text.set_margin_top(5);
+        text.set_margin_bottom(5);
+        item.set_child(Some(&text));
+    });
+    factory.connect_bind(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let text = item.child().unwrap().downcast::<gtk::Label>().unwrap();
+        if let Some(value) = item.item().and_downcast::<gtk::StringObject>() {
+            text.set_text(&value.string());
+            text.set_tooltip_text(Some(&value.string()));
+        }
+    });
+    let list = gtk::ListView::new(Some(selection.clone()), Some(factory));
+    list.add_css_class("tool-sidebar");
+    let model = selection.downgrade();
+    picker.connect_model_notify(move |picker| {
+        if let Some(model) = model.upgrade() {
+            model.set_model(picker.model().as_ref());
+        }
+    });
+    let left = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    left.set_width_request(180);
+    left.append(&scroll(&list));
+    for item in [&new, &delete] {
+        if let Some(parent) = item.parent().and_downcast::<gtk::FlowBoxChild>() {
+            parent.set_child(None::<&gtk::Widget>);
+        }
+    }
+    let local = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    local.append(&new);
+    local.append(&delete);
     let right = column();
-    let form_scroll = form.ancestor(gtk::ScrolledWindow::static_type()).unwrap().downcast::<gtk::ScrolledWindow>().unwrap();
-    for item in [form_scroll.upcast_ref::<gtk::Widget>(), info.upcast_ref(), footer.upcast_ref(), status.upcast_ref()] { root.remove(item); }
-    form.set_valign(gtk::Align::Center); form_scroll.set_vexpand(true); right.append(&form_scroll);
-    let advanced = gtk::Grid::builder().row_spacing(8).column_spacing(12).build();
-    for old_row in [4,5] { for column in [0,1] { if let Some(child) = form.child_at(column, old_row) { form.remove(&child); advanced.attach(&child,column,old_row-4,1,1); } } }
-    let extra = gtk::Expander::builder().label(lang.text("Weitere Vorlagendaten", "Additional template data")).child(&advanced).build(); form.attach(&extra,0,4,2,1);
+    let form_scroll = form
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .unwrap()
+        .downcast::<gtk::ScrolledWindow>()
+        .unwrap();
+    for item in [
+        form_scroll.upcast_ref::<gtk::Widget>(),
+        footer.upcast_ref(),
+        status.upcast_ref(),
+    ] {
+        root.remove(item);
+    }
+    form.set_valign(gtk::Align::Center);
+    form_scroll.set_vexpand(true);
+    right.append(&form_scroll);
+    let advanced = gtk::Grid::builder()
+        .row_spacing(8)
+        .column_spacing(12)
+        .build();
+    for old_row in [4, 5] {
+        for column in [0, 1] {
+            if let Some(child) = form.child_at(column, old_row) {
+                form.remove(&child);
+                advanced.attach(&child, column, old_row - 4, 1, 1);
+            }
+        }
+    }
+    let extra = gtk::Expander::builder()
+        .label(lang.text("Weitere Vorlagendaten", "Additional template data"))
+        .child(&advanced)
+        .build();
+    form.attach(&extra, 0, 4, 2, 1);
+    info.add_css_class("dim-label");
     info.set_visible(false);
-    for action in [&export,&import] { if let Some(parent) = action.parent().and_downcast::<gtk::FlowBoxChild>() { parent.set_child(None::<&gtk::Widget>); } footer.prepend(action); }
-    let more = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text(lang.text("Weitere Aktionen", "More actions")).build(); let popover = gtk::Popover::new(); root.remove(&actions); popover.set_child(Some(&actions));
-    for button in [&duplicate, &reload, &discard, &inspect] { let popover = popover.downgrade(); button.connect_clicked(move |_| { if let Some(popover) = popover.upgrade() { popover.popdown(); } }); }
-    more.set_popover(Some(&popover)); local.append(&more);
-    for (button, title) in [(&new,lang.text("Neu", "New")), (&import,lang.text("Importieren …", "Import …")), (&export,lang.text("Exportieren …", "Export …")), (&save,lang.text("Speichern", "Save")), (&apply,lang.text("Anwenden", "Apply"))] {
-        button.set_tooltip_text(button.label().as_deref()); button.set_label(title);
+    right.append(&info);
+    for action in [&export, &import] {
+        if let Some(parent) = action.parent().and_downcast::<gtk::FlowBoxChild>() {
+            parent.set_child(None::<&gtk::Widget>);
+        }
+        footer.prepend(action);
+    }
+    let more = gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .tooltip_text(lang.text("Weitere Aktionen", "More actions"))
+        .build();
+    let popover = gtk::Popover::new();
+    root.remove(&actions);
+    popover.set_child(Some(&actions));
+    for button in [&duplicate, &reload, &discard, &inspect] {
+        let popover = popover.downgrade();
+        button.connect_clicked(move |_| {
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+        });
+    }
+    more.set_popover(Some(&popover));
+    local.append(&more);
+    for (button, title) in [
+        (&new, lang.text("Neu", "New")),
+        (&import, lang.text("Importieren …", "Import …")),
+        (&export, lang.text("Exportieren …", "Export …")),
+        (&save, lang.text("Speichern", "Save")),
+        (&apply, lang.text("Anwenden", "Apply")),
+    ] {
+        button.set_tooltip_text(button.label().as_deref());
+        button.set_label(title);
     }
     cancel_button.set_visible(false);
-    right.append(&local); right.append(&footer); right.append(&status);
-    main.set_start_child(Some(&left)); main.set_end_child(Some(&right));
-    for child in super::chrome::children(&root) { root.remove(&child); }
-    root.set_margin_top(0); root.set_margin_bottom(0); root.set_margin_start(0); root.set_margin_end(0); root.append(&main);
+    right.append(&local);
+    right.append(&footer);
+    right.append(&status);
+    main.set_start_child(Some(&left));
+    main.set_end_child(Some(&right));
+    for child in super::chrome::children(&root) {
+        root.remove(&child);
+    }
+    root.set_margin_top(0);
+    root.set_margin_bottom(0);
+    root.set_margin_start(0);
+    root.set_margin_end(0);
+    root.append(&main);
     window.set_child(Some(&root));
     let view = Rc::new(View {
         ui: Rc::downgrade(ui),
@@ -303,6 +400,8 @@ pub fn show(ui: &Rc<Ui>) {
         job: Cell::new(0),
         cancel: RefCell::new(Cancellation::default()),
         picker,
+        list,
+        selection,
         form,
         name,
         category,
@@ -343,9 +442,13 @@ pub fn show(ui: &Rc<Ui>) {
     let weak = Rc::downgrade(&view);
     view.picker.connect_selected_notify(move |picker| {
         if let Some(v) = weak.upgrade() {
-            if !v.loading.get() {
-                v.populate(picker.selected());
-            }
+            v.select(picker.selected());
+        }
+    });
+    let weak = Rc::downgrade(&view);
+    view.selection.connect_selected_notify(move |selection| {
+        if let Some(v) = weak.upgrade() {
+            v.select(selection.selected());
         }
     });
     for buffer in [
@@ -436,12 +539,19 @@ fn connect(button: &gtk::Button, view: &Rc<View>, action: impl Fn(&Rc<View>) + '
 impl View {
     fn refresh(&self) {
         if let (Some(ui), Some(snapshot)) = (self.ui.upgrade(), self.snapshot.borrow().as_ref()) {
-            template_menu::library_changed(&ui, self.builtins.iter().map(|p| (p, true)).chain(snapshot.collection.0.iter().map(|p| (p, false))));
+            template_menu::library_changed(
+                &ui,
+                self.builtins
+                    .iter()
+                    .map(|p| (p, true))
+                    .chain(snapshot.collection.0.iter().map(|p| (p, false))),
+            );
         }
         let builtin = (self.selected.get() as usize) < self.builtins.len();
         let ready = self.snapshot.borrow().is_some();
-        self.picker
-            .set_sensitive(!self.busy.get() && !self.dirty.get());
+        let can_select = !self.busy.get() && !self.dirty.get();
+        self.picker.set_sensitive(can_select);
+        self.list.set_sensitive(can_select);
         for b in [&self.new, &self.duplicate, &self.import, &self.export] {
             b.set_sensitive(ready && !self.busy.get() && !self.dirty.get());
         }
@@ -483,6 +593,21 @@ impl View {
             "Draft changed. Saving and filling the form are separate actions.",
         ));
         self.refresh();
+    }
+    fn select(&self, index: u32) {
+        if self.loading.get() {
+            return;
+        }
+        // Auch eine programmatische Auswahl darf keinen offenen Entwurf ersetzen.
+        let locked = self.busy.get() || self.dirty.get() || index == gtk::INVALID_LIST_POSITION;
+        let index = if locked { self.selected.get() } else { index };
+        self.loading.set(true);
+        self.picker.set_selected(index);
+        self.selection.set_selected(index);
+        self.loading.set(false);
+        if !locked && index != self.selected.get() {
+            self.populate(index);
+        }
     }
     fn populate(&self, index: u32) {
         let value = if (index as usize) < self.builtins.len() {
@@ -533,7 +658,23 @@ impl View {
         self.groups
             .buffer()
             .set_text(&serde_json::to_string_pretty(&value.group_labels).unwrap());
-        self.info.set_text(if !value.extra.is_empty()||!patterns::CATEGORIES.contains(&value.category.as_str()){self.lang.text("Unbekannte Angaben bleiben erhalten. Formularfüllung ist gesperrt; Definition als JSON prüfen.","Unknown fields are preserved. Filling the form is blocked; inspect the definition as JSON.")}else if (index as usize)<self.builtins.len(){self.lang.text("Mitgelieferte Vorlage, unveränderlich. Für Änderungen zuerst duplizieren.","Bundled template, read-only. Duplicate it before editing.")}else{self.lang.text("Eigene Vorlage. Import ersetzt nur ausdrücklich gleiche IDs; keine automatische Suche oder Ersetzung.","User template. Imports replace only explicitly identical IDs; no automatic search or replacement.")});
+        let unknown =
+            !value.extra.is_empty() || !patterns::CATEGORIES.contains(&value.category.as_str());
+        let notice = if unknown {
+            self.lang.text(
+                "Unbekannte Angaben bleiben erhalten. Formularfüllung ist gesperrt; Definition als JSON prüfen.",
+                "Unknown fields are preserved. Filling the form is blocked; inspect the definition as JSON.",
+            )
+        } else if (index as usize) < self.builtins.len() {
+            self.lang.text(
+                "Mitgelieferte Vorlage, unveränderlich. Für Änderungen zuerst duplizieren.",
+                "Bundled template, read-only. Duplicate it before editing.",
+            )
+        } else {
+            ""
+        };
+        self.info.set_text(notice);
+        self.info.set_visible(!notice.is_empty());
         *self.draft.borrow_mut() = Some(value);
         self.dirty.set(false);
         self.loading.set(false);
@@ -575,6 +716,7 @@ impl View {
             &labels.iter().map(String::as_str).collect::<Vec<_>>(),
         )));
         self.picker.set_selected(index as u32);
+        self.selection.set_selected(index as u32);
         self.loading.set(false);
         self.populate(index as u32);
     }
@@ -716,6 +858,7 @@ impl View {
         }
         self.loading.set(true);
         self.picker.set_selected(gtk::INVALID_LIST_POSITION);
+        self.selection.set_selected(gtk::INVALID_LIST_POSITION);
         self.loading.set(false);
         self.populate_value(p, gtk::INVALID_LIST_POSITION);
         self.dirty.set(true);
@@ -854,9 +997,9 @@ pub fn prevent_close(ui: &Ui) -> bool {
     false
 }
 mod archive;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod selftest;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub fn run_selftest(ui: Rc<Ui>) {
     selftest::run(ui);
 }

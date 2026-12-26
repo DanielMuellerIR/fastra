@@ -1,7 +1,8 @@
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
     io::Write,
-    os::unix::fs::PermissionsExt,
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
@@ -14,6 +15,7 @@ fn json(output: &std::process::Output) -> serde_json::Value {
 #[test]
 fn offline_capabilities_need_no_display_and_never_create_an_endpoint() {
     let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let out = binary()
         .args(["--capabilities", "--json"])
@@ -28,21 +30,13 @@ fn offline_capabilities_need_no_display_and_never_create_an_endpoint() {
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 #[test]
-fn malformed_files_fifos_and_oversized_stdin_return_json_errors() {
+fn malformed_files_and_oversized_stdin_return_json_errors() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("request");
     fs::write(&path, b"{}").unwrap();
     let out = binary().arg("--request").arg(&path).output().unwrap();
     assert!(!out.status.success());
     assert_eq!(json(&out)["error"]["code"], "invalidRequest");
-    let fifo = dir.path().join("fifo");
-    use std::os::unix::ffi::OsStrExt;
-    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    let started = Instant::now();
-    let out = binary().arg("--request").arg(fifo).output().unwrap();
-    assert_eq!(json(&out)["error"]["code"], "invalidRequest");
-    assert!(started.elapsed() < Duration::from_secs(2));
     let mut child = binary()
         .args(["--request", "-"])
         .stdin(Stdio::piped())
@@ -53,6 +47,20 @@ fn malformed_files_fifos_and_oversized_stdin_return_json_errors() {
     let out = child.wait_with_output().unwrap();
     assert_eq!(json(&out)["error"]["code"], "invalidRequest");
 }
+#[cfg(unix)]
+#[test]
+fn fifo_is_rejected_without_blocking() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("fifo");
+    let name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let started = Instant::now();
+    let out = binary().arg("--request").arg(fifo).output().unwrap();
+    assert_eq!(json(&out)["error"]["code"], "invalidRequest");
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+#[cfg(unix)]
 #[test]
 fn no_launch_reports_delivery_without_starting_an_app() {
     let dir = tempfile::tempdir().unwrap();

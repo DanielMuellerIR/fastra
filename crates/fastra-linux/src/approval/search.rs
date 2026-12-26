@@ -1,6 +1,6 @@
 use super::*;
 mod extraction;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(crate) mod group_test;
 mod groups;
 mod inline;
@@ -478,12 +478,17 @@ impl Surface {
                 .is_some_and(|p| !p.frozen.get() && p.render_ready.get())
     }
     fn selection_available(&self) -> bool {
-        self.ready.get() && self.pane.upgrade().is_some_and(|pane| {
-            !pane.frozen.get() && (pane.render_ready.get() || pane.render_error.get())
-        })
+        self.ready.get()
+            && self.pane.upgrade().is_some_and(|pane| {
+                !pane.frozen.get() && (pane.render_ready.get() || pane.render_error.get())
+            })
     }
     fn can_approve(&self) -> bool {
-        self.selection_available() && self.pane.upgrade().is_some_and(|pane| pane.allow_approval.get())
+        self.selection_available()
+            && self
+                .pane
+                .upgrade()
+                .is_some_and(|pane| pane.allow_approval.get())
     }
     pub(super) fn refresh(&self) {
         let Some(pane) = self.pane.upgrade() else {
@@ -518,17 +523,22 @@ impl Surface {
         }
         self.review.set_sensitive(approvable && count > 0);
         self.replace.set_sensitive(
-            self.available() && pane.allow_approval.get()
+            self.available()
+                && pane.allow_approval.get()
                 && total > 0
                 && self.selected.get().is_some()
                 && !self.single_busy.get()
                 && pane.on_replace.borrow().is_some()
-                && (self.disk || self.ui.upgrade().is_some_and(|ui| ui.active().is_some_and(|doc| !doc.source_edits_locked()))),
+                && (self.disk
+                    || self.ui.upgrade().is_some_and(|ui| {
+                        ui.active().is_some_and(|doc| !doc.source_edits_locked())
+                    })),
         );
         self.list.set_sensitive(selection_available);
         self.all.set_sensitive(approvable && count < total);
         self.none.set_sensitive(approvable && count > 0);
-        self.previous.set_sensitive(selection_available && total > 0);
+        self.previous
+            .set_sensitive(selection_available && total > 0);
         self.next.set_sensitive(selection_available && total > 0);
         self.refresh_rows();
         groups::refresh(self);

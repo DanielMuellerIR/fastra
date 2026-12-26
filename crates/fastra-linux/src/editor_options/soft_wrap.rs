@@ -24,13 +24,22 @@ pub(super) enum Indentation {
 pub(super) fn capable() -> bool {
     static CAPABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *CAPABLE.get_or_init(|| unsafe {
+        #[cfg(unix)]
         let symbol = libc::dlsym(
             libc::RTLD_DEFAULT,
             c"pango_fastra_wrap_capability_v1".as_ptr(),
         );
+        #[cfg(unix)]
         if symbol.is_null() {
             return false;
         }
+        #[cfg(windows)]
+        let Some(symbol) =
+            crate::windows_native::symbol("libpango-1.0-0.dll", c"pango_fastra_wrap_capability_v1")
+        else {
+            eprintln!("Fastra: native Pango wrap patch unavailable");
+            return false;
+        };
         let probe: unsafe extern "C" fn() -> u32 = std::mem::transmute(symbol);
         probe() == 0x4657_0002
     })
@@ -430,9 +439,9 @@ pub(super) fn sync_controls(state: &Options) {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>) {
     gui_test::run(ui);
 }

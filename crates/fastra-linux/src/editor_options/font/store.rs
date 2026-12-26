@@ -43,7 +43,7 @@ fn read(store: &Store, filename: &str) -> Result<Preference, String> {
 pub(super) fn load(root: &Path) -> Result<Preference, String> {
     load_named(root, "source-font.json")
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn save(root: &Path, face: Option<String>) -> Result<(), String> {
     save_named(root, "source-font.json", face)
 }
@@ -70,7 +70,7 @@ pub(in crate::editor_options) fn save_named(
         &lock,
     )
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;

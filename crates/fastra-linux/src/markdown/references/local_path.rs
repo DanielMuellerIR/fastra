@@ -1,18 +1,33 @@
 use fastra_core::Cancellation;
+#[cfg(unix)]
 use std::{
     collections::VecDeque,
     ffi::{CString, OsString},
-    fs,
-    io::{self, Read},
+    io::Read,
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::ffi::{OsStrExt, OsStringExt},
+        unix::{
+            ffi::{OsStrExt, OsStringExt},
+            fs::MetadataExt,
+        },
     },
-    path::{Component, Path, PathBuf},
+    path::Component,
 };
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
+#[cfg(windows)]
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+};
+
 #[derive(Debug)]
 pub(super) enum Error {
     NonLocal,
+    #[cfg(unix)]
     InvalidTable,
     InvalidPath,
     Cancelled,
@@ -23,14 +38,17 @@ impl From<io::Error> for Error {
         Self::Io(error)
     }
 }
+#[cfg(unix)]
 #[derive(Clone)]
 struct Mount {
     path: PathBuf,
     local: bool,
 }
+#[cfg(unix)]
 pub(super) struct LocalPaths {
     mounts: Vec<Mount>,
 }
+#[cfg(unix)]
 fn local_filesystem(kind: &str) -> bool {
     matches!(
         kind,
@@ -58,6 +76,7 @@ fn local_filesystem(kind: &str) -> bool {
             | "udf"
     )
 }
+#[cfg(unix)]
 fn unescape(value: &[u8]) -> Result<PathBuf, Error> {
     let mut out = Vec::with_capacity(value.len());
     let mut at = 0;
@@ -87,6 +106,7 @@ fn unescape(value: &[u8]) -> Result<PathBuf, Error> {
     }
     Ok(path)
 }
+#[cfg(unix)]
 impl LocalPaths {
     pub fn current(cancel: &Cancellation) -> Result<Self, Error> {
         cancel.check().map_err(|_| Error::Cancelled)?;
@@ -190,6 +210,16 @@ impl LocalPaths {
     pub fn metadata(&self, path: &Path, cancel: &Cancellation) -> Result<fs::Metadata, Error> {
         Ok(self.open(path, libc::O_PATH, cancel)?.metadata()?)
     }
+    pub fn identified_metadata(
+        &self,
+        path: &Path,
+        cancel: &Cancellation,
+    ) -> Result<(fs::Metadata, (u64, u64)), Error> {
+        let metadata = self.metadata(path, cancel)?;
+        let identity = (metadata.dev(), metadata.ino());
+        Ok((metadata, identity))
+    }
+
     pub fn directory(&self, path: &Path, cancel: &Cancellation) -> Result<fs::File, Error> {
         self.open(path, libc::O_RDONLY | libc::O_DIRECTORY, cancel)
     }
@@ -270,7 +300,92 @@ impl LocalPaths {
         Ok(current)
     }
 }
-#[cfg(test)]
+#[cfg(windows)]
+pub(super) struct LocalPaths;
+
+#[cfg(windows)]
+pub(super) struct LocalHandle {
+    pub(super) file: fs::File,
+    _parents: Vec<fs::File>,
+}
+
+#[cfg(windows)]
+impl LocalPaths {
+    pub fn current(cancel: &Cancellation) -> Result<Self, Error> {
+        cancel.check().map_err(|_| Error::Cancelled)?;
+        Ok(Self)
+    }
+
+    fn check_path(path: &Path) -> Result<(), Error> {
+        fastra_io::check_runtime_path(path).map_err(|error| {
+            if error.kind() == io::ErrorKind::PermissionDenied {
+                Error::NonLocal
+            } else {
+                Error::Io(error)
+            }
+        })
+    }
+
+    pub fn resolve(&self, path: &Path, cancel: &Cancellation) -> Result<PathBuf, Error> {
+        fastra_io::resolve_local_path(path, cancel).map_err(|error| {
+            if cancel.check().is_err() {
+                return Error::Cancelled;
+            }
+            match error.kind() {
+                io::ErrorKind::PermissionDenied => Error::NonLocal,
+                io::ErrorKind::InvalidInput => Error::InvalidPath,
+                _ => Error::Io(error),
+            }
+        })
+    }
+
+    fn open(&self, path: &Path, cancel: &Cancellation) -> Result<LocalHandle, Error> {
+        Self::check_path(path)?;
+        let mut paths = path.ancestors().collect::<Vec<_>>();
+        let mut handles = Vec::with_capacity(paths.len());
+        while let Some(path) = paths.pop() {
+            cancel.check().map_err(|_| Error::Cancelled)?;
+            // Jede Komponente einzeln öffnen. Die gehaltenen Eltern-Handles
+            // verhindern Schreiben und Umbenennen während des Abstiegs.
+            let file = fs::OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?;
+            fastra_io::check_runtime_file(&file)?;
+            handles.push(file);
+        }
+        let file = handles.pop().ok_or(Error::InvalidPath)?;
+        Ok(LocalHandle {
+            file,
+            _parents: handles,
+        })
+    }
+
+    pub fn metadata(&self, path: &Path, cancel: &Cancellation) -> Result<fs::Metadata, Error> {
+        Ok(self.open(path, cancel)?.file.metadata()?)
+    }
+
+    pub fn identified_metadata(
+        &self,
+        path: &Path,
+        cancel: &Cancellation,
+    ) -> Result<(fs::Metadata, (u64, u64)), Error> {
+        let handle = self.open(path, cancel)?;
+        let id = fastra_io::file_identity(&handle.file)?;
+        Ok((handle.file.metadata()?, (id.device, id.inode)))
+    }
+
+    pub fn directory(&self, path: &Path, cancel: &Cancellation) -> Result<LocalHandle, Error> {
+        let handle = self.open(path, cancel)?;
+        if !handle.file.metadata()?.is_dir() {
+            return Err(io::Error::from(io::ErrorKind::NotADirectory).into());
+        }
+        Ok(handle)
+    }
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;

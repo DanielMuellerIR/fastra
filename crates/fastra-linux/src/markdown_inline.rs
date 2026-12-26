@@ -168,6 +168,15 @@ pub(super) fn install(
             if !view.has_focus() || !allowed(&doc) {
                 return glib::Propagation::Proceed;
             }
+            #[cfg(windows)]
+            if super::editor_shortcuts::alt_graph(state) {
+                return glib::Propagation::Proceed;
+            }
+            #[cfg(windows)]
+            if let Some(id) = windows_shift_command(key, state) {
+                command(&ui, &doc, id);
+                return glib::Propagation::Stop;
+            }
             let ctrl = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
             let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
             let alt = state.contains(gtk::gdk::ModifierType::ALT_MASK);
@@ -180,10 +189,15 @@ pub(super) fn install(
                 (gtk::gdk::Key::h, true, false) => "highlight",
                 (gtk::gdk::Key::k, true, false) => "code",
                 (gtk::gdk::Key::k, false, false) => "link",
+                #[cfg(unix)]
                 (gtk::gdk::Key::Return, false, true) => "hardBreak",
+                #[cfg(unix)]
                 (gtk::gdk::Key::_1, false, true) => "heading1",
+                #[cfg(unix)]
                 (gtk::gdk::Key::_2, false, true) => "heading2",
+                #[cfg(unix)]
                 (gtk::gdk::Key::_3, false, true) => "heading3",
+                #[cfg(unix)]
                 (gtk::gdk::Key::_0, false, true) => "plainParagraph",
                 (gtk::gdk::Key::asterisk, true, false) | (gtk::gdk::Key::_8, true, false) => {
                     "bulletList"
@@ -194,6 +208,7 @@ pub(super) fn install(
                 (gtk::gdk::Key::parenleft, true, false) | (gtk::gdk::Key::_9, true, false) => {
                     "quote"
                 }
+                #[cfg(unix)]
                 (gtk::gdk::Key::t, true, true) => "insertTable",
                 _ => return glib::Propagation::Proceed,
             };
@@ -398,4 +413,37 @@ pub(super) fn table_prompt(
     window.set_child(Some(&root));
     window.set_default_widget(Some(&insert));
     window.present();
+}
+
+#[cfg(windows)]
+fn windows_shift_command(
+    key: gtk::gdk::Key,
+    modifiers: gtk::gdk::ModifierType,
+) -> Option<&'static str> {
+    use gtk::gdk::Key;
+    if !super::editor_shortcuts::shifted(modifiers, false) {
+        return None;
+    }
+    Some(match key.to_lower() {
+        Key::Return => "hardBreak",
+        Key::_1 | Key::exclam => "heading1",
+        Key::_2 | Key::quotedbl => "heading2",
+        Key::_3 | Key::section => "heading3",
+        Key::_0 | Key::equal => "plainParagraph",
+        Key::t => "insertTable",
+        _ => return None,
+    })
+}
+
+#[cfg(windows)]
+pub(super) fn handles_shift_shortcut(
+    ui: &Ui,
+    key: gtk::gdk::Key,
+    modifiers: gtk::gdk::ModifierType,
+) -> bool {
+    windows_shift_command(key, modifiers).is_some()
+        && ui.active().is_some_and(|doc| {
+            allowed(&doc)
+                && super::source_panes::active_view(&doc).is_some_and(|view| view.has_focus())
+        })
 }

@@ -63,8 +63,7 @@ fn visible(s: &str) -> String {
     s.chars().flat_map(|c|if c.is_control()&&!matches!(c,'\n'|'\t')||matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'){c.escape_default().collect::<Vec<_>>()}else{vec![c]}).collect()
 }
 fn raw_path(bytes: &[u8]) -> String {
-    use std::os::unix::ffi::OsStringExt;
-    project_view::display(&PathBuf::from(std::ffi::OsString::from_vec(bytes.to_vec())))
+    project_view::display(&crate::platform::path(bytes))
 }
 fn blob_description(blob: &fastra_git::HistoricalBlob, lang: Language) -> String {
     let Some(oid) = &blob.oid else {
@@ -90,22 +89,30 @@ fn policy() -> fastra_git::Policy {
 fn search_failure(error: fastra_git::Error, lang: Language) -> String {
     use fastra_git::Error;
     match error {
-        Error::TimedOut(_) => lang.text(
-            "Die Verlaufssuche hat nach 15 Sekunden abgebrochen. Schränke den Suchtext ein.",
-            "History search stopped after 15 seconds. Narrow the search text.",
-        ).into(),
-        Error::OutputLimit(output) if output.stdout_truncated => lang.text(
-            "Die Verlaufssuche überschreitet 2 MiB Git-Ausgabe. Schränke den Suchtext ein.",
-            "History search exceeded 2 MiB of Git output. Narrow the search text.",
-        ).into(),
-        Error::OutputLimit(_) => lang.text(
-            "Die Verlaufssuche überschreitet 64 KiB Git-Diagnosen. Prüfe das Repository.",
-            "History search exceeded 64 KiB of Git diagnostics. Check the repository.",
-        ).into(),
-        Error::InvalidInput("history search text") => lang.text(
-            "Die Verlaufssuche unterstützt Suchtext bis 4.096 UTF-8-Bytes ohne Nullzeichen.",
-            "History search accepts up to 4,096 UTF-8 bytes without null characters.",
-        ).into(),
+        Error::TimedOut(_) => lang
+            .text(
+                "Die Verlaufssuche hat nach 15 Sekunden abgebrochen. Schränke den Suchtext ein.",
+                "History search stopped after 15 seconds. Narrow the search text.",
+            )
+            .into(),
+        Error::OutputLimit(output) if output.stdout_truncated => lang
+            .text(
+                "Die Verlaufssuche überschreitet 2 MiB Git-Ausgabe. Schränke den Suchtext ein.",
+                "History search exceeded 2 MiB of Git output. Narrow the search text.",
+            )
+            .into(),
+        Error::OutputLimit(_) => lang
+            .text(
+                "Die Verlaufssuche überschreitet 64 KiB Git-Diagnosen. Prüfe das Repository.",
+                "History search exceeded 64 KiB of Git diagnostics. Check the repository.",
+            )
+            .into(),
+        Error::InvalidInput("history search text") => lang
+            .text(
+                "Die Verlaufssuche unterstützt Suchtext bis 4.096 UTF-8-Bytes ohne Nullzeichen.",
+                "History search accepts up to 4,096 UTF-8 bytes without null characters.",
+            )
+            .into(),
         other => failure(other, lang),
     }
 }
@@ -161,9 +168,17 @@ fn comparison_failure(error: fastra_diff::Error, lang: Language) -> String {
     }
 }
 fn commit_labels(commits: &[fastra_git::Commit]) -> Vec<String> {
-    commits.iter().map(|commit|
-        format!("{} · {} · {}", &commit.oid[..12], visible(&commit.date), visible(&commit.subject))
-    ).collect()
+    commits
+        .iter()
+        .map(|commit| {
+            format!(
+                "{} · {} · {}",
+                &commit.oid[..12],
+                visible(&commit.date),
+                visible(&commit.subject)
+            )
+        })
+        .collect()
 }
 fn choices(drop: &gtk::DropDown, items: &[String]) {
     let model = gtk::StringList::new(&items.iter().map(String::as_str).collect::<Vec<_>>());
@@ -255,7 +270,9 @@ impl State {
         let start = page * HISTORY_PAGE_SIZE;
         let count = history.commits.len();
         let end = (start + HISTORY_PAGE_SIZE).min(count);
-        let Some(commits) = history.commits.get(start..end) else { return };
+        let Some(commits) = history.commits.get(start..end) else {
+            return;
+        };
         let labels = commit_labels(commits);
         self.match_page.set(page);
         self.changing.set(true);
@@ -277,7 +294,11 @@ impl State {
         let paged = count > HISTORY_PAGE_SIZE;
         let title = lang.text("Passende Commits", "Matching commits");
         let message = if count == 0 {
-            lang.text("Keine Commits ändern die Anzahl der Vorkommen.", "No commits change the number of occurrences.").to_owned()
+            lang.text(
+                "Keine Commits ändern die Anzahl der Vorkommen.",
+                "No commits change the number of occurrences.",
+            )
+            .to_owned()
         } else if paged {
             let of = lang.text("von", "of");
             let suffix = if history.has_more { "+" } else { "" };
@@ -289,8 +310,13 @@ impl State {
         let bound_query = visible(query.as_deref().unwrap_or_default());
         self.search_result.set_tooltip_text(Some(&bound_query));
         let excerpt = bound_query.chars().take(70).collect::<String>();
-        let suffix = if excerpt.len() < bound_query.len() { "…" } else { "" };
-        self.search_result.set_text(&format!("{message} · «{excerpt}{suffix}»"));
+        let suffix = if excerpt.len() < bound_query.len() {
+            "…"
+        } else {
+            ""
+        };
+        self.search_result
+            .set_text(&format!("{message} · «{excerpt}{suffix}»"));
         self.search_result.set_visible(true);
         self.match_navigation.set_visible(paged);
         self.newer_matches.set_sensitive(page > 0);
@@ -300,8 +326,17 @@ impl State {
     }
 
     fn move_match_page(self: &Rc<Self>, next: bool) {
-        if self.busy.get() || !self.current() { return; }
-        let Some(history) = self.history.borrow().clone().filter(|history| history.graph.is_none()) else { return };
+        if self.busy.get() || !self.current() {
+            return;
+        }
+        let Some(history) = self
+            .history
+            .borrow()
+            .clone()
+            .filter(|history| history.graph.is_none())
+        else {
+            return;
+        };
         let page = self.match_page.get();
         let destination = if next {
             ((page + 1) * HISTORY_PAGE_SIZE < history.commits.len()).then_some(page + 1)
@@ -335,7 +370,11 @@ impl State {
             choices(dropdown, &[]);
         }
         self.changing.set(false);
-        self.job_selection.set((gtk::INVALID_LIST_POSITION, gtk::INVALID_LIST_POSITION, gtk::INVALID_LIST_POSITION));
+        self.job_selection.set((
+            gtk::INVALID_LIST_POSITION,
+            gtk::INVALID_LIST_POSITION,
+            gtk::INVALID_LIST_POSITION,
+        ));
         for view in [&self.graph, &self.before, &self.after, &self.report] {
             view.buffer().set_text("");
         }
@@ -353,9 +392,21 @@ impl State {
                     .map_err(|e| failure(e, lang))?;
                 let identity = repo.operation_identity().map_err(|e| failure(e, lang))?;
                 let history = match query {
-                    Some(text) => repo.search_history(&text, fastra_git::MAX_HISTORY_SEARCH_MATCHES, policy(), &cancel),
+                    Some(text) => repo.search_history(
+                        &text,
+                        fastra_git::MAX_HISTORY_SEARCH_MATCHES,
+                        policy(),
+                        &cancel,
+                    ),
                     None => repo.history(200, policy(), &cancel),
-                }.map_err(|e| if is_search { search_failure(e, lang) } else { failure(e, lang) })?;
+                }
+                .map_err(|e| {
+                    if is_search {
+                        search_failure(e, lang)
+                    } else {
+                        failure(e, lang)
+                    }
+                })?;
                 Ok((identity, history))
             },
             move |result| {
@@ -378,7 +429,9 @@ impl State {
                         } else {
                             let mut warnings = warnings;
                             if history.has_more {
-                                if !warnings.is_empty() { warnings.push('\n'); }
+                                if !warnings.is_empty() {
+                                    warnings.push('\n');
+                                }
                                 warnings.push_str(lang.text(
                                     "Nur die ersten 2.000 Treffer sind verfügbar. Schränke den Suchtext für weitere Treffer ein.",
                                     "Only the first 2,000 matches are available. Narrow the search text to reach more matches.",
@@ -387,7 +440,11 @@ impl State {
                             s.history_warning.set_text(&warnings);
                             s.history_warning.set_visible(!warnings.is_empty());
                         }
-                        s.history_surface.set_visible_child_name(if is_search { "matches" } else { "graph" });
+                        s.history_surface.set_visible_child_name(if is_search {
+                            "matches"
+                        } else {
+                            "graph"
+                        });
                         s.graph_tab.set_text(if is_search {
                             lang.text("Trefferliste", "Matching commits")
                         } else {
@@ -421,7 +478,8 @@ impl State {
         let Some(history) = self.history.borrow().clone() else {
             return;
         };
-        let Some(commit) = self.selected_commit_index()
+        let Some(commit) = self
+            .selected_commit_index()
             .and_then(|index| history.commits.get(index))
         else {
             return;
@@ -456,8 +514,12 @@ impl State {
         let Some(history) = self.history.borrow().clone() else {
             return;
         };
-        let Some(index) = self.selected_commit_index().filter(|&index| index < history.commits.len())
-        else { return };
+        let Some(index) = self
+            .selected_commit_index()
+            .filter(|&index| index < history.commits.len())
+        else {
+            return;
+        };
         let parent = self.parents.selected() as usize;
         let Some((id, cancel, _)) = self.job() else {
             return;
@@ -660,10 +722,9 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, root_path: PathBuf) {
         .hexpand(true)
         .placeholder_text(lang.text("Wörtlicher Suchtext", "Literal search text"))
         .build();
-    search_text.update_property(&[gtk::accessible::Property::Label(lang.text(
-        "Text für die Git-Verlaufssuche",
-        "Git history search text",
-    ))]);
+    search_text.update_property(&[gtk::accessible::Property::Label(
+        lang.text("Text für die Git-Verlaufssuche", "Git history search text"),
+    )]);
     let search_button = gtk::Button::with_label(lang.text("Verlauf durchsuchen", "Search history"));
     let search_rule = lang.text(
         "Git prüft die Commits ab HEAD auf Änderungen der Anzahl dieses Textes pro Datei.",
@@ -729,10 +790,7 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, root_path: PathBuf) {
     matching.append(&matches);
     let match_scroll = support::scroll(&matching);
     history_surface.add_named(&match_scroll, Some("matches"));
-    pages.append_page(
-        &history_surface,
-        Some(&graph_tab),
-    );
+    pages.append_page(&history_surface, Some(&graph_tab));
     let before = support::output();
     let after = support::output();
     let pair = gtk::Paned::new(gtk::Orientation::Horizontal);
@@ -909,15 +967,15 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, root_path: PathBuf) {
     support::hold(&window, s.clone(), State::stop);
     window.present();
     s.load(None);
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, unix))]
     if std::env::var_os("FASTRA_GIT_HISTORY_SELFTEST").is_some() {
         gui_test::run(s);
     }
 }
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>) {
     gui_test::start(ui);
 }

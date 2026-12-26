@@ -19,7 +19,11 @@ pub(super) fn entry() -> i32 {
         if input.len() > MAX_JSON {
             return Err(error(ErrorKind::Limit, "Input JSON"));
         }
-        let request: Request = serde_json::from_slice(&input)
+        #[cfg(unix)]
+        let payload = input.as_slice();
+        #[cfg(windows)]
+        let payload = crate::windows::payload(&input).map_err(io_error)?;
+        let request: Request = serde_json::from_slice(payload)
             .map_err(|_| error(ErrorKind::Protocol, "Invalid worker request"))?;
         run(request)
     })
@@ -35,6 +39,8 @@ pub(super) fn entry() -> i32 {
             })
             .unwrap_or_default()
         });
+    #[cfg(windows)]
+    let bytes = crate::windows::frame(&bytes);
     i32::from(std::io::stdout().write_all(&bytes).is_err())
 }
 
@@ -42,6 +48,8 @@ struct Process {
     cancel: process::Cancellation,
     rx: mpsc::Receiver<std::result::Result<process::Output, process::Error>>,
     result: Option<std::result::Result<process::Output, process::Error>>,
+    #[cfg(windows)]
+    ticket: mpsc::Receiver<crate::windows::EngineTicket>,
 }
 impl Process {
     fn finished(&mut self) -> bool {
@@ -96,34 +104,95 @@ impl Drop for Process {
         self.cancel.cancel();
     }
 }
-fn launch(port: u16) -> Process {
+fn launch(port: u16, runtime: PathBuf, directory: PathBuf) -> Process {
     let cancel = process::Cancellation::default();
     let child_cancel = cancel.clone();
     let (tx, rx) = mpsc::channel();
+    #[cfg(windows)]
+    let (ticket_tx, ticket) = mpsc::channel();
     std::thread::spawn(move || {
+        let policy = Policy {
+            timeout: Duration::from_secs(18),
+            termination_grace: Duration::from_millis(100),
+            stdout_bytes: 16 * 1024,
+            stderr_bytes: 16 * 1024,
+        };
+        #[cfg(unix)]
         let result = process::run_in(
             process::Domain::Isolated,
-            Path::new("/runtime/tool4d"),
-            Path::new("/tmp"),
+            &runtime,
+            &directory,
             &[format!("--lsp={port}").into()],
-            Policy {
-                timeout: Duration::from_secs(18),
-                termination_grace: Duration::from_millis(100),
-                stdout_bytes: 16 * 1024,
-                stderr_bytes: 16 * 1024,
-            },
+            policy,
             &child_cancel,
-            &Environment {
-                remove_prefixes: vec!["LD_".into(), "GCONV_PATH".into()],
-                set: vec![("LD_LIBRARY_PATH".into(), "/runtime/lib".into())],
-            },
+            &engine_environment(),
         );
+        #[cfg(windows)]
+        let result = {
+            use crate::windows::EngineTicket;
+            let mut prefix = Vec::new();
+            let mut publish = |bytes: &[u8]| {
+                let needed = EngineTicket::LENGTH - prefix.len();
+                if needed == 0 {
+                    return;
+                }
+                prefix.extend_from_slice(&bytes[..bytes.len().min(needed)]);
+                if prefix.len() == EngineTicket::LENGTH {
+                    if let Some(ticket) = EngineTicket::parse(prefix.as_slice().try_into().unwrap())
+                    {
+                        let _ = ticket_tx.send(ticket);
+                    }
+                }
+            };
+            std::env::current_exe()
+                .map_err(|error| process::Error::Launch(error.to_string()))
+                .and_then(|worker| {
+                    process::run_with_stderr_in(
+                        process::Domain::Isolated,
+                        &worker,
+                        &directory,
+                        &[
+                            "--fastra-lsp-engine".into(),
+                            runtime.into_os_string(),
+                            format!("--lsp={port}").into(),
+                        ],
+                        Policy {
+                            stderr_bytes: policy.stderr_bytes + EngineTicket::LENGTH,
+                            ..policy
+                        },
+                        &child_cancel,
+                        &Environment::default(),
+                        process::ParentLoss::Unchanged,
+                        &mut publish,
+                    )
+                })
+                .map(|mut output| {
+                    if output
+                        .stderr
+                        .get(..EngineTicket::LENGTH)
+                        .and_then(|bytes| EngineTicket::parse(bytes.try_into().ok()?))
+                        .is_some()
+                    {
+                        output.stderr.drain(..EngineTicket::LENGTH);
+                    }
+                    output
+                })
+        };
         let _ = tx.send(result);
     });
     Process {
         cancel,
         rx,
         result: None,
+        #[cfg(windows)]
+        ticket,
+    }
+}
+#[cfg(unix)]
+fn engine_environment() -> Environment {
+    Environment {
+        remove_prefixes: vec!["LD_".into(), "GCONV_PATH".into()],
+        set: vec![("LD_LIBRARY_PATH".into(), "/runtime/lib".into())],
     }
 }
 fn run(request: Request) -> Result<Response> {
@@ -131,47 +200,80 @@ fn run(request: Request) -> Result<Response> {
         return Err(error(ErrorKind::Limit, "Request/source limit"));
     }
     validate_relative(&request.relative)?;
+    #[cfg(unix)]
     let _runtime_bindings = verify_runtime_mounts(Path::new("/runtime"), &request.runtime)?;
-    let own = fs::read_link("/proc/self/ns/net").map_err(io_error)?;
-    if own.to_string_lossy() == request.parent_net || request.parent_net.len() > 128 {
-        return Err(error(
-            ErrorKind::Isolation,
-            "Worker network namespace is not isolated",
-        ));
-    }
-    let interfaces = fs::read_to_string("/proc/net/dev").map_err(io_error)?;
-    if interfaces
-        .lines()
-        .skip(2)
-        .filter_map(|l| l.split_once(':'))
-        .any(|(name, _)| name.trim() != "lo")
-    {
-        return Err(error(
-            ErrorKind::Isolation,
-            "Only private loopback is allowed",
-        ));
-    }
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let root_meta = fs::symlink_metadata("/workspace").map_err(io_error)?;
-    if !root_meta.is_dir() || (root_meta.dev(), root_meta.ino()) != request.root_identity {
-        return Err(error(ErrorKind::Stale, "Mounted project identity changed"));
-    }
     if request.source_bytes > 32 * 1024 * 1024 {
         return Err(error(ErrorKind::Limit, "Saved source bytes"));
     }
-    let source_path = Path::new("/workspace").join(&request.relative);
-    let source_file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&source_path)
-        .map_err(io_error)?;
-    let source_meta = source_file.metadata().map_err(io_error)?;
-    if !source_meta.is_file()
-        || (source_meta.dev(), source_meta.ino()) != request.source_identity
-        || source_meta.len() != request.source_bytes as u64
-    {
-        return Err(error(ErrorKind::Stale, "Mounted source identity changed"));
+    #[cfg(unix)]
+    let source_file = {
+        let own = fs::read_link("/proc/self/ns/net").map_err(io_error)?;
+        if own.to_string_lossy() == request.parent_net || request.parent_net.len() > 128 {
+            return Err(error(
+                ErrorKind::Isolation,
+                "Worker network namespace is not isolated",
+            ));
+        }
+        let interfaces = fs::read_to_string("/proc/net/dev").map_err(io_error)?;
+        if interfaces
+            .lines()
+            .skip(2)
+            .filter_map(|l| l.split_once(':'))
+            .any(|(name, _)| name.trim() != "lo")
+        {
+            return Err(error(
+                ErrorKind::Isolation,
+                "Only private loopback is allowed",
+            ));
+        }
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let root_meta = fs::symlink_metadata("/workspace").map_err(io_error)?;
+        if !root_meta.is_dir() || (root_meta.dev(), root_meta.ino()) != request.root_identity {
+            return Err(error(ErrorKind::Stale, "Mounted project identity changed"));
+        }
+        let source_path = Path::new("/workspace").join(&request.relative);
+        let source_file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&source_path)
+            .map_err(io_error)?;
+        let source_meta = source_file.metadata().map_err(io_error)?;
+        if !source_meta.is_file()
+            || (source_meta.dev(), source_meta.ino()) != request.source_identity
+            || source_meta.len() != request.source_bytes as u64
+        {
+            return Err(error(ErrorKind::Stale, "Mounted source identity changed"));
+        }
+        source_file
+    };
+    #[cfg(windows)]
+    let runtime = runtime(&request.runtime_path)?;
+    #[cfg(windows)]
+    if runtime.proofs() != request.runtime {
+        return Err(error(ErrorKind::Stale, "Runtime binding changed"));
     }
+    #[cfg(windows)]
+    let work = std::env::current_dir().map_err(io_error)?;
+    #[cfg(windows)]
+    let workspace = work.join("workspace");
+    #[cfg(windows)]
+    let source_file = {
+        let (_parents, root) =
+            crate::secure_path::open_chain(&workspace, true).map_err(io_error)?;
+        let path = workspace.join(&request.relative);
+        let (_parents, file) = crate::secure_path::open_chain(&path, false).map_err(io_error)?;
+        let source = crate::secure_path::fingerprint(&file).map_err(io_error)?;
+        if crate::secure_path::fingerprint(&root)
+            .map_err(io_error)?
+            .identity
+            != request.root_identity
+            || source.identity != request.source_identity
+            || source.len != request.source_bytes as u64
+        {
+            return Err(error(ErrorKind::Stale, "Private source identity changed"));
+        }
+        file
+    };
     let mut original = Vec::new();
     source_file
         .take((request.source_bytes + 1) as u64)
@@ -185,10 +287,35 @@ fn run(request: Request) -> Result<Response> {
     }
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).map_err(io_error)?;
     listener.set_nonblocking(true).map_err(io_error)?;
-    let mut child = launch(listener.local_addr().map_err(io_error)?.port());
+    #[cfg(unix)]
+    let (runtime, work) = (PathBuf::from("/runtime/tool4d"), PathBuf::from("/tmp"));
+    #[cfg(windows)]
+    let runtime = runtime.executable.path.clone();
+    let mut child = launch(
+        listener.local_addr().map_err(io_error)?.port(),
+        runtime,
+        work,
+    );
     let deadline = Instant::now() + Duration::from_secs(15);
     let mut retained_connection = None;
     let result = (|| -> Result<Response> {
+        #[cfg(windows)]
+        let engine = loop {
+            if Instant::now() >= deadline {
+                return Err(error(ErrorKind::Limit, "LSP process identity deadline"));
+            }
+            if child.finished() {
+                return Err(child.failure());
+            }
+            match child.ticket.recv_timeout(Duration::from_millis(5)) {
+                Ok(ticket) => break ticket.open().map_err(io_error)?,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    child.finish();
+                    return Err(child.failure());
+                }
+            }
+        };
         let stream = loop {
             if Instant::now() >= deadline {
                 return Err(error(ErrorKind::Limit, "LSP connection deadline"));
@@ -198,8 +325,15 @@ fn run(request: Request) -> Result<Response> {
             }
             match listener.accept() {
                 Ok((stream, address)) => {
+                    #[cfg(unix)]
                     if !address.ip().is_loopback() {
                         return Err(error(ErrorKind::Isolation, "Foreign LSP connection"));
+                    }
+                    #[cfg(windows)]
+                    if !address.ip().is_loopback()
+                        || !engine_owns_connection(&engine, &stream).map_err(io_error)?
+                    {
+                        continue;
                     }
                     break stream;
                 }
@@ -209,6 +343,7 @@ fn run(request: Request) -> Result<Response> {
                 Err(e) => return Err(io_error(e)),
             }
         };
+        stream.set_nonblocking(false).map_err(io_error)?;
         stream.set_nodelay(true).map_err(io_error)?;
         stream
             .set_read_timeout(Some(Duration::from_millis(100)))
@@ -217,6 +352,11 @@ fn run(request: Request) -> Result<Response> {
             .set_write_timeout(Some(Duration::from_secs(1)))
             .map_err(io_error)?;
         let project_diagnostics = matches!(request.operation, Operation::ProjectDiagnostics);
+        #[cfg(unix)]
+        let workspace_uri = String::from("file:///workspace");
+        #[cfg(windows)]
+        let workspace_uri = file_uri(&workspace)?;
+        let uri = format!("{workspace_uri}/{}", encode_uri(&request.relative));
         let mut rpc = Rpc {
             stream,
             buffer: Vec::new(),
@@ -224,16 +364,23 @@ fn run(request: Request) -> Result<Response> {
             messages: 0,
             deadline,
             project_diagnostics,
+            workspace_uri,
         };
-        let uri = format!("file:///workspace/{}", encode_uri(&request.relative));
-        rpc.send(json!({"id":1,"method":"initialize","params":{"processId":std::process::id(),"rootUri":"file:///workspace","workspaceFolders":[{"uri":"file:///workspace","name":"Fastra read-only project"}],"capabilities":{"workspace":{"diagnostics":{"refreshSupport":false}},"textDocument":{"diagnostic":{"dynamicRegistration":false},"publishDiagnostics":{"relatedInformation":true}}},"initializationOptions":rpc.settings()}}))?;
+        rpc.send(json!({"id":1,"method":"initialize","params":{"processId":std::process::id(),"rootUri":rpc.workspace_uri,"workspaceFolders":rpc.workspace_folders(),"capabilities":{"workspace":{"diagnostics":{"refreshSupport":false}},"textDocument":{"diagnostic":{"dynamicRegistration":false},"publishDiagnostics":{"relatedInformation":true}}},"initializationOptions":rpc.settings()}}))?;
         let init = rpc.response(1)?;
         let caps = init
             .get("capabilities")
             .ok_or_else(|| error(ErrorKind::Protocol, "Missing server capabilities"))?;
         if matches!(request.operation, Operation::Formatting) {
-            if caps.get("documentFormattingProvider").and_then(Value::as_bool) != Some(true) {
-                return Err(error(ErrorKind::NoFormatting, "Document formatting provider unavailable"));
+            if caps
+                .get("documentFormattingProvider")
+                .and_then(Value::as_bool)
+                != Some(true)
+            {
+                return Err(error(
+                    ErrorKind::NoFormatting,
+                    "Document formatting provider unavailable",
+                ));
             }
         } else if !caps.get("diagnosticProvider").is_some_and(Value::is_object) {
             return Err(error(
@@ -241,8 +388,16 @@ fn run(request: Request) -> Result<Response> {
                 "Pull diagnostics provider required",
             ));
         }
-        if project_diagnostics && caps.pointer("/diagnosticProvider/workspaceDiagnostics").and_then(Value::as_bool) != Some(true) {
-            return Err(error(ErrorKind::NoDiagnostics, "Workspace diagnostics provider unavailable"));
+        if project_diagnostics
+            && caps
+                .pointer("/diagnosticProvider/workspaceDiagnostics")
+                .and_then(Value::as_bool)
+                != Some(true)
+        {
+            return Err(error(
+                ErrorKind::NoDiagnostics,
+                "Workspace diagnostics provider unavailable",
+            ));
         }
         let server = init
             .get("serverInfo")
@@ -291,23 +446,44 @@ fn run(request: Request) -> Result<Response> {
             Operation::ProjectDiagnostics => {
                 rpc.send(json!({"id":2,"method":"workspace/diagnostic","params":{"previousResultIds":[]}}))?;
                 let result = rpc.response(2)?;
-                let reports = result.get("items").and_then(Value::as_array)
-                    .ok_or_else(|| error(ErrorKind::NoDiagnostics, "No complete workspace diagnostic result"))?;
+                let reports = result
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        error(
+                            ErrorKind::NoDiagnostics,
+                            "No complete workspace diagnostic result",
+                        )
+                    })?;
                 if reports.len() > project::MAX_PROJECT_SOURCES {
                     return Err(error(ErrorKind::Limit, "At most 2000 workspace reports"));
                 }
                 let mut count = 0;
                 for report in reports {
-                    let uri = report.get("uri").and_then(Value::as_str)
-                        .ok_or_else(|| error(ErrorKind::Protocol, "Workspace report is missing its URI"))?;
-                    let items = report.get("items").and_then(Value::as_array)
+                    let uri = report.get("uri").and_then(Value::as_str).ok_or_else(|| {
+                        error(ErrorKind::Protocol, "Workspace report is missing its URI")
+                    })?;
+                    let items = report
+                        .get("items")
+                        .and_then(Value::as_array)
                         .filter(|_| report.get("kind").and_then(Value::as_str) == Some("full"))
-                        .ok_or_else(|| error(ErrorKind::NoDiagnostics, "Incomplete workspace diagnostic result"))?;
+                        .ok_or_else(|| {
+                            error(
+                                ErrorKind::NoDiagnostics,
+                                "Incomplete workspace diagnostic result",
+                            )
+                        })?;
                     count += items.len();
                     if count > 200 {
-                        return Err(error(ErrorKind::Limit, "At most 200 project diagnostics; no partial result"));
+                        return Err(error(
+                            ErrorKind::Limit,
+                            "At most 200 project diagnostics; no partial result",
+                        ));
                     }
-                    response.workspace_reports.push(project::Report { uri: uri.into(), diagnostics: parse_diagnostics(items)? });
+                    response.workspace_reports.push(project::Report {
+                        uri: uri.into(),
+                        diagnostics: parse_diagnostics(items)?,
+                    });
                 }
             }
             Operation::Signature => {
@@ -363,16 +539,26 @@ fn run(request: Request) -> Result<Response> {
                     "textDocument":{"uri":uri},"options":{"tabSize":4,"insertSpaces":false}
                 }}))?;
                 let result = rpc.response(2)?;
-                let invalid = || error(ErrorKind::NoFormatting, "Whole-document formatter response required");
+                let invalid = || {
+                    error(
+                        ErrorKind::NoFormatting,
+                        "Whole-document formatter response required",
+                    )
+                };
                 let edits = result.as_array().ok_or_else(invalid)?;
                 let candidate = match edits.as_slice() {
                     [] => request.source.as_str(),
                     [edit] => {
-                        let range: Range = serde_json::from_value(edit.get("range").cloned().ok_or_else(invalid)?)
-                            .map_err(|_| invalid())?;
+                        let range: Range =
+                            serde_json::from_value(edit.get("range").cloned().ok_or_else(invalid)?)
+                                .map_err(|_| invalid())?;
                         let index = SourceIndex::new(&request.source, &Cancellation::default())?;
-                        if !index.is_whole_document(range) { return Err(invalid()); }
-                        edit.get("newText").and_then(Value::as_str).ok_or_else(invalid)?
+                        if !index.is_whole_document(range) {
+                            return Err(invalid());
+                        }
+                        edit.get("newText")
+                            .and_then(Value::as_str)
+                            .ok_or_else(invalid)?
                     }
                     _ => return Err(invalid()),
                 };
@@ -451,26 +637,148 @@ fn run(request: Request) -> Result<Response> {
         e
     })
 }
+#[cfg(windows)]
+fn engine_owns_connection(
+    engine: &crate::windows::EnginePeer,
+    stream: &TcpStream,
+) -> std::io::Result<bool> {
+    Ok(connection_owner(stream)? == Some(engine.pid) && engine.running())
+}
+
+#[cfg(windows)]
+fn connection_owner(stream: &TcpStream) -> std::io::Result<Option<u32>> {
+    use std::{
+        io,
+        mem::{offset_of, size_of},
+        net::SocketAddr,
+        ptr::null_mut,
+        slice,
+    };
+    use windows_sys::Win32::{
+        Foundation::ERROR_INSUFFICIENT_BUFFER,
+        NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_ESTAB,
+            TCP_TABLE_OWNER_PID_ALL,
+        },
+        Networking::WinSock::AF_INET,
+    };
+
+    let (SocketAddr::V4(peer), SocketAddr::V4(listener)) =
+        (stream.peer_addr()?, stream.local_addr()?)
+    else {
+        return Ok(None);
+    };
+    let mut size = 0;
+    let read = |table, size| unsafe {
+        GetExtendedTcpTable(
+            table,
+            size,
+            0,
+            u32::from(AF_INET),
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        )
+    };
+    let status = read(null_mut(), &mut size);
+    if status != ERROR_INSUFFICIENT_BUFFER {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    // Die Tabelle kann zwischen Längenabfrage und Lesen wachsen. Größe und Wiederholungen begrenzen.
+    for _ in 0..4 {
+        if !(4..=16 * 1024 * 1024).contains(&size) {
+            break;
+        }
+        let mut table = vec![0u32; (size as usize).div_ceil(size_of::<u32>())];
+        match read(table.as_mut_ptr().cast(), &mut size) {
+            ERROR_INSUFFICIENT_BUFFER => continue,
+            0 => {}
+            status => return Err(io::Error::from_raw_os_error(status as i32)),
+        }
+        let offset = offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+        let count = table[0] as usize;
+        let available =
+            (table.len() * size_of::<u32>() - offset) / size_of::<MIB_TCPROW_OWNER_PID>();
+        if count > available {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid TCP owner table",
+            ));
+        }
+        let rows = unsafe {
+            slice::from_raw_parts(
+                table
+                    .as_ptr()
+                    .cast::<u8>()
+                    .add(offset)
+                    .cast::<MIB_TCPROW_OWNER_PID>(),
+                count,
+            )
+        };
+        // Die ausgehende Seite muss beide Endpunkte der angenommenen Verbindung belegen.
+        return Ok(rows
+            .iter()
+            .find(|row| {
+                row.dwState == MIB_TCP_STATE_ESTAB as u32
+                    && row.dwLocalAddr.to_ne_bytes() == peer.ip().octets()
+                    && u16::from_be(row.dwLocalPort as u16) == peer.port()
+                    && row.dwRemoteAddr.to_ne_bytes() == listener.ip().octets()
+                    && u16::from_be(row.dwRemotePort as u16) == listener.port()
+            })
+            .map(|row| row.dwOwningPid));
+    }
+    Err(io::Error::other(
+        "TCP owner table exceeded discovery bounds",
+    ))
+}
+
 fn parse_diagnostics(items: &[Value]) -> Result<Vec<Diagnostic>> {
-    items.iter().map(|item| {
-        let range: Range =
-            serde_json::from_value(item.get("range").cloned().ok_or_else(|| {
-                error(ErrorKind::Protocol, "Diagnostic range missing")
-            })?)
+    items
+        .iter()
+        .map(|item| {
+            let range: Range = serde_json::from_value(
+                item.get("range")
+                    .cloned()
+                    .ok_or_else(|| error(ErrorKind::Protocol, "Diagnostic range missing"))?,
+            )
             .map_err(|_| error(ErrorKind::Protocol, "Invalid diagnostic range"))?;
-        let message = item
-            .get("message")
-            .and_then(Value::as_str)
-            .ok_or_else(|| error(ErrorKind::Protocol, "Diagnostic message missing"))?;
-        if message.len() > 8192 {
-            return Err(error(ErrorKind::Limit, "Diagnostic message"));
-        }
-        let severity = item.get("severity").and_then(Value::as_u64).unwrap_or(1);
-        if !(1..=4).contains(&severity) {
-            return Err(error(ErrorKind::Protocol, "Invalid diagnostic severity"));
-        }
-        Ok(Diagnostic { range, severity: severity as u8, message: message.into() })
-    }).collect()
+            let message = item
+                .get("message")
+                .and_then(Value::as_str)
+                .ok_or_else(|| error(ErrorKind::Protocol, "Diagnostic message missing"))?;
+            if message.len() > 8192 {
+                return Err(error(ErrorKind::Limit, "Diagnostic message"));
+            }
+            let severity = item.get("severity").and_then(Value::as_u64).unwrap_or(1);
+            if !(1..=4).contains(&severity) {
+                return Err(error(ErrorKind::Protocol, "Invalid diagnostic severity"));
+            }
+            Ok(Diagnostic {
+                range,
+                severity: severity as u8,
+                message: message.into(),
+            })
+        })
+        .collect()
+}
+#[cfg(windows)]
+pub(super) fn file_uri(path: &Path) -> Result<String> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| error(ErrorKind::Source, "Workspace path must be UTF-8"))?;
+    let normalized = text.replace('\\', "/");
+    let plain = normalized.strip_prefix("//?/").unwrap_or(&normalized);
+    let bytes = plain.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || &bytes[1..3] != b":/" {
+        return Err(error(
+            ErrorKind::Source,
+            "Workspace path must use a local drive",
+        ));
+    }
+    Ok(format!(
+        "file:///{}:{}",
+        bytes[0] as char,
+        encode_uri(&plain[2..])
+    ))
 }
 fn encode_uri(path: &str) -> String {
     let mut out = String::new();
@@ -486,6 +794,7 @@ fn encode_uri(path: &str) -> String {
 }
 struct Rpc {
     project_diagnostics: bool,
+    workspace_uri: String,
     stream: TcpStream,
     buffer: Vec<u8>,
     total: usize,
@@ -493,8 +802,16 @@ struct Rpc {
     deadline: Instant,
 }
 impl Rpc {
+    fn workspace_folders(&self) -> Value {
+        json!([{"uri":self.workspace_uri,"name":"Fastra read-only project"}])
+    }
+
     fn settings(&self) -> Value {
-        let scope = if self.project_diagnostics { "Workspace" } else { "Document" };
+        let scope = if self.project_diagnostics {
+            "Workspace"
+        } else {
+            "Document"
+        };
         json!({"diagnostics":{"enable":true,"scope":scope},"dependencies":{"enable":false}})
     }
 
@@ -589,7 +906,32 @@ impl Rpc {
                 message.get("id"),
                 message.get("method").and_then(Value::as_str),
             ) {
-                match method{"workspace/configuration"=>{let items=message.get("params").and_then(|p|p.get("items")).and_then(Value::as_array).map_or(0,Vec::len);if items>32{return Err(error(ErrorKind::Limit,"Configuration items"));}self.send(json!({"id":request_id,"result":vec![self.settings();items]}))?;},"workspace/workspaceFolders"=>self.send(json!({"id":request_id,"result":[{"uri":"file:///workspace","name":"Fastra read-only project"}]}))?,"window/workDoneProgress/create"|"client/registerCapability"=>self.send(json!({"id":request_id,"result":null}))?,"workspace/applyEdit"=>self.send(json!({"id":request_id,"result":{"applied":false,"failureReason":"Read-only Fastra adapter"}}))?,_=>self.send(json!({"id":request_id,"error":{"code":-32601,"message":"Unsupported read-only client request"}}))?,}
+                let reply = match method {
+                    "workspace/configuration" => {
+                        let items = message
+                            .get("params")
+                            .and_then(|p| p.get("items"))
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                        if items > 32 {
+                            return Err(error(ErrorKind::Limit, "Configuration items"));
+                        }
+                        json!({"id":request_id,"result":vec![self.settings();items]})
+                    }
+                    "workspace/workspaceFolders" => {
+                        json!({"id":request_id,"result":self.workspace_folders()})
+                    }
+                    "window/workDoneProgress/create" | "client/registerCapability" => {
+                        json!({"id":request_id,"result":null})
+                    }
+                    "workspace/applyEdit" => {
+                        json!({"id":request_id,"result":{"applied":false,"failureReason":"Read-only Fastra adapter"}})
+                    }
+                    _ => {
+                        json!({"id":request_id,"error":{"code":-32601,"message":"Unsupported read-only client request"}})
+                    }
+                };
+                self.send(reply)?;
             }
         }
     }
@@ -616,9 +958,71 @@ mod tests {
             messages: 0,
             deadline: Instant::now() + Duration::from_secs(1),
             project_diagnostics: false,
+            workspace_uri: "file:///workspace".into(),
         };
         (make(client), make(server))
     }
+    #[cfg(windows)]
+    #[test]
+    fn tcp_owner_is_the_connecting_process() {
+        const ADDRESS: &str = "FASTRA_TEST_TCP_OWNER_ADDRESS";
+        if let Some(address) = std::env::var_os(ADDRESS) {
+            let mut socket = TcpStream::connect(address.to_str().unwrap()).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut expected = [0; 4];
+            socket.read_exact(&mut expected).unwrap();
+            assert_eq!(
+                connection_owner(&socket).unwrap(),
+                Some(u32::from_le_bytes(expected))
+            );
+            socket.write_all(&[1]).unwrap();
+            return;
+        }
+
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let module = module_path!().split_once("::").unwrap().1;
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                &format!("{module}::tcp_owner_is_the_connecting_process"),
+            ])
+            .env(ADDRESS, listener.local_addr().unwrap().to_string())
+            .spawn()
+            .unwrap();
+        let result = (|| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut server = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10))
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            server.set_nonblocking(false)?;
+            let owner = connection_owner(&server)?;
+            server.set_read_timeout(Some(Duration::from_secs(10)))?;
+            server.write_all(&std::process::id().to_le_bytes())?;
+            server.read_exact(&mut [0])?;
+            Ok::<_, std::io::Error>(owner)
+        })();
+        if result.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait().unwrap();
+        let owner = result.unwrap();
+        assert_ne!(owner, Some(std::process::id()));
+        assert_eq!(owner, Some(child.id()));
+        assert!(status.success());
+    }
+
     #[test]
     fn fragmented_framing_and_combined_messages() {
         let (mut client, mut server) = pair();

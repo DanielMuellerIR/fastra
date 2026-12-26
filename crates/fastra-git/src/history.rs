@@ -276,8 +276,7 @@ impl Repository {
             cancel,
         )?;
         let directory = super::output_path(&directory.stdout)?;
-        let directory =
-            std::fs::canonicalize(directory).map_err(|error| Error::Io(error.to_string()))?;
+        let directory = canonical_directory(&directory)?;
         let identity = self.operation_identity()?;
         if super::identity(&directory)? != identity {
             return Err(Error::StaleRepository);

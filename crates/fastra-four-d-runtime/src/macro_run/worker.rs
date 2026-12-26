@@ -31,7 +31,11 @@ pub(super) fn entry() -> i32 {
             if bytes.len() > WORKER_INPUT_LIMIT {
                 return Err(Failure::Internal(Cause::WorkerInputLimit));
             }
-            let request = parse_request(&bytes, &mut token)?;
+            #[cfg(unix)]
+            let payload = bytes.as_slice();
+            #[cfg(windows)]
+            let payload = crate::windows::payload(&bytes).map_err(io)?;
+            let request = parse_request(payload, &mut token)?;
             run(request)
         },
     ))
@@ -46,9 +50,12 @@ pub(super) fn entry() -> i32 {
         envelope.result = Err(Failure::Internal(Cause::WorkerResultLimit));
         bytes = serde_json::to_vec(&envelope).unwrap_or_default();
     }
+    #[cfg(windows)]
+    let bytes = crate::windows::frame(&bytes);
     let mut out = std::io::stdout().lock();
     i32::from(out.write_all(&bytes).and_then(|()| out.flush()).is_err())
 }
+#[cfg(target_os = "linux")]
 fn run(request: Request) -> Result<Outcome, Failure> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     validate(&request.variant, &request.method)?;
@@ -133,6 +140,97 @@ fn run(request: Request) -> Result<Outcome, Failure> {
         )?;
         let output = if status.as_deref().is_some_and(|s| s.trim() == "OK") {
             bounded_file(output, ResultFileKind::Output, OUTPUT_LIMIT)?
+        } else {
+            None
+        };
+        Ok((status, output))
+    })
+}
+
+#[cfg(windows)]
+fn run(request: Request) -> Result<Outcome, Failure> {
+    validate(&request.variant, &request.method)?;
+    if request.code.len() > SOURCE_LIMIT || request.token.is_empty() || request.token.len() > 128 {
+        return Err(Failure::Internal(Cause::RequestLimit));
+    }
+    let project = Path::new(&request.project);
+    if project
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        || project
+            .extension()
+            .is_none_or(|e| !e.eq_ignore_ascii_case("4dproject"))
+    {
+        return Err(Failure::Internal(Cause::InvalidProjectPath));
+    }
+    let runtime = runtime::runtime(&request.runtime_path).map_err(runtime_read_failure)?;
+    if runtime.proofs() != request.runtime {
+        return Err(Failure::Internal(Cause::RuntimeExecutable));
+    }
+    let work = std::env::current_dir().map_err(io)?;
+    let engine = work.join("engine");
+    let (_parents, engine_dir) = crate::secure_path::open_chain(&engine, true).map_err(io)?;
+    if crate::secure_path::fingerprint(&engine_dir)
+        .map_err(io)?
+        .identity
+        != request.project_identity
+    {
+        return Err(Failure::Internal(Cause::EngineReplaced));
+    }
+    let project = engine.join(project);
+    // Die Engine darf ihre private Projektkopie während der Ausführung aktualisieren.
+    crate::secure_path::open_chain(&project, false).map_err(io)?;
+    drop(engine_dir);
+    drop(_parents);
+    let files = tempfile::Builder::new()
+        .prefix(".fastra-output-")
+        .tempdir_in(&engine)
+        .map_err(io)?;
+    let input = files.path().join("input.4dm");
+    let output = files.path().join("output.4dm");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&input)
+        .map_err(io)?
+        .write_all(request.code.as_bytes())
+        .map_err(io)?;
+    let mut launch = vec![
+        "--fastra-appcontainer-engine".into(),
+        request.appcontainer.into(),
+        runtime.executable.path.as_os_str().to_owned(),
+    ];
+    launch.extend(arguments(
+        &project,
+        &input,
+        &output,
+        &request.variant,
+        &request.method,
+    )?);
+    let result = process::run_in(
+        process::Domain::Isolated,
+        &std::env::current_exe().map_err(io)?,
+        &engine,
+        &launch,
+        Policy {
+            timeout: TIMEOUT,
+            termination_grace: Duration::from_millis(100),
+            stdout_bytes: 32 * 1024,
+            stderr_bytes: 32 * 1024,
+        },
+        &process::Cancellation::default(),
+        &crate::windows::private_environment(&engine, &runtime.executable.path)
+            .map_err(|error| process_failure(error, TIMEOUT.as_secs()))?,
+    )
+    .map_err(|error| process_failure(error, TIMEOUT.as_secs()))?;
+    finish_worker_process(&result, || {
+        let status = bounded_file(
+            &files.path().join("output.4dm.status"),
+            ResultFileKind::Status,
+            STATUS_LIMIT,
+        )?;
+        let output = if status.as_deref().is_some_and(|s| s.trim() == "OK") {
+            bounded_file(&output, ResultFileKind::Output, OUTPUT_LIMIT)?
         } else {
             None
         };

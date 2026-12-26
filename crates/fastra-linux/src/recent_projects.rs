@@ -22,9 +22,7 @@ pub(super) struct Menu {
     pending_remember: RefCell<VecDeque<PathBuf>>,
 }
 fn config_root() -> Result<PathBuf, String> {
-    let root = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+    let root = crate::platform::base("XDG_CONFIG_HOME", ".config")
         .ok_or("No configuration directory available")?;
     if !root.is_absolute() {
         return Err("Configuration directory must be absolute".into());
@@ -213,10 +211,10 @@ impl Menu {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 #[path = "recent_projects/gui_test.rs"]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>) {
     gui_test::run(ui);
 }
@@ -231,11 +229,21 @@ pub(super) fn welcome(owner: DocumentOwner) -> gtk::Box {
         let target = list.downgrade();
         let owner = owner.clone();
         support::background(
-            || Store::open(&config_root()?).and_then(|store| store.load()).map_err(|error| error.to_string()),
+            || {
+                Store::open(&config_root()?)
+                    .and_then(|store| store.load())
+                    .map_err(|error| error.to_string())
+            },
             move |result| {
-                let (Some(list), Some(ui)) = (target.upgrade(), owner.upgrade()) else { return; };
-                if !list.is_mapped() || generation.get() != request { return; }
-                while let Some(child) = list.first_child() { list.remove(&child); }
+                let (Some(list), Some(ui)) = (target.upgrade(), owner.upgrade()) else {
+                    return;
+                };
+                if !list.is_mapped() || generation.get() != request {
+                    return;
+                }
+                while let Some(child) = list.first_child() {
+                    list.remove(&child);
+                }
                 match result {
                     Ok(paths) if !paths.is_empty() => {
                         for path in paths.into_iter().take(5) {
@@ -243,11 +251,17 @@ pub(super) fn welcome(owner: DocumentOwner) -> gtk::Box {
                             button.add_css_class("welcome-action");
                             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                             row.append(&gtk::Image::from_icon_name("fastra-folder-symbolic"));
-                            let name = gtk::Label::new(Some(&super::display(path.file_name().map(std::path::Path::new).unwrap_or(&path))));
-                            name.set_xalign(0.); name.set_hexpand(true); row.append(&name);
+                            let name = gtk::Label::new(Some(&super::display(
+                                path.file_name().map(std::path::Path::new).unwrap_or(&path),
+                            )));
+                            name.set_xalign(0.);
+                            name.set_hexpand(true);
+                            row.append(&name);
                             let location = gtk::Label::new(Some(&super::display(&path)));
-                            location.set_max_width_chars(28); location.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                            location.add_css_class("welcome-description"); row.append(&location);
+                            location.set_max_width_chars(28);
+                            location.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                            location.add_css_class("welcome-description");
+                            row.append(&location);
                             button.set_child(Some(&row));
                             button.set_tooltip_text(Some(&super::display(&path)));
                             let owner = owner.clone();
@@ -261,12 +275,27 @@ pub(super) fn welcome(owner: DocumentOwner) -> gtk::Box {
                     }
                     result => {
                         let text = match result {
-                            Ok(_) => ui.lang.text("Projekte merkt sich Fastra von selbst: Öffne einen Ordner.", "Fastra remembers projects automatically: open a folder.").into(),
-                            Err(error) => format!("{}: {error}", ui.lang.text("Projektliste nicht gelesen", "Could not read recent projects")),
+                            Ok(_) => ui
+                                .lang
+                                .text(
+                                    "Projekte merkt sich Fastra von selbst: Öffne einen Ordner.",
+                                    "Fastra remembers projects automatically: open a folder.",
+                                )
+                                .into(),
+                            Err(error) => format!(
+                                "{}: {error}",
+                                ui.lang.text(
+                                    "Projektliste nicht gelesen",
+                                    "Could not read recent projects"
+                                )
+                            ),
                         };
                         let label = gtk::Label::new(Some(&text));
-                        label.set_wrap(true); label.set_xalign(0.); label.set_max_width_chars(52);
-                        label.add_css_class("welcome-description"); list.append(&label);
+                        label.set_wrap(true);
+                        label.set_xalign(0.);
+                        label.set_max_width_chars(52);
+                        label.add_css_class("welcome-description");
+                        list.append(&label);
                     }
                 }
             },

@@ -1,7 +1,7 @@
 use super::{hex_editor, session, Document, Ui};
-use gtk::{gio, prelude::*};
 #[cfg(debug_assertions)]
 use gtk::glib;
+use gtk::{gio, prelude::*};
 use std::rc::Rc;
 
 mod file_drag;
@@ -31,7 +31,10 @@ pub(super) fn remember_active(ui: &Ui) {
 pub(super) fn header(ui: &Rc<Ui>, doc: &Rc<Document>) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let label = gtk::Label::new(None);
-    doc.label.bind_property("label", &label, "label").sync_create().build();
+    doc.label
+        .bind_property("label", &label, "label")
+        .sync_create()
+        .build();
     label.set_max_width_chars(32);
     row.set_valign(gtk::Align::Center);
     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -39,17 +42,24 @@ pub(super) fn header(ui: &Rc<Ui>, doc: &Rc<Document>) -> gtk::Box {
     if doc.read_source.borrow().is_some() {
         let lock = gtk::Image::from_icon_name("changes-prevent-symbolic");
         lock.set_pixel_size(12);
-        lock.set_tooltip_text(Some(ui.lang.text("Schreibgeschützter Text", "Read-only text")));
+        lock.set_tooltip_text(Some(
+            ui.lang.text("Schreibgeschützter Text", "Read-only text"),
+        ));
         row.append(&lock);
     }
-    let select = gtk::Button::builder().child(&label).has_frame(false).build();
+    let select = gtk::Button::builder()
+        .child(&label)
+        .has_frame(false)
+        .build();
     select.add_css_class("tab-select");
     super::tab_comparison::install_selection(ui, doc, &select, &row);
     super::chrome::tab_reorder::install_source(ui, doc, &select, false);
     let weak_ui = Rc::downgrade(ui);
     let weak_doc = Rc::downgrade(doc);
     select.connect_clicked(move |_| {
-        if let (Some(ui), Some(doc)) = (weak_ui.upgrade(), weak_doc.upgrade()) { super::tab_comparison::activate(&ui, &doc); }
+        if let (Some(ui), Some(doc)) = (weak_ui.upgrade(), weak_doc.upgrade()) {
+            super::tab_comparison::activate(&ui, &doc);
+        }
     });
     row.append(&select);
     let label = ui.lang.text("Tab schließen", "Close tab");
@@ -81,7 +91,10 @@ pub(super) fn request(ui: &Rc<Ui>, doc: &Rc<Document>) {
     if !current(ui, doc) {
         return;
     }
-    if super::close_protocol::active(ui) || ui.window_close_dialog.get() || ui.documents.borrow().iter().any(|d| d.close_pending.get()) {
+    if super::close_protocol::active(ui)
+        || ui.window_close_dialog.get()
+        || ui.documents.borrow().iter().any(|d| d.close_pending.get())
+    {
         ui.status.set_text(ui.lang.text(
             "Die laufende Tab-Schließentscheidung zuerst abschließen.",
             "Finish the pending tab close decision first.",
@@ -296,33 +309,43 @@ fn save_and_close(ui: &Rc<Ui>, doc: &Rc<Document>, window: bool) {
     let save_before = doc.revision.get();
     let weak_ui = Rc::downgrade(ui);
     let doc = doc.clone();
-    ui.save_document_ready_done(doc.clone(), Box::new(move |outcome| {
-        let Some(ui) = weak_ui.upgrade().filter(|ui| current(ui, &doc)) else {
-            release(&doc); return;
-        };
-        if !matches!(outcome, super::close_protocol::SaveOutcome::Saved { before, after }
-            if before == save_before && after == doc.revision.get()) {
-            release(&doc); super::rich_editor::release_all(&ui);return;
-        }
-        if window {
-            release(&doc);
-            if ui.documents.borrow().len() == 1 { ui.window.close(); }
-        } else { finish(&ui, &doc); }
-    }));
+    ui.save_document_ready_done(
+        doc.clone(),
+        Box::new(move |outcome| {
+            let Some(ui) = weak_ui.upgrade().filter(|ui| current(ui, &doc)) else {
+                release(&doc);
+                return;
+            };
+            if !matches!(outcome, super::close_protocol::SaveOutcome::Saved { before, after }
+            if before == save_before && after == doc.revision.get())
+            {
+                release(&doc);
+                super::rich_editor::release_all(&ui);
+                return;
+            }
+            if window {
+                release(&doc);
+                if ui.documents.borrow().len() == 1 {
+                    ui.window.close();
+                }
+            } else {
+                finish(&ui, &doc);
+            }
+        }),
+    );
 }
 
-
-#[cfg(debug_assertions)]
-mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod drag_gui_test;
-#[cfg(debug_assertions)]
-mod view_drag_gui_test;
-#[cfg(debug_assertions)]
-mod reorder_gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
+mod gui_test;
+#[cfg(all(debug_assertions, unix))]
 mod move_gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
+mod reorder_gui_test;
+#[cfg(all(debug_assertions, unix))]
+mod view_drag_gui_test;
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>) {
     if std::env::var_os("FASTRA_TAB_FILE_DRAG_VIEWS_SELFTEST").is_some() {
         view_drag_gui_test::run(ui);

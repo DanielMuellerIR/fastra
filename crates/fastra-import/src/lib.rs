@@ -1,7 +1,9 @@
 //! Lokaler PMT-Verbraucher. Vorschau und Zustimmung sowie der UI-Thread gehören dem Host.
-#[cfg(not(target_os = "linux"))]
-compile_error!("fastra-import currently requires the verified Linux no-replace path");
+#[cfg(not(any(target_os = "linux", windows)))]
+compile_error!("fastra-import supports Linux and Windows");
 mod catalog;
+#[cfg(windows)]
+mod discovery;
 mod progress;
 mod protocol;
 pub use catalog::ToolCatalog;
@@ -12,10 +14,11 @@ pub use protocol::{
     utf8_to_utf16, Catalog, Conversion, Document, Format, OutputFile, OutputRange, SourceMapping,
     Utf16Span,
 };
+#[cfg(target_os = "linux")]
+use std::fs;
 use std::{
     collections::BTreeMap,
     ffi::OsString,
-    fs,
     path::{Path, PathBuf},
 };
 pub use tree::FileRecord;
@@ -145,7 +148,7 @@ pub struct Publication {
 }
 struct OwnedStaging {
     temporary: Option<tempfile::TempDir>,
-    identity: (u64, u64),
+    identity: tree::Identity,
 }
 impl OwnedStaging {
     fn new(parent: &Path) -> Result<Self, Error> {
@@ -153,7 +156,7 @@ impl OwnedStaging {
             .prefix(".fastra-import-")
             .tempdir_in(parent)
             .map_err(io)?;
-        let identity = tree::identity(&fs::symlink_metadata(temporary.path()).map_err(io)?);
+        let identity = tree::staging_identity(temporary.path())?;
         Ok(Self {
             temporary: Some(temporary),
             identity,
@@ -163,8 +166,7 @@ impl OwnedStaging {
         self.temporary.as_ref().expect("owned staging").path()
     }
     fn valid(&self) -> bool {
-        fs::symlink_metadata(self.path())
-            .is_ok_and(|m| m.is_dir() && tree::identity(&m) == self.identity)
+        tree::staging_valid(self.path(), self.identity)
     }
 }
 impl Drop for OwnedStaging {
@@ -178,20 +180,21 @@ impl Drop for OwnedStaging {
     }
 }
 pub struct PreparedImport {
-    staging: OwnedStaging,
-    staging_handle: fs::File,
+    staging_handle: tree::Handle,
     destination_parent: PathBuf,
-    destination_handle: fs::File,
-    destination_identity: (u64, u64),
-    prepared_identity: (u64, u64),
+    destination_handle: tree::Handle,
+    destination_identity: tree::Identity,
+    prepared_identity: tree::Identity,
     preview: ImportPreview,
     manifest: Manifest,
     limits: Limits,
+    // Windows gibt die Handle-Sperren vor dem Entfernen des Stagings frei.
+    staging: OwnedStaging,
 }
 #[derive(Debug, Clone)]
 pub struct Importer {
     executable: PathBuf,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     argument_prefix: Vec<OsString>,
 }
 impl Importer {
@@ -199,11 +202,23 @@ impl Importer {
         if !executable.is_absolute() || executable.to_str().is_none() {
             return Err(Error::InvalidPath("CLI path must be absolute UTF-8"));
         }
+        #[cfg(windows)]
+        let executable = {
+            let path = tree::windows::normalize_absolute(&executable)?;
+            tree::windows::open_tool(&path)?;
+            path
+        };
         Ok(Self {
             executable,
-            #[cfg(test)]
+            #[cfg(all(test, target_os = "linux"))]
             argument_prefix: Vec::new(),
         })
+    }
+    fn neutral_directory(&self) -> &Path {
+        #[cfg(target_os = "linux")]
+        return Path::new("/");
+        #[cfg(windows)]
+        return self.executable.parent().expect("absolute tool path");
     }
     fn run(
         &self,
@@ -217,12 +232,22 @@ impl Importer {
         limits.check()?;
         policy.stdout_bytes = policy.stdout_bytes.min(limits.max_json_bytes);
         let mut arguments = Vec::new();
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         arguments.extend_from_slice(&self.argument_prefix);
         arguments.extend_from_slice(args);
+        #[cfg(target_os = "linux")]
+        let set = vec![];
+        #[cfg(windows)]
+        let set = if args.iter().any(|arg| arg == "--output") {
+            vec![("PMT_CANCEL_ON_STDIN_EOF".into(), "1".into())]
+        } else {
+            vec![]
+        };
+        #[cfg(windows)]
+        let _tool = tree::windows::open_tool(&self.executable)?;
         let environment = fastra_process::Environment {
             remove_prefixes: vec!["GIT_".into()],
-            set: vec![],
+            set,
         };
         let mut ignore = |_: &[u8]| {};
         let output = fastra_process::run_with_stderr(
@@ -250,7 +275,7 @@ impl Importer {
         cancel: &Cancellation,
     ) -> Result<(Catalog, Output), Error> {
         let output = self.run(
-            Path::new("/"),
+            self.neutral_directory(),
             &["--formats".into(), "--json".into()],
             policy,
             limits,
@@ -293,20 +318,40 @@ impl Importer {
     ) -> Result<PreparedImport, Error> {
         limits.check()?;
         check_cancel(cancel)?;
-        fastra_io::check_runtime_path(source).map_err(io)?;
-        fastra_io::check_runtime_path(destination_parent).map_err(io)?;
-        // Vor canonicalize prüfen: Der JSON-Vertrag erlaubt keine stille Byte-Ersetzung.
-        if source.to_str().is_none() || destination_parent.to_str().is_none() {
-            return Err(Error::InvalidPath("non-UTF-8 import path"));
-        }
-        let source = fs::canonicalize(source).map_err(io)?;
-        let destination_parent = fs::canonicalize(destination_parent).map_err(io)?;
-        if source.to_str().is_none() || destination_parent.to_str().is_none() {
-            return Err(Error::InvalidPath("non-UTF-8 canonical path"));
-        }
+        #[cfg(target_os = "linux")]
+        let (source, destination_parent) = {
+            fastra_io::check_runtime_path(source).map_err(io)?;
+            fastra_io::check_runtime_path(destination_parent).map_err(io)?;
+            // Vor canonicalize prüfen: Der JSON-Vertrag erlaubt keine stille Byte-Ersetzung.
+            if source.to_str().is_none() || destination_parent.to_str().is_none() {
+                return Err(Error::InvalidPath("non-UTF-8 import path"));
+            }
+            let source = fs::canonicalize(source).map_err(io)?;
+            let destination_parent = fs::canonicalize(destination_parent).map_err(io)?;
+            if source.to_str().is_none() || destination_parent.to_str().is_none() {
+                return Err(Error::InvalidPath("non-UTF-8 canonical path"));
+            }
+            (source, destination_parent)
+        };
+        #[cfg(windows)]
+        let (source, destination_parent) = (
+            tree::windows::normalize_absolute(source)?,
+            tree::windows::normalize_absolute(destination_parent)?,
+        );
+        #[cfg(windows)]
+        let _source_handle = tree::windows::source(&source)?;
         let destination_handle = tree::directory(&destination_parent)?;
+        // Erst nach dem Öffnen der geprüften Komponenten die tatsächliche Schreibweise ermitteln.
+        #[cfg(windows)]
+        let (source, destination_parent) = (
+            tree::windows::normalize_absolute(&std::fs::canonicalize(source).map_err(io)?)?,
+            tree::windows::normalize_absolute(
+                &std::fs::canonicalize(destination_parent).map_err(io)?,
+            )?,
+        );
+        #[cfg(target_os = "linux")]
         fastra_io::check_runtime_file(&destination_handle).map_err(io)?;
-        let destination_identity = tree::identity(&destination_handle.metadata().map_err(io)?);
+        let destination_identity = tree::file_identity(&destination_handle)?;
         let staging = OwnedStaging::new(&destination_parent)?;
         let staging_handle = tree::directory(staging.path())?;
         let output_path = staging.path().join("out");
@@ -355,7 +400,7 @@ impl Importer {
         if !staging.valid() {
             return Err(Error::UnsafeTree("staging root replaced by producer"));
         }
-        // Erst lstat/openat auf die unvertrauenswürdige Wurzel, keine Pfadauflösung davor.
+        // Ausgabe am offenen Staging-Ordner öffnen und Linkobjekte ablehnen.
         let output = tree::output_directory(&staging_handle, "out")?;
         let prepared_path = staging.path().join("prepared");
         let manifest = tree::sealed_copy(&output, &prepared_path, limits, cancel)?;
@@ -370,9 +415,8 @@ impl Importer {
             limits,
             cancel,
         )?;
-        let prepared_identity =
-            tree::identity(&tree::directory(&prepared_path)?.metadata().map_err(io)?);
-        staging_handle.sync_all().map_err(io)?;
+        let prepared_identity = tree::file_identity(&tree::directory(&prepared_path)?)?;
+        tree::sync_directory(&staging_handle).map_err(io)?;
         Ok(PreparedImport {
             staging,
             staging_handle,
@@ -390,8 +434,14 @@ fn reported_file(path: &str, output: &Path, manifest: &Manifest) -> Result<PathB
     if path.as_bytes().contains(&0) {
         return Err(Error::UnsafeTree("NUL in reported path"));
     }
+    #[cfg(windows)]
+    let normalized = tree::windows::normalize_absolute(Path::new(path))?;
+    #[cfg(windows)]
+    let output = tree::windows::normalize_absolute(output)?;
+    #[cfg(windows)]
+    let path = normalized.as_path();
     let relative = Path::new(path)
-        .strip_prefix(output)
+        .strip_prefix(&output)
         .map_err(|_| Error::UnsafeTree("reported file outside own output"))?;
     tree::safe_relative(relative)?;
     if !matches!(manifest.get(relative), Some(EntryRecord::File(_))) {
@@ -413,15 +463,22 @@ fn validate_response(
     limits: Limits,
     cancel: &Cancellation,
 ) -> Result<ImportPreview, Error> {
+    let same_path = |reported: &str, expected: &Path| -> Result<bool, Error> {
+        #[cfg(target_os = "linux")]
+        return Ok(Path::new(reported) == expected);
+        #[cfg(windows)]
+        return Ok(tree::windows::normalize_absolute(Path::new(reported))?
+            == tree::windows::normalize_absolute(expected)?);
+    };
     if let Some(reported) = &response.output_directory {
-        if Path::new(reported) != output {
+        if !same_path(reported, output)? {
             return Err(Error::UnsafeTree(
                 "producer reported foreign output directory",
             ));
         }
     }
     if let Some(reported) = &response.input {
-        if Path::new(reported) != source {
+        if !same_path(reported, source)? {
             return Err(Error::UnsafeTree("producer reported different source"));
         }
     }
@@ -554,33 +611,37 @@ impl PreparedImport {
                 "adoption stem must be one bounded component",
             ));
         }
+        #[cfg(windows)]
+        tree::windows::safe_name(stem)?;
         if !self.staging.valid()
-            || tree::identity(
-                &tree::directory(&self.destination_parent)?
-                    .metadata()
-                    .map_err(io)?,
-            ) != self.destination_identity
+            || tree::file_identity(&tree::directory(&self.destination_parent)?)?
+                != self.destination_identity
         {
             return Err(Error::StalePrepared);
         }
-        let prepared = tree::output_directory(&self.staging_handle, "prepared")?;
-        if tree::identity(&prepared.metadata().map_err(io)?) != self.prepared_identity
-            || tree::verify_tree(&prepared, self.limits, cancel)? != self.manifest
-        {
+        let prepared = tree::adoption_directory(&self.staging_handle)?;
+        if tree::file_identity(&prepared)? != self.prepared_identity {
+            return Err(Error::StalePrepared);
+        }
+        #[cfg(windows)]
+        let mut seal = tree::windows::PublicationSeal::new(&prepared, &self.manifest, cancel)?;
+        if tree::verify_tree(&prepared, self.limits, cancel)? != self.manifest {
             return Err(Error::StalePrepared);
         }
         for attempt in 1..=1000 {
             check_cancel(cancel)?;
+            #[cfg(target_os = "linux")]
             fastra_io::check_runtime_file(&self.destination_handle).map_err(io)?;
             let name = if attempt == 1 {
                 stem.to_owned()
             } else {
                 format!("{stem}-{attempt}")
             };
+            #[cfg(target_os = "linux")]
             fastra_io::check_runtime_path(&self.destination_parent.join(&name)).map_err(io)?;
             if tree::rename_no_replace(
                 &self.staging_handle,
-                "prepared",
+                &prepared,
                 &self.destination_handle,
                 &name,
             )? {
@@ -591,11 +652,16 @@ impl PreparedImport {
                     owner: self.preview.owner.clone(),
                     preview: self.preview.clone(),
                 };
+                #[cfg(windows)]
+                if let Err(error) = seal.published_at(&publication.directory) {
+                    return Err(Error::PublishedButNotDurable {
+                        publication: Box::new(publication),
+                        message: error.to_string(),
+                    });
+                }
                 // Nach Rename muss ein Fehler den bereits veröffentlichten Ort erhalten.
-                if let Err(error) = self
-                    .destination_handle
-                    .sync_all()
-                    .and_then(|()| self.staging_handle.sync_all())
+                if let Err(error) = tree::sync_directory(&self.destination_handle)
+                    .and_then(|()| tree::sync_directory(&self.staging_handle))
                 {
                     return Err(Error::PublishedButNotDurable {
                         publication: Box::new(publication),
@@ -609,5 +675,5 @@ impl PreparedImport {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

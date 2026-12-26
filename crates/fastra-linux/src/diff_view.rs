@@ -18,7 +18,8 @@ pub(super) fn document_error(lang: Language, error: fastra_document::Error) -> S
         fastra_document::Error::Cancelled => lang
             .text("Vergleich abgebrochen.", "Comparison cancelled.")
             .into(),
-        fastra_document::Error::Limit | fastra_document::Error::Snapshot(fastra_io::Error::Limit) => lang
+        fastra_document::Error::Limit
+        | fastra_document::Error::Snapshot(fastra_io::Error::Limit) => lang
             .text(
                 "Die Vergleichsdatei überschreitet 32 MiB. Kleinere Abschnitte vergleichen.",
                 "The comparison file exceeds 32 MiB. Compare smaller sections.",
@@ -79,56 +80,56 @@ impl Cancel {
     }
 }
 mod alignment;
-mod columns;
 mod annotations;
+mod columns;
 mod export;
 pub(crate) use export::{prompt_document as prompt_document_export, DocumentExport};
 mod folding;
+mod palette;
 mod picker;
 mod preferences;
 mod presentation;
+mod readonly;
 mod result;
 mod ruler;
 mod sources;
 mod transfer;
-mod palette;
 mod view;
-mod readonly;
 pub(super) use readonly::{ReadOnly, ReadOnlyData};
 pub(super) use result::State;
 pub(super) fn open(ui: &Rc<Ui>) -> Rc<State> {
     result::open(ui)
 }
-pub(super) fn eligible(doc: &crate::Document) -> bool { sources::eligible(doc) }
+pub(super) fn eligible(doc: &crate::Document) -> bool {
+    sources::eligible(doc)
+}
 pub(super) fn open_documents(ui: &Rc<Ui>, documents: [Rc<crate::Document>; 2]) -> Rc<State> {
     result::open_documents(ui, documents)
 }
 
-pub(super) fn open_pair(
-    ui: &Rc<Ui>,
-    left: PathBuf,
-    right: PathBuf,
-) -> Rc<State> {
+pub(super) fn open_pair(ui: &Rc<Ui>, left: PathBuf, right: PathBuf) -> Rc<State> {
     result::open_pair(ui, left, right)
 }
-pub(super) fn open_saved(ui: &Rc<Ui>) -> Option<Rc<State>> { result::open_saved(ui) }
+pub(super) fn open_saved(ui: &Rc<Ui>) -> Option<Rc<State>> {
+    result::open_saved(ui)
+}
 pub(super) fn remember_opened(ui: &Rc<Ui>, path: PathBuf) {
     preferences::remember(ui, path);
 }
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod drop_selftest;
-#[cfg(debug_assertions)]
-mod interaction_selftest;
 #[cfg(debug_assertions)]
 mod entrypoints_selftest;
 #[cfg(debug_assertions)]
 mod export_selftest;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod guards_selftest;
 #[cfg(debug_assertions)]
-mod palette_selftest;
+mod interaction_selftest;
 #[cfg(debug_assertions)]
 mod large_selftest;
+#[cfg(debug_assertions)]
+mod palette_selftest;
 #[cfg(debug_assertions)]
 mod rich_selftest;
 #[cfg(debug_assertions)]

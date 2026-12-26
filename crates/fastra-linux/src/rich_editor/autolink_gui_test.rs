@@ -66,7 +66,7 @@ pub(super) fn run(ui: Rc<Ui>) {
                 assert_eq!(value["source"], original);
                 assert_eq!(value["nested"], 0);
                 assert_eq!(value["math"], 1);
-                assert_eq!(value["url"], BASE);
+                assert!(held.borrow().as_ref().unwrap().view.is_current_document());
                 let hrefs = value["hrefs"].as_array().unwrap();
                 assert!(hrefs.iter().any(|v| v == "http://a/$x$"));
                 assert!(hrefs.iter().any(|v| v == "mailto:a@example.com"));

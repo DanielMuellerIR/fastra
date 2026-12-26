@@ -1,6 +1,8 @@
 #[cfg(debug_assertions)]
 use super::project_view;
 use super::{git_view, Ui};
+#[cfg(windows)]
+use gtk::glib;
 use gtk::{gio, prelude::*};
 use std::{
     cell::{Cell, RefCell},
@@ -24,7 +26,19 @@ fn inspect(paths: Vec<PathBuf>) -> Result<Items, String> {
         project: None,
     };
     for path in paths {
-        let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let path = {
+            let path = if path.is_absolute() {
+                path
+            } else {
+                std::env::current_dir()
+                    .map_err(|e| e.to_string())?
+                    .join(path)
+            };
+            fastra_io::check_runtime_path(&path).map_err(|e| e.to_string())?;
+            path
+        };
+        let path = fastra_io::canonicalize_local(&path).map_err(|e| e.to_string())?;
         if !seen.insert(path.clone()) {
             continue;
         }
@@ -94,10 +108,13 @@ fn open_items(
     for path in items.files {
         let ticket = startup.map(|startup| startup.track(&path, ui));
         let current = current.clone();
-        ui.load_path_owned(path, Rc::new(move || {
-            let _ticket = &ticket;
-            current()
-        }));
+        ui.load_path_owned(
+            path,
+            Rc::new(move || {
+                let _ticket = &ticket;
+                current()
+            }),
+        );
     }
 }
 struct State {
@@ -171,11 +188,13 @@ fn state(ui: &Rc<Ui>) -> Rc<State> {
 pub(super) fn open_files(ui: &Rc<Ui>, files: &[gio::File]) {
     state(ui).request(files);
 }
+pub(crate) type InitialDocument = (PathBuf, Result<crate::viewer::Loaded, crate::viewer::Error>);
+
 pub(super) fn open_after_restore(
     files: Vec<gio::File>,
     startup: Rc<StartupLoads>,
     current: impl Fn() -> bool + 'static,
-    create: impl FnOnce() -> Rc<Ui> + 'static,
+    create: impl FnOnce(Option<InitialDocument>) -> Rc<Ui> + 'static,
     done: impl FnOnce() + 'static,
 ) {
     let paths: Option<Vec<_>> = files.iter().map(gio::File::path).collect();
@@ -186,7 +205,7 @@ pub(super) fn open_after_restore(
                 return;
             }
             let Ok(mut items) = result else {
-                open_files(&create(), &files);
+                open_files(&create(None), &files);
                 done();
                 return;
             };
@@ -198,10 +217,15 @@ pub(super) fn open_after_restore(
                 let windows = super::application_lifecycle::ordinary_windows().unwrap_or_default();
                 items.files.retain(|path| {
                     for ui in windows.iter().filter(|ui| ui.window.is_visible()) {
-                        let doc = ui.documents.borrow().iter().find(|doc| {
-                            doc.comparison.borrow().is_none()
-                                && doc.disk_path().as_ref() == Some(path)
-                        }).cloned();
+                        let doc = ui
+                            .documents
+                            .borrow()
+                            .iter()
+                            .find(|doc| {
+                                doc.comparison.borrow().is_none()
+                                    && doc.disk_path().as_ref() == Some(path)
+                            })
+                            .cloned();
                         if let Some(doc) = doc {
                             target = Some((ui.clone(), doc));
                             return false;
@@ -216,12 +240,44 @@ pub(super) fn open_after_restore(
                     ui.window.present();
                     super::tab_close::focus(&ui, &doc);
                 }
+            } else if items.project.is_none()
+                && items.files.len() == 1
+                && crate::import_view::plain_text(&items.files[0])
+            {
+                // Erst nach dem Abgleich mit der wiederhergestellten Sitzung lesen.
+                // Das erste sichtbare Fenster enthält sofort das Dokument. Ein
+                // nachträglicher Tabtausch kann AccessKit unter Windows beim
+                // Aufbau des ersten Bedienungshilfenbaums zum Absturz bringen.
+                let path = items.files.remove(0);
+                git_view::background(
+                    move || {
+                        let loaded = crate::viewer::load(&path, None, &Default::default());
+                        Ok((path, loaded))
+                    },
+                    move |result| {
+                        if current() {
+                            match result {
+                                Ok(document) => {
+                                    create(Some(document));
+                                }
+                                Err(error) => create(None).status.set_text(&error),
+                            }
+                        }
+                        done();
+                    },
+                );
+                return;
             } else {
-                let ui = create();
+                let ui = create(None);
                 let owner = state(&ui);
                 let generation = owner.generation.get();
                 let current = Rc::new(current);
-                open_items(&ui, items, move || current() && owner.generation.get() == generation, Some(&startup));
+                open_items(
+                    &ui,
+                    items,
+                    move || current() && owner.generation.get() == generation,
+                    Some(&startup),
+                );
             }
             done();
         },
@@ -237,28 +293,35 @@ pub(super) fn install(ui: &Rc<Ui>) {
     // Fastra-Tabs werden ausschließlich von der Tableiste angenommen.
     target.connect_accept(move |target, drop| {
         drop.actions().intersects(target.actions())
-            && drop.formats().contains_type(gtk::gdk::FileList::static_type())
+            && drop
+                .formats()
+                .contains_type(gtk::gdk::FileList::static_type())
             && !super::chrome::tab_reorder::is_tab_drag(drop)
     });
-    let weak=Rc::downgrade(ui);
+    let weak = Rc::downgrade(ui);
     target.connect_drop(move |_, value, x, y| {
         if crate::application_lifecycle::quit_prompt_active() {
             return false;
         }
         value.get::<gtk::gdk::FileList>().is_ok_and(|list| {
-            let files=list.files();
-            if weak.upgrade().is_some_and(|ui|crate::rich_editor::drop_files_at(&ui,&files,x,y)){return true;}
+            let files = list.files();
+            if weak
+                .upgrade()
+                .is_some_and(|ui| crate::rich_editor::drop_files_at(&ui, &files, x, y))
+            {
+                return true;
+            }
             state.request(&files)
         })
     });
     ui.window.add_controller(target);
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) use gui_test::run;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]
@@ -287,4 +350,49 @@ mod tests {
         assert!(inspect(vec![file.clone(); MAX_ITEMS + 1]).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"unchanged");
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn open_web_url(parent: &impl IsA<gtk::Native>, address: &str) -> Result<(), String> {
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let uri = glib::Uri::parse(address, glib::UriFlags::NONE).map_err(|error| error.to_string())?;
+    if !matches!(uri.scheme().as_str(), "http" | "https")
+        || uri.host().is_none_or(|host| host.is_empty())
+        || uri.userinfo().is_some()
+        || address
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '\\' | '"'))
+    {
+        return Err("Only absolute HTTP and HTTPS addresses are supported".into());
+    }
+    let address = crate::windows_native::wide(&uri.to_string());
+    let open = crate::windows_native::wide("open");
+    let result = unsafe {
+        ShellExecuteW(
+            crate::windows_native::hwnd(parent).unwrap_or(std::ptr::null_mut()),
+            open.as_ptr(),
+            address.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if result <= 32 {
+        Err(format!("Windows Shell {result}"))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn desktop_open_deduplicates_verbatim_and_snapshot_paths() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let file = dir.path().join("test.txt");
+    std::fs::write(&file, "test").unwrap();
+    let verbatim = std::fs::canonicalize(&file).unwrap();
+    let snapshot =
+        fastra_io::Snapshot::read(&verbatim, &fastra_core::Cancellation::default()).unwrap();
+    let result = inspect(vec![verbatim, snapshot.path()]).unwrap();
+    assert_eq!(result.files, [snapshot.path()]);
 }

@@ -8,6 +8,7 @@ pub(super) struct Bar {
     status: gtk::Label,
     generation: Cell<u64>,
     revision: Cell<u64>,
+    searched: RefCell<String>,
 }
 impl Bar {
     pub(super) fn show(self: &Rc<Self>) {
@@ -25,9 +26,8 @@ impl Bar {
         self.generation.set(self.generation.get().wrapping_add(1));
         self.root.set_visible(false);
         if let Some(editor) = self.editor.upgrade() {
-            if let Some(controller) = editor.view.find_controller() {
-                controller.search_finish();
-            }
+            editor.view.clear_find();
+            self.searched.borrow_mut().clear();
             editor.view.grab_focus();
         }
     }
@@ -41,7 +41,13 @@ impl Bar {
             }
         });
     }
-    pub(super) fn search(&self, backwards: bool) {
+    pub(super) fn search(self: &Rc<Self>, backwards: bool) {
+        self.run(backwards, false);
+    }
+    pub(super) fn next(self: &Rc<Self>, backwards: bool) {
+        self.run(backwards, true);
+    }
+    fn run(self: &Rc<Self>, backwards: bool, repeat: bool) {
         let Some(editor) = self
             .editor
             .upgrade()
@@ -53,52 +59,53 @@ impl Bar {
             return;
         }
         let text = self.entry.text();
-        let Some(controller) = editor.view.find_controller() else {
-            self.status
-                .set_text(editor.text("Textsuche nicht verfügbar", "Text search unavailable"));
-            return;
-        };
-        controller.search_finish();
-        self.revision.set(editor.input_revision.get());
+        let revision = editor.input_revision.get();
+        let repeat = repeat
+            && self.revision.get() == revision
+            && self.searched.borrow().as_str() == text.as_str();
+        self.revision.set(revision);
+        *self.searched.borrow_mut() = text.to_string();
         if text.is_empty() {
+            editor.view.clear_find();
             self.status.set_text("");
             return;
         }
-        self.status.set_text(editor.text("Suchen …", "Finding …"));
-        let mut options = webkit6::FindOptions::WRAP_AROUND;
-        if !self.case.is_active() {
-            options |= webkit6::FindOptions::CASE_INSENSITIVE;
+        let generation = self.generation.get().wrapping_add(1);
+        self.generation.set(generation);
+        if !repeat {
+            self.status.set_text(editor.text("Suchen …", "Finding …"));
         }
-        if backwards {
-            options |= webkit6::FindOptions::BACKWARDS;
-        }
-        controller.search(&text, options.bits(), 10_000);
-    }
-    pub(super) fn next(&self, backwards: bool) {
-        let Some(editor) = self
-            .editor
-            .upgrade()
-            .filter(|e| e.focused() && !e.failed.get() && !e.busy.get())
-        else {
-            return;
-        };
-        if !self.root.is_visible() || self.entry.text().is_empty() {
-            return;
-        }
-        let Some(controller) = editor.view.find_controller() else {
-            self.status
-                .set_text(editor.text("Textsuche nicht verfügbar", "Text search unavailable"));
-            return;
-        };
-        if self.revision.get() != editor.input_revision.get()
-            || controller.search_text().as_ref() != Some(&self.entry.text())
-        {
-            self.search(backwards);
-        } else if backwards {
-            controller.search_previous();
-        } else {
-            controller.search_next();
-        }
+        let weak = Rc::downgrade(self);
+        editor.view.find(
+            &text,
+            !self.case.is_active(),
+            backwards,
+            repeat,
+            move |count| {
+                let Some(bar) = weak
+                    .upgrade()
+                    .filter(|bar| bar.root.is_mapped() && bar.generation.get() == generation)
+                else {
+                    return;
+                };
+                let Some(editor) = bar
+                    .editor
+                    .upgrade()
+                    .filter(|e| e.focused() && e.input_revision.get() == revision)
+                else {
+                    return;
+                };
+                let message = match count {
+                    0 => editor.text("Kein Treffer", "No match").into(),
+                    1 => format!("1 {}", editor.text("Treffer", "match")),
+                    2..=10_000 => format!("{count} {}", editor.text("Treffer", "matches")),
+                    _ => editor
+                        .text("Mehr als 10.000 Treffer", "More than 10,000 matches")
+                        .into(),
+                };
+                bar.status.set_text(&message);
+            },
+        );
     }
     fn source(&self) {
         let Some(editor) = self.editor.upgrade().filter(|e| e.focused()) else {
@@ -185,6 +192,7 @@ pub(super) fn install(editor: &Rc<RichEditor>, toolbar: &gtk::FlowBox) -> Rc<Bar
         status,
         generation: Cell::new(0),
         revision: Cell::new(0),
+        searched: RefCell::new(String::new()),
     });
     let button = chrome::icon(
         "fastra-search-symbolic",
@@ -248,45 +256,6 @@ pub(super) fn install(editor: &Rc<RichEditor>, toolbar: &gtk::FlowBox) -> Rc<Bar
         }
     });
     bar.root.add_controller(keys);
-    if let Some(controller) = editor.view.find_controller() {
-        let weak = Rc::downgrade(&bar);
-        controller.connect_found_text(move |controller, count| {
-            if let Some(bar) = weak.upgrade().filter(|bar| {
-                bar.root.is_mapped() && controller.search_text().as_ref() == Some(&bar.entry.text())
-            }) {
-                if let Some(editor) = bar
-                    .editor
-                    .upgrade()
-                    .filter(|e| e.focused() && e.input_revision.get() == bar.revision.get())
-                {
-                    bar.status.set_text(&if count > 10_000 {
-                        editor
-                            .text("Mehr als 10.000 Treffer", "More than 10,000 matches")
-                            .into()
-                    } else {
-                        format!(
-                            "{count} {}",
-                            editor.text("Treffer", if count == 1 { "match" } else { "matches" })
-                        )
-                    });
-                }
-            }
-        });
-        let weak = Rc::downgrade(&bar);
-        controller.connect_failed_to_find_text(move |controller| {
-            if let Some(bar) = weak.upgrade().filter(|bar| {
-                bar.root.is_mapped() && controller.search_text().as_ref() == Some(&bar.entry.text())
-            }) {
-                if let Some(editor) = bar
-                    .editor
-                    .upgrade()
-                    .filter(|e| e.focused() && e.input_revision.get() == bar.revision.get())
-                {
-                    bar.status.set_text(editor.text("Kein Treffer", "No match"));
-                }
-            }
-        });
-    }
     bar
 }
 

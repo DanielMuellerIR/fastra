@@ -31,6 +31,32 @@ pub const ENCODINGS: [&str; 6] = [
     "iso-8859-1",
     "mac-roman",
 ];
+/// Gemeinsamer Testnamensraum für Windows-App, Steuerung und externen Vergleich.
+#[cfg(windows)]
+pub fn windows_pipe_test_suffix() -> std::io::Result<String> {
+    use std::{env, io};
+
+    let Some(value) = env::var_os("FASTRA_WINDOWS_TEST_NAMESPACE") else {
+        return Ok(String::new());
+    };
+    let value = value.as_encoded_bytes();
+    if value.is_empty()
+        || value.len() > 64
+        || !value
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "FASTRA_WINDOWS_TEST_NAMESPACE must contain 1–64 ASCII letters, digits, hyphens or underscores",
+        ));
+    }
+    Ok(format!(
+        "-{}",
+        std::str::from_utf8(value).expect("validated ASCII namespace")
+    ))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Failure {
@@ -69,6 +95,7 @@ impl Failure {
             ),
             "capacity" => ("The control session or job limit has been reached.", -2700),
             "expired" => ("The control request or job deadline has elapsed.", -2700),
+            "endpointMissing" => ("The Fastra control endpoint is missing.", -2700),
             "interrupted" => ("The selection changed while navigation was pending.", -2700),
             _ => (
                 "Fastra did not confirm the control request before the deadline.",
@@ -206,6 +233,33 @@ fn base64(s: &str) -> Option<Vec<u8>> {
     }
     Some(out)
 }
+#[cfg(not(windows))]
+fn absolute_path(path: &str) -> bool {
+    path.starts_with('/')
+}
+
+#[cfg(windows)]
+fn drive_path(path: &str) -> Option<&str> {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let bytes = path.as_bytes();
+    (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\'))
+    .then_some(path)
+}
+
+#[cfg(windows)]
+fn absolute_path(path: &str) -> bool {
+    drive_path(path).is_some_and(|path| {
+        !path[3..]
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "." | ".."))
+    })
+}
+
+#[cfg(not(windows))]
 fn lexical(path: &str) -> String {
     let mut parts = Vec::new();
     for part in path.split('/') {
@@ -219,13 +273,74 @@ fn lexical(path: &str) -> String {
     }
     format!("/{}", parts.join("/"))
 }
+#[cfg(windows)]
+fn lexical(path: &str) -> String {
+    let Some(path) = drive_path(path) else {
+        return path.to_owned();
+    };
+    let parts: Vec<_> = path[3..]
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    // Nur den Laufwerksbuchstaben falten. NTFS erlaubt case-sensitive Verzeichnisse.
+    format!("{}:/{}", path[..1].to_ascii_uppercase(), parts.join("/"))
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_request_and_provenance_use_the_same_drive_path_rules() {
+    let mut request = Request::decode(
+        br#"{
+          "version":1,"id":"11111111-1111-4111-8111-111111111111",
+          "operation":"sourceSnapshot","deadline":10,"path":"C:\\Projekt\\Datei.md",
+          "sha256":"0000000000000000000000000000000000000000000000000000000000000000",
+          "location":0,"length":0,
+          "provenance":{
+            "schemaVersion":1,"runID":"22222222-2222-4222-8222-222222222222",
+            "kind":"original","hitIdentity":{
+              "filesystemPath":"/c:/Projekt/Datei.md",
+              "archiveMembers":[],"archiveMemberBytes":[]
+            },
+            "sourceGeneration":{
+              "device":1,"inode":1,"size":1,"modificationSeconds":0,
+              "modificationNanoseconds":0,"changeSeconds":0,"changeNanoseconds":0
+            },
+            "archiveBinding":"notApplicable","positionBinding":"exactUTF16"
+          }
+        }"#,
+    )
+    .unwrap();
+    request.validate(1., false).unwrap();
+    request.path = Some("/C:/Projekt/Datei.md".into());
+    request.validate(1., false).unwrap();
+    for path in [
+        "C:Datei.md",
+        "/Datei.md",
+        "D:/Projekt/Datei.md",
+        "/C:/Projekt/./Datei.md",
+        r"C:\Projekt\alt\..\Datei.md",
+    ] {
+        request.path = Some(path.into());
+        assert_eq!(
+            request.validate(1., false).unwrap_err().code,
+            "invalidRequest"
+        );
+    }
+    request.path = Some("C:/Projekt/Datei.md".into());
+    let provenance = request.provenance.as_mut().unwrap();
+    provenance.hit_identity.filesystem_path = "/c:/Projekt/./alt/../Datei.md".into();
+    assert_eq!(
+        request.validate(1., false).unwrap_err().code,
+        "invalidRequest"
+    );
+}
 impl Provenance {
     pub fn validate(&self, path: &str, selection: &Selection) -> Result<()> {
         let h = &self.hit_identity;
         let g = &self.source_generation;
         if self.schema_version != 1
             || !matches!(self.kind.as_str(), "original" | "archiveMaterialization")
-            || !h.filesystem_path.starts_with('/')
+            || !absolute_path(&h.filesystem_path)
             || h.filesystem_path.contains('\0')
             || h.filesystem_path.len() > 16_384
             || h.archive_members.len() > 32
@@ -372,7 +487,13 @@ impl Request {
     pub fn mutates(&self) -> bool {
         matches!(
             self.operation.as_str(),
-            "snapshot" | "sourceSnapshot" | "explanation" | "commitReview" | "navigate" | "cancel" | "close"
+            "snapshot"
+                | "sourceSnapshot"
+                | "explanation"
+                | "commitReview"
+                | "navigate"
+                | "cancel"
+                | "close"
         )
     }
     pub fn cleanup(&self) -> bool {
@@ -409,7 +530,9 @@ impl Request {
         let expected = match self.operation.as_str() {
             "snapshot" => [true, true, true, true, false, false, false, false],
             "sourceSnapshot" => [true, true, true, true, false, false, false, true],
-            "explanation" | "commitReview" => [true, false, false, false, false, false, false, false],
+            "explanation" | "commitReview" => {
+                [true, false, false, false, false, false, false, false]
+            }
             "navigate" => [false, true, true, true, true, true, false, false],
             "status" | "cancel" => [false, false, false, false, false, false, true, false],
             "close" => [false, false, false, false, true, false, false, false],
@@ -419,7 +542,7 @@ impl Request {
             || self
                 .path
                 .as_ref()
-                .is_some_and(|p| !p.starts_with('/') || p.contains('\0'))
+                .is_some_and(|p| !absolute_path(p) || p.contains('\0'))
             || self.sha256.as_ref().is_some_and(|s| !valid_hash(s))
         {
             return fail("invalidRequest");

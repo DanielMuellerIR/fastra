@@ -2,18 +2,31 @@ use crate::{Cancellation, Error, Limits};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    ffi::{CStr, CString},
-    fs::{self, File},
+    fs,
     io::{Read, Write},
-    os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
-        },
-    },
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(windows)]
+pub(crate) mod windows;
+#[cfg(target_os = "linux")]
+use linux as platform;
+pub(crate) use platform::{
+    adoption_directory, directory, file_identity, output_directory, rename_no_replace,
+    safe_relative, staging_identity, staging_valid, sync_directory, Handle, Identity,
+};
+use platform::{child, child_is_directory, create_file, names, snapshot, Signature};
+#[cfg(windows)]
+use windows as platform;
+
+#[derive(PartialEq, Eq)]
+struct Snapshot {
+    device: u64,
+    len: u64,
+    signature: Signature,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRecord {
@@ -29,151 +42,28 @@ pub(crate) type Manifest = BTreeMap<PathBuf, EntryRecord>;
 fn io(error: std::io::Error) -> Error {
     Error::Io(error.to_string())
 }
-fn c_name(name: &Path) -> Result<CString, Error> {
-    CString::new(name.as_os_str().as_bytes()).map_err(|_| Error::UnsafeTree("NUL in path"))
-}
-pub(crate) fn safe_relative(path: &Path) -> Result<(), Error> {
-    if path.as_os_str().is_empty()
-        || path.to_str().is_none()
-        || path
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-    {
-        return Err(Error::UnsafeTree("not a UTF-8 relative path"));
-    }
-    Ok(())
-}
-pub(crate) fn directory(path: &Path) -> Result<File, Error> {
-    fastra_io::check_runtime_path(path).map_err(io)?;
-    let info = fs::symlink_metadata(path).map_err(io)?;
-    if !info.is_dir() {
-        return Err(Error::UnsafeTree("directory is not a real directory"));
-    }
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(io)?;
-    fastra_io::check_runtime_file(&file).map_err(io)?;
-    if identity(&file.metadata().map_err(io)?) != identity(&info) {
-        return Err(Error::UnsafeTree("directory changed while opening"));
-    }
-    Ok(file)
-}
-pub(crate) fn identity(info: &fs::Metadata) -> (u64, u64) {
-    (info.dev(), info.ino())
-}
-fn signature(info: &fs::Metadata) -> (u64, u64, u64, u32, u64, i64, i64, i64, i64) {
-    (
-        info.dev(),
-        info.ino(),
-        info.len(),
-        info.mode(),
-        info.nlink(),
-        info.mtime(),
-        info.mtime_nsec(),
-        info.ctime(),
-        info.ctime_nsec(),
-    )
-}
-fn child(parent: &File, name: &Path, dir: bool) -> Result<File, Error> {
-    fastra_io::check_runtime_path(&std::path::PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd())).join(name)).map_err(io)?;
-    let name = c_name(name)?;
-    let mut before: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe {
-        libc::fstatat(
-            parent.as_raw_fd(),
-            name.as_ptr(),
-            &mut before,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
-        return Err(io(std::io::Error::last_os_error()));
-    }
-    let required = if dir { libc::S_IFDIR } else { libc::S_IFREG };
-    if before.st_mode & libc::S_IFMT != required || !dir && before.st_nlink != 1 {
-        return Err(Error::UnsafeTree(
-            "symlink, special file or hardlink in output",
-        ));
-    }
-    let flags = libc::O_RDONLY
-        | libc::O_CLOEXEC
-        | libc::O_NOFOLLOW
-        | libc::O_NONBLOCK
-        | if dir { libc::O_DIRECTORY } else { 0 };
-    let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
-    if fd < 0 {
-        return Err(io(std::io::Error::last_os_error()));
-    }
-    let file = unsafe { File::from_raw_fd(fd) };
-    fastra_io::check_runtime_file(&file).map_err(io)?;
-    let info = file.metadata().map_err(io)?;
-    if info.dev() != before.st_dev
-        || info.ino() != before.st_ino
-        || info.mode() & libc::S_IFMT != required
-        || !dir && info.nlink() != 1
-    {
-        return Err(Error::UnsafeTree("output changed while opening"));
-    }
-    Ok(file)
-}
-pub(crate) fn output_directory(parent: &File, name: &str) -> Result<File, Error> {
-    child(parent, Path::new(name), true)
-}
-struct DirectoryStream(*mut libc::DIR);
-impl Drop for DirectoryStream {
-    fn drop(&mut self) {
-        unsafe {
-            libc::closedir(self.0);
-        }
-    }
-}
-fn names(directory: &File, limit: usize) -> Result<Vec<PathBuf>, Error> {
-    let fd = unsafe { libc::fcntl(directory.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
-    if fd < 0 {
-        return Err(io(std::io::Error::last_os_error()));
-    }
-    let stream = unsafe { libc::fdopendir(fd) };
-    if stream.is_null() {
-        unsafe {
-            libc::close(fd);
-        }
-        return Err(io(std::io::Error::last_os_error()));
-    }
-    let stream = DirectoryStream(stream);
-    let mut names = Vec::new();
-    loop {
-        unsafe {
-            *libc::__errno_location() = 0;
-        }
-        let entry = unsafe { libc::readdir(stream.0) };
-        if entry.is_null() {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() != Some(0) {
-                return Err(io(error));
-            }
-            break;
-        }
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
-        if name == b"." || name == b".." {
-            continue;
-        }
-        if names.len() >= limit {
-            return Err(Error::Limit("entry count"));
-        }
-        let name =
-            std::str::from_utf8(name).map_err(|_| Error::UnsafeTree("non-UTF-8 output name"))?;
-        let name = PathBuf::from(name);
-        safe_relative(&name)?;
-        names.push(name);
-    }
-    names.sort();
-    Ok(names)
-}
 struct Budget {
     entries: usize,
     bytes: u64,
+}
+impl Budget {
+    fn add_entry(&mut self, limits: Limits) -> Result<(), Error> {
+        if self.entries >= limits.max_entries {
+            return Err(Error::Limit("entry count"));
+        }
+        self.entries += 1;
+        Ok(())
+    }
+
+    fn add_bytes(&mut self, count: &mut u64, read: usize, limits: Limits) -> Result<(), Error> {
+        let read = read as u64;
+        if read > limits.max_total_bytes - self.bytes || read > limits.max_file_bytes - *count {
+            return Err(Error::Limit("output bytes"));
+        }
+        self.bytes += read;
+        *count += read;
+        Ok(())
+    }
 }
 struct CopyState {
     budget: Budget,
@@ -181,7 +71,7 @@ struct CopyState {
     device: u64,
 }
 fn copy_tree(
-    source: &File,
+    source: &Handle,
     target: &Path,
     prefix: &Path,
     limits: Limits,
@@ -193,34 +83,24 @@ fn copy_tree(
     if depth > limits.max_depth {
         return Err(Error::Limit("directory depth"));
     }
-    let before = source.metadata().map_err(io)?;
-    if before.dev() != state.device {
+    let before = snapshot(source)?;
+    if before.device != state.device {
         return Err(Error::UnsafeTree("output crosses filesystem boundary"));
     }
+    #[cfg(windows)]
+    let _target = directory(target)?;
     for name in names(
         source,
         limits.max_entries.saturating_sub(state.budget.entries),
     )? {
         crate::check_cancel(cancel)?;
-        state.budget.entries += 1;
-        let c_name = c_name(&name)?;
-        let mut info: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe {
-            libc::fstatat(
-                source.as_raw_fd(),
-                c_name.as_ptr(),
-                &mut info,
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        } != 0
-        {
-            return Err(io(std::io::Error::last_os_error()));
-        }
+        state.budget.add_entry(limits)?;
+        let is_directory = child_is_directory(source, &name)?;
         let relative = prefix.join(&name);
-        if relative.as_os_str().as_bytes().len() > limits.max_path_bytes {
+        if relative.as_os_str().as_encoded_bytes().len() > limits.max_path_bytes {
             return Err(Error::Limit("path length"));
         }
-        if info.st_mode & libc::S_IFMT == libc::S_IFDIR {
+        if is_directory {
             let directory = child(source, &name, true)?;
             fs::create_dir(target.join(&name)).map_err(io)?;
             state
@@ -237,19 +117,14 @@ fn copy_tree(
             )?;
         } else {
             let mut input = child(source, &name, false)?;
-            let before = input.metadata().map_err(io)?;
-            if before.dev() != state.device {
+            let before = snapshot(&input)?;
+            if before.device != state.device {
                 return Err(Error::UnsafeTree("file crosses filesystem boundary"));
             }
-            if before.len() > limits.max_file_bytes {
+            if before.len > limits.max_file_bytes {
                 return Err(Error::Limit("file size"));
             }
-            let mut output = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(target.join(&name))
-                .map_err(io)?;
+            let mut output = create_file(&target.join(&name))?;
             let mut digest = Sha256::new();
             let mut count = 0u64;
             let mut buffer = [0u8; 64 * 1024];
@@ -259,23 +134,11 @@ fn copy_tree(
                 if read == 0 {
                     break;
                 }
-                count = count
-                    .checked_add(read as u64)
-                    .ok_or(Error::Limit("file byte count"))?;
-                state.budget.bytes = state
-                    .budget
-                    .bytes
-                    .checked_add(read as u64)
-                    .ok_or(Error::Limit("total byte count"))?;
-                if count > limits.max_file_bytes || state.budget.bytes > limits.max_total_bytes {
-                    return Err(Error::Limit("output bytes"));
-                }
+                state.budget.add_bytes(&mut count, read, limits)?;
                 digest.update(&buffer[..read]);
                 output.write_all(&buffer[..read]).map_err(io)?;
             }
-            if count != before.len()
-                || signature(&before) != signature(&input.metadata().map_err(io)?)
-            {
+            if count != before.len || before != snapshot(&input)? {
                 return Err(Error::UnsafeTree("file changed while copying"));
             }
             output.sync_all().map_err(io)?;
@@ -288,14 +151,14 @@ fn copy_tree(
             );
         }
     }
-    if signature(&before) != signature(&source.metadata().map_err(io)?) {
+    if before != snapshot(source)? {
         return Err(Error::UnsafeTree("directory changed while copying"));
     }
-    directory(target)?.sync_all().map_err(io)?;
+    sync_directory(&directory(target)?).map_err(io)?;
     Ok(())
 }
 pub(crate) fn sealed_copy(
-    source: &File,
+    source: &Handle,
     target: &Path,
     limits: Limits,
     cancel: &Cancellation,
@@ -307,19 +170,19 @@ pub(crate) fn sealed_copy(
             bytes: 0,
         },
         manifest: Manifest::new(),
-        device: source.metadata().map_err(io)?.dev(),
+        device: snapshot(source)?.device,
     };
     copy_tree(source, target, Path::new(""), limits, cancel, &mut state, 0)?;
     Ok(state.manifest)
 }
 /// Kontrolliert die private Kopie erneut, ohne fremde Pfade als Quelle zu benutzen.
 pub(crate) fn verify_tree(
-    source: &File,
+    source: &Handle,
     limits: Limits,
     cancel: &Cancellation,
 ) -> Result<Manifest, Error> {
     fn walk(
-        source: &File,
+        source: &Handle,
         prefix: &Path,
         limits: Limits,
         cancel: &Cancellation,
@@ -331,26 +194,14 @@ pub(crate) fn verify_tree(
         if depth > limits.max_depth {
             return Err(Error::Limit("directory depth"));
         }
-        let before = source.metadata().map_err(io)?;
+        let before = snapshot(source)?;
         for name in names(source, limits.max_entries.saturating_sub(budget.entries))? {
-            budget.entries += 1;
+            crate::check_cancel(cancel)?;
+            budget.add_entry(limits)?;
             let relative = prefix.join(&name);
-            let path = c_name(&name)?;
-            let mut info: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe {
-                libc::fstatat(
-                    source.as_raw_fd(),
-                    path.as_ptr(),
-                    &mut info,
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            } != 0
-            {
-                return Err(io(std::io::Error::last_os_error()));
-            }
-            if info.st_mode & libc::S_IFMT == libc::S_IFDIR {
+            if child_is_directory(source, &name)? {
                 let opened = child(source, &name, true)?;
-                if opened.metadata().map_err(io)?.dev() != before.dev() {
+                if snapshot(&opened)?.device != before.device {
                     return Err(Error::UnsafeTree(
                         "private directory crosses filesystem boundary",
                     ));
@@ -367,14 +218,14 @@ pub(crate) fn verify_tree(
                 )?;
             } else {
                 let mut file = child(source, &name, false)?;
-                let file_info = file.metadata().map_err(io)?;
-                if file_info.dev() != before.dev() {
+                let file_info = snapshot(&file)?;
+                if file_info.device != before.device {
                     return Err(Error::UnsafeTree(
                         "private file crosses filesystem boundary",
                     ));
                 }
                 let before = file_info;
-                if before.len() > limits.max_file_bytes {
+                if before.len > limits.max_file_bytes {
                     return Err(Error::Limit("file size"));
                 }
                 let mut hash = Sha256::new();
@@ -386,19 +237,10 @@ pub(crate) fn verify_tree(
                     if read == 0 {
                         break;
                     }
-                    count += read as u64;
-                    budget.bytes = budget
-                        .bytes
-                        .checked_add(read as u64)
-                        .ok_or(Error::Limit("output bytes"))?;
-                    if count > limits.max_file_bytes || budget.bytes > limits.max_total_bytes {
-                        return Err(Error::Limit("output bytes"));
-                    }
+                    budget.add_bytes(&mut count, read, limits)?;
                     hash.update(&buffer[..read]);
                 }
-                if count != before.len()
-                    || signature(&before) != signature(&file.metadata().map_err(io)?)
-                {
+                if count != before.len || before != snapshot(&file)? {
                     return Err(Error::UnsafeTree("private copy changed"));
                 }
                 manifest.insert(
@@ -410,7 +252,7 @@ pub(crate) fn verify_tree(
                 );
             }
         }
-        if signature(&before) != signature(&source.metadata().map_err(io)?) {
+        if before != snapshot(source)? {
             return Err(Error::UnsafeTree("private directory changed"));
         }
         Ok(())
@@ -430,38 +272,35 @@ pub(crate) fn verify_tree(
     )?;
     Ok(manifest)
 }
-pub(crate) fn rename_no_replace(
-    source_parent: &File,
-    source: &str,
-    destination_parent: &File,
-    name: &str,
-) -> Result<bool, Error> {
-    let source = CString::new(source).map_err(|_| Error::UnsafeTree("invalid adoption source"))?;
-    let name = CString::new(name).map_err(|_| Error::UnsafeTree("invalid adoption target"))?;
-    let result = unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            source_parent.as_raw_fd(),
-            source.as_ptr(),
-            destination_parent.as_raw_fd(),
-            name.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
+
+#[cfg(test)]
+#[test]
+fn nested_entries_spend_the_budget_of_later_siblings() {
+    let fixture = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let source = fixture.path().join("source");
+    fs::create_dir_all(source.join("a")).unwrap();
+    fs::write(source.join("a").join("child.md"), b"child").unwrap();
+    fs::write(source.join("z.md"), b"sibling").unwrap();
+    let source = directory(&source).unwrap();
+    let limits = Limits {
+        max_entries: 2,
+        ..Limits::default()
     };
-    if result == 0 {
-        Ok(true)
-    } else {
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::EEXIST) {
-            Ok(false)
-        } else {
-            Err(io(error))
-        }
-    }
+    let cancel = Cancellation::default();
+    let target = fixture.path().join("target");
+    assert!(matches!(
+        sealed_copy(&source, &target, limits, &cancel),
+        Err(Error::Limit("entry count"))
+    ));
+    assert!(!target.join("z.md").exists());
+    assert!(matches!(
+        verify_tree(&source, limits, &cancel),
+        Err(Error::Limit("entry count"))
+    ));
 }
 
 pub(crate) fn read_text(
-    root: &File,
+    root: &Handle,
     relative: &Path,
     max_bytes: u64,
     cancel: &Cancellation,
@@ -477,8 +316,8 @@ pub(crate) fn read_text(
         Path::new(components[components.len() - 1].as_os_str()),
         false,
     )?;
-    let before = file.metadata().map_err(io)?;
-    if before.len() > max_bytes {
+    let before = snapshot(&file)?;
+    if before.len > max_bytes {
         return Err(Error::Limit("Markdown bytes"));
     }
     let mut bytes = Vec::new();
@@ -498,9 +337,7 @@ pub(crate) fn read_text(
         }
         bytes.extend_from_slice(&buffer[..read]);
     }
-    if signature(&before) != signature(&file.metadata().map_err(io)?)
-        || bytes.len() as u64 != before.len()
-    {
+    if before != snapshot(&file)? || bytes.len() as u64 != before.len {
         return Err(Error::UnsafeTree("Markdown changed while reading"));
     }
     String::from_utf8(bytes).map_err(|_| Error::Protocol("Markdown is not UTF-8".into()))

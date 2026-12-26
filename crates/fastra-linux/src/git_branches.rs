@@ -3,7 +3,6 @@ use super::{git_fetch, git_view as support, project_view, Language, Ui};
 use gtk::{glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
-    os::unix::ffi::OsStringExt,
     path::PathBuf,
     rc::{Rc, Weak},
     time::Duration,
@@ -192,9 +191,7 @@ impl State {
             if !branch.worktree_path.is_empty() {
                 text.push_str(&format!(
                     "    {}\n",
-                    project_view::display(&PathBuf::from(std::ffi::OsString::from_vec(
-                        branch.worktree_path
-                    )))
+                    project_view::display(&crate::platform::path(&branch.worktree_path))
                 ));
             }
             labels.push(format!("{} · {}", visible(name), visible(&branch.oid)));
@@ -680,9 +677,9 @@ pub(super) fn open(ui: &Rc<Ui>, program: PathBuf, path: PathBuf) -> Rc<State> {
     s.load();
     s
 }
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>) {
     gui_test::run(ui);
 }

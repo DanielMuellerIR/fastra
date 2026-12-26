@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use fastra_git::*;
 use std::{
     ffi::{OsStr, OsString},
@@ -146,10 +148,14 @@ fn nested_repository_keeps_status_and_staging_of_other_files_available() {
     let nested_path = RepoPath::new(b"nested repo".to_vec()).unwrap();
     assert!(matches!(
         repository.prepare_index(IndexAction::Stage, &[nested_path], policy, &cancel),
-        Err(Error::InvalidInput("untracked directories are not stageable here"))
+        Err(Error::InvalidInput(
+            "untracked directories are not stageable here"
+        ))
     ));
     let tracked = RepoPath::new(b"tracked".to_vec()).unwrap();
-    assert!(repository.prepare_index(IndexAction::Stage, &[tracked], policy, &cancel).is_ok());
+    assert!(repository
+        .prepare_index(IndexAction::Stage, &[tracked], policy, &cancel)
+        .is_ok());
     let ignored = parse_status(b"! ignored/\0").unwrap();
     assert_eq!(ignored.changes[0].path.bytes(), b"ignored");
     assert_eq!(ignored.changes[0].kind, ChangeKind::Ignored);
@@ -282,7 +288,11 @@ fn missing_git_and_real_git_errors_remain_distinct() {
         other => panic!("{other:?}"),
     }
     cli(directory.path(), &["init", "-q", "--bare"]);
-    match adapter().discover(directory.path(), Policy::default(), &Cancellation::default()) {
+    match adapter().discover(
+        directory.path(),
+        Policy::default(),
+        &Cancellation::default(),
+    ) {
         Err(Error::GitFailed(output)) => {
             assert_eq!(output.exit_code, Some(128));
             assert!(!output.stderr.is_empty());
@@ -340,7 +350,10 @@ fn tree_status_and_check_ignored_resolve_folder_rollup_untracked_dirs_and_force_
     fs::write(root.join("src/ui/view.rs"), "v1\n").unwrap();
     fs::write(root.join("src/removed.rs"), "gone\n").unwrap();
     fs::write(root.join("forced_dir/kept.txt"), "kept\n").unwrap();
-    cli(root, &["add", ".gitignore", "src/ui/view.rs", "src/removed.rs"]);
+    cli(
+        root,
+        &["add", ".gitignore", "src/ui/view.rs", "src/removed.rs"],
+    );
     cli(root, &["add", "-f", "forced_dir/kept.txt"]);
     cli(root, &["commit", "-q", "-m", "tree fixture"]);
 
@@ -385,7 +398,9 @@ fn tree_status_and_check_ignored_resolve_folder_rollup_untracked_dirs_and_force_
     .into_iter()
     .map(|p| p.to_vec())
     .collect();
-    let ignored = repository.check_ignored(&candidates, policy, &cancel).unwrap();
+    let ignored = repository
+        .check_ignored(&candidates, policy, &cancel)
+        .unwrap();
 
     let style = |path: &[u8], dir: bool| index.row_style(path, dir, ignored.contains(path));
 
@@ -423,8 +438,14 @@ fn tree_status_and_check_ignored_resolve_folder_rollup_untracked_dirs_and_force_
     )
     .unwrap();
     let submodule_index = fastra_git::TreeGitIndex::from_status(&submodule_status);
-    assert_eq!(submodule_index.row_style(b"deps/submod", true, false), State(Modified));
-    assert_eq!(submodule_index.row_style(b"deps", true, false), State(Modified));
+    assert_eq!(
+        submodule_index.row_style(b"deps/submod", true, false),
+        State(Modified)
+    );
+    assert_eq!(
+        submodule_index.row_style(b"deps", true, false),
+        State(Modified)
+    );
 
     // Ein Symlink-Kindpfad mit Exit 128 darf gültige Ignore-Treffer anderer Ordner nicht verwerfen.
     let outside = tempfile::tempdir().unwrap();
@@ -432,7 +453,11 @@ fn tree_status_and_check_ignored_resolve_folder_rollup_untracked_dirs_and_force_
     std::os::unix::fs::symlink(outside.path(), root.join("linkdir")).unwrap();
     let mixed_ignored = repository
         .check_ignored(
-            &[b"linkdir/x.log".to_vec(), b"debug.log".to_vec(), b"build/nested/out.o".to_vec()],
+            &[
+                b"linkdir/x.log".to_vec(),
+                b"debug.log".to_vec(),
+                b"build/nested/out.o".to_vec(),
+            ],
             policy,
             &cancel,
         )
@@ -444,7 +469,10 @@ fn tree_status_and_check_ignored_resolve_folder_rollup_untracked_dirs_and_force_
     // Pipe-Ende (Error::Capture + Exit 128); binäre Teilung muss gültige Treffer retten.
     let mut large_batch = vec![b"linkdir/x.log".to_vec()];
     for i in 0..2500 {
-        large_batch.push(format!("virtual/subdir_{i:04}/long_padding_filename_for_pipe_buffer_{i:04}.txt").into_bytes());
+        large_batch.push(
+            format!("virtual/subdir_{i:04}/long_padding_filename_for_pipe_buffer_{i:04}.txt")
+                .into_bytes(),
+        );
     }
     large_batch.push(b"debug.log".to_vec());
     large_batch.push(b"build/nested/out.o".to_vec());

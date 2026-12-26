@@ -6,7 +6,11 @@ use fastra_io::{
     Snapshot,
 };
 use pulldown_cmark::{Event, Tag};
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 const MAX_IMAGES: usize = 64 * 1024 * 1024;
 pub(super) struct Mode {
     pub markdown: bool,
@@ -68,7 +72,17 @@ fn independent(value: &str) -> bool {
 }
 
 fn classify(source: &str, lang: Language) -> Result<(), String> {
-    for (count, (event, _, _)) in markdown::syntax::events(source, &Cancellation::default()).map_err(|_| lang.text("Die Markdown-Abhängigkeiten überschreiten die Komplexitätsgrenze.", "Markdown dependency complexity limit").to_owned())?.into_iter().enumerate() {
+    for (count, (event, _, _)) in markdown::syntax::events(source, &Cancellation::default())
+        .map_err(|_| {
+            lang.text(
+                "Die Markdown-Abhängigkeiten überschreiten die Komplexitätsgrenze.",
+                "Markdown dependency complexity limit",
+            )
+            .to_owned()
+        })?
+        .into_iter()
+        .enumerate()
+    {
         if count > 100_000 {
             return Err(lang
                 .text(
@@ -111,6 +125,16 @@ fn fragment(value: &str) -> String {
         .collect::<String>();
     format!("#{encoded}")
 }
+fn canonical_image_path(path: &Path, cancel: &Cancellation) -> Result<PathBuf, String> {
+    cancel.check().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let resolved = fastra_io::resolve_local_path(path, cancel)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(windows)]
+    let path = resolved.as_path();
+    fastra_io::canonicalize_local(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 pub(super) fn prepare(
     source: Snapshot,
     text: String,
@@ -133,7 +157,8 @@ pub(super) fn prepare(
         .map_err(|e| crate::io_error_text(lang, &e))?;
     text_limits::validate(&text, lang)?;
     let target = Target::capture(&path, cancel).map_err(|e| crate::io_error_text(lang, &e))?;
-    if target.path() != source.path()
+    if fastra_io::normalize_local_path(target.path())
+        != fastra_io::normalize_local_path(source.path())
         && target
             .existing()
             .is_some_and(|existing| existing.file_identity() == source.file_identity())
@@ -181,13 +206,9 @@ pub(super) fn prepare(
             if relative.is_absolute() {
                 continue;
             }
-            // Wie der Renderer erst im Dateisystem auflösen: alias/.. darf nicht vor
-            // einem Symlink verschwinden. Paketkennungen verwenden dagegen lexikalisches Matching.
-            let requested = source
-                .path()
-                .parent()
-                .ok_or("Image source directory missing")?
-                .join(relative);
+            // Wie der Renderer erst im Dateisystem auflösen. Ein Symlink vor »..«
+            // muss bei der Pfadprüfung sichtbar bleiben.
+            let requested = markdown::image_path(relative, Some(&source.path()))?;
             if requested.as_os_str().as_encoded_bytes().len() > 4096 {
                 return Err(lang
                     .text(
@@ -196,9 +217,7 @@ pub(super) fn prepare(
                     )
                     .into());
             }
-            let canonical = requested
-                .canonicalize()
-                .map_err(|e| format!("{}: {e}", requested.display()))?;
+            let canonical = canonical_image_path(&requested, cancel)?;
             source_links.push((requested.clone(), canonical.clone()));
             let index = if let Some(index) = copied.get(&canonical) {
                 *index
@@ -310,7 +329,7 @@ impl Prepared {
             .verify(cancel)
             .map_err(|e| crate::io_error_text(self.lang, &e))?;
         for (requested, canonical) in &self.source_links {
-            if requested.canonicalize().map_err(|e| e.to_string())? != *canonical {
+            if canonical_image_path(requested, cancel)? != *canonical {
                 return Err(self
                     .lang
                     .text(
@@ -321,7 +340,8 @@ impl Prepared {
             }
         }
         for image in &self.images {
-            if image.requested.canonicalize().map_err(|e| e.to_string())? != image.snapshot.path() {
+            let captured = fastra_io::normalize_local_path(image.snapshot.path());
+            if canonical_image_path(&image.requested, cancel)? != captured {
                 return Err(self
                     .lang
                     .text(
@@ -404,5 +424,48 @@ impl Prepared {
         }
     }
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[test]
+fn save_as_verifies_relative_images_after_normalizing_both_paths() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let root = fastra_io::canonicalize_local(dir.path()).unwrap();
+    for folder in ["docs", "images", "copy"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+    }
+    let source = root.join("docs/main.md");
+    let image = root.join("images/a#b.png");
+    let text = "![A](../images/a%23b.png)\n";
+    std::fs::write(&source, text).unwrap();
+    std::fs::write(
+        &image,
+        include_bytes!("../../tests/fixtures/pixel-1.png"),
+    )
+    .unwrap();
+    let cancel = Cancellation::default();
+    let snapshot = Snapshot::read(&std::fs::canonicalize(&source).unwrap(), &cancel).unwrap();
+    let format = Arc::new(fastra_core::encoding::decode(snapshot.bytes(), None).unwrap());
+    let prepared = prepare(
+        snapshot,
+        text.into(),
+        format,
+        root.join("copy/main.md"),
+        true,
+        Owner {
+            document: "save-as-test".into(),
+            revision: 1,
+            generation: 1,
+        },
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(prepared.images.len(), 1);
+    assert_eq!(prepared.images[0].snapshot.path(), image);
+    prepared.verify(&cancel).unwrap();
+    assert!(matches!(
+        prepared.publish(&cancel),
+        Outcome::Published { .. }
+    ));
+}

@@ -46,7 +46,10 @@ impl Step {
         })
     }
     pub fn uses_text_locale(&self) -> bool {
-        matches!(self.kind.as_str(), "titlecase" | "uppercase" | "lowercase" | "sortAscending" | "sortDescending")
+        matches!(
+            self.kind.as_str(),
+            "titlecase" | "uppercase" | "lowercase" | "sortAscending" | "sortDescending"
+        )
     }
     pub fn supported(&self) -> bool {
         matches!(
@@ -260,6 +263,7 @@ archive_impl!(WorkflowArchive, workflows);
 archive_impl!(SnippetArchive, snippets);
 pub fn new_id() -> Result<String, Error> {
     let mut bytes = [0u8; 16];
+    #[cfg(unix)]
     loop {
         if unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) } == 0 {
             break;
@@ -267,6 +271,23 @@ pub fn new_id() -> Result<String, Error> {
         let error = std::io::Error::last_os_error();
         if error.kind() != std::io::ErrorKind::Interrupted {
             return Err(error.into());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Security::Cryptography::{
+            BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        };
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                bytes.as_mut_ptr(),
+                bytes.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status != 0 {
+            return Err(std::io::Error::other(format!("BCryptGenRandom: {status:#x}")).into());
         }
     }
     bytes[6] = (bytes[6] & 15) | 0x40;

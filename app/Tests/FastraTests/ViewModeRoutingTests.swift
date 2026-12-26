@@ -171,7 +171,10 @@ func saving_refusesBinaryDisplayModes() throws {
     ws.tabs = [tab]
     ws.activeTabID = tab.id
 
+    var warnings: [Workspace.Warning] = []
+    ws.warningHandler = { warnings.append($0) }
     ws.saveActiveTab()
+    #expect(warnings == [.nonTextSave])
 
     #expect(!FileManager.default.fileExists(atPath: target.path),
             "Ein Hex-/Binär-Tab darf nie über den Text-Save-Pfad schreiben")

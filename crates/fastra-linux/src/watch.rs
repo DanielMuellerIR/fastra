@@ -3,13 +3,14 @@ use super::{buffer_text, git_view as support, Document, Ui};
 use gtk::prelude::*;
 use std::{
     cell::{Cell, RefCell},
-    os::unix::fs::MetadataExt,
     rc::{Rc, Weak},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Observation(u64, u64, u64, i64, i64, i64, i64);
+#[cfg(unix)]
 fn observe(path: &std::path::Path) -> Result<Observation, String> {
+    use std::os::unix::fs::MetadataExt;
     let m = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if !m.is_file() {
         return Err("Not a regular file".into());
@@ -23,6 +24,14 @@ fn observe(path: &std::path::Path) -> Result<Observation, String> {
         m.ctime(),
         m.ctime_nsec(),
     ))
+}
+#[cfg(windows)]
+fn observe(path: &std::path::Path) -> Result<Observation, String> {
+    use crate::windows_native::files;
+    let file = files::open(path, false).map_err(|error| error.to_string())?;
+    let (volume, id, size, modified, changed, created, _) =
+        files::stamp(&file).map_err(|error| error.to_string())?;
+    Ok(Observation(volume, id, size, modified, changed, created, 0))
 }
 pub(super) struct State {
     ui: crate::DocumentOwner,
@@ -472,7 +481,8 @@ pub(super) fn selftest(ui: Rc<Ui>) {
         }
         let snapshot =
             || fastra_io::Snapshot::read(&path, &fastra_core::Cancellation::default()).unwrap();
-        let write = |value| std::fs::write(&path, doc.format.borrow().encode(value).unwrap()).unwrap();
+        let write =
+            |value| std::fs::write(&path, doc.format.borrow().encode(value).unwrap()).unwrap();
         match phase.get() {
             0 => {
                 assert_eq!(buffer_text(&doc.buffer), "original café\r\n");
@@ -673,10 +683,11 @@ pub(super) fn selftest(ui: Rc<Ui>) {
                     .iter()
                     .filter_map(|widget| widget.downcast_ref::<gtk::Label>())
                     .any(|label| {
-                        label.text() == ui.lang.text(
-                            "Vorschau veraltet. Editor unverändert.",
-                            "Preview stale. Editor unchanged.",
-                        )
+                        label.text()
+                            == ui.lang.text(
+                                "Vorschau veraltet. Editor unverändert.",
+                                "Preview stale. Editor unchanged.",
+                            )
                     })
                 {
                     return gtk::glib::ControlFlow::Continue;
@@ -761,7 +772,7 @@ pub(super) fn lifetime_selftest(ui: Rc<Ui>) {
     });
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn metadata_selftest(ui: Rc<Ui>) {
     use std::os::unix::fs::PermissionsExt;
     let path = std::path::PathBuf::from(std::env::var_os("FASTRA_PROJECT_FIXTURE").unwrap())
@@ -822,15 +833,25 @@ pub(super) fn metadata_selftest(ui: Rc<Ui>) {
 /// Nach jedem Git-Wechselversuch alle offenen Quellen prüfen, ohne einen Puffer zu ersetzen.
 pub(super) fn recheck_after_git(ui: &Rc<Ui>, root: &std::path::Path) {
     for doc in ui.documents.borrow().iter() {
-        if !doc.disk_path().is_some_and(|path|path.starts_with(root)) { continue; }
-        if let Some(view) = doc.section_view.borrow().as_ref() { view.after_git_attempt(); }
-        if let Some(view) = doc.visual_view.borrow().as_ref() { view.after_git_attempt(); }
+        if !doc.disk_path().is_some_and(|path| path.starts_with(root)) {
+            continue;
+        }
+        if let Some(view) = doc.section_view.borrow().as_ref() {
+            view.after_git_attempt();
+        }
+        if let Some(view) = doc.visual_view.borrow().as_ref() {
+            view.after_git_attempt();
+        }
         if let Some(state) = doc.watch.borrow().as_ref() {
             state.generation.set(state.generation.get().wrapping_add(1));
             state.candidate.borrow_mut().take();
             state.review.set_sensitive(false);
             state.observation.borrow_mut().take();
-            if state.busy.get() { state.git_recheck.set(true); } else { state.check_scope(false); }
+            if state.busy.get() {
+                state.git_recheck.set(true);
+            } else {
+                state.check_scope(false);
+            }
         }
     }
 }

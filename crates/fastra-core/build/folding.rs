@@ -15,7 +15,7 @@ fn verified(data: &[u8], expected: &str) {
         "folding grammar source hash mismatch"
     );
 }
-pub fn build(out: &Path) {
+pub fn build(out: &Path, pic: Option<&str>) {
     let base = Path::new("native/folding");
     println!("cargo:rerun-if-changed=native/folding");
     println!("cargo:rerun-if-changed=native/folding.c");
@@ -100,11 +100,11 @@ pub fn build(out: &Path) {
                 std::env::var_os("CC").unwrap_or_else(|| "cc".into())
             });
             command
+                .args(pic)
                 .args([
                     if cpp { "-std=c++17" } else { "-std=c11" },
                     "-D_DEFAULT_SOURCE",
                     "-D_DARWIN_C_SOURCE",
-                    "-fPIC",
                     "-fvisibility=hidden",
                     "-O2",
                     "-c",
@@ -133,12 +133,12 @@ pub fn build(out: &Path) {
     let object = out.join("folding-bridge.o");
     super::output(
         Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()))
+            .args(pic)
             .args([
                 "-std=c11",
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                "-fPIC",
                 "-fvisibility=hidden",
                 "-O2",
                 "-c",

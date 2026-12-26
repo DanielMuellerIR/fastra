@@ -285,6 +285,21 @@ Fehlt die Datei, greifen nur die eingebauten Muster und das Skript sagt es.
   Dieser Legacy-Pfad kann Funktions- und Umgebungsfehler verwechseln und wird
   vom aktuellen Bundle nicht erreicht. Bereitschaft zur Auswertung anhand
   der Maschinenzeile erkennen, nicht anhand der optionalen Begleitzeile.
+- Windows-Dateiidentität in allen Crates (u. a. `fastra-document` und
+  `fastra-io`) einheitlich über `GetFileInformationByHandleEx(FileIdInfo)`
+  (64-Bit-Volumeseriennummer + 128-Bit-Datei-ID) statt der 32-Bit-Volumeseriennummer
+  aus `BY_HANDLE_FILE_INFORMATION` bestimmen, sonst melden Vergleiche fälschlich
+  Stale (2026-12-25).
+- Git for Windows kann LFS-Clean-/Process-Filter systemweit konfigurieren;
+  Fastras Staging darf daher erst abbrechen, wenn ein solcher Filter per
+  `git check-attr` tatsächlich auf einen ausgewählten Pfad wirkt.
+  `git check-attr` erst nach der Index-Dateitypprüfung ausführen, da es bei
+  einer FIFO als Index blockieren kann (`crates/fastra-git/src/mutation.rs`, 2026-12-25).
+- Unter Windows ließ ein offener stdin-Kanal bei `ParentLoss::Terminate`
+  Programme wie `git.exe` bis zum Timeout auf stdin-EOF warten. Die
+  Job-Object-Bindung bleibt deshalb von stdin getrennt; nur explizites
+  `PMT_CANCEL_ON_STDIN_EOF=1` hält stdin für den kooperativen Abbruch von
+  Poor Man’s Text offen (`crates/fastra-process/src/windows.rs`, 2026-12-25).
 
 ## Architektur und Abhängigkeiten
 

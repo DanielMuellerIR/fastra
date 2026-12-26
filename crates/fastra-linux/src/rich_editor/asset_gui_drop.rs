@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use super::*;
 use std::time::{Duration, Instant};
 fn window(title: &str) -> Option<gtk::Window> {
@@ -13,12 +15,12 @@ fn point(widget: &impl IsA<gtk::Widget>) -> (String, i32, i32) {
         .compute_point(
             &native.clone().dynamic_cast::<gtk::Widget>().unwrap(),
             &gtk::graphene::Point::new(
-                if widget.is::<webkit6::WebView>() {
+                if crate::web::is_view(&widget) {
                     60.
                 } else {
                     widget.width() as f32 * 0.3
                 },
-                if widget.is::<webkit6::WebView>() {
+                if crate::web::is_view(&widget) {
                     35.
                 } else {
                     widget.height() as f32 * 0.3
@@ -37,46 +39,44 @@ fn drag(from: &impl IsA<gtk::Widget>, to: &impl IsA<gtk::Widget>) {
     let (a, x, y) = point(from);
     let (b, tx, ty) = point(to);
     std::thread::spawn(move || {
-        assert!(
-            std::process::Command::new("timeout")
-                .args([
-                    "8s",
-                    "xdotool",
-                    "windowraise",
-                    &a,
-                    "windowmove",
-                    &a,
-                    "1400",
-                    "100",
-                    "mousemove",
-                    "--window",
-                    &a,
-                    &x.to_string(),
-                    &y.to_string(),
-                    "mousedown",
-                    "1",
-                    "sleep",
-                    "0.3",
-                    "mousemove_relative",
-                    "--",
-                    "20",
-                    "0",
-                    "sleep",
-                    "0.3",
-                    "mousemove",
-                    "--window",
-                    &b,
-                    &tx.to_string(),
-                    &ty.to_string(),
-                    "sleep",
-                    "0.5",
-                    "mouseup",
-                    "1"
-                ])
-                .status()
-                .unwrap()
-                .success()
-        );
+        assert!(std::process::Command::new("timeout")
+            .args([
+                "8s",
+                "xdotool",
+                "windowraise",
+                &a,
+                "windowmove",
+                &a,
+                "1400",
+                "100",
+                "mousemove",
+                "--window",
+                &a,
+                &x.to_string(),
+                &y.to_string(),
+                "mousedown",
+                "1",
+                "sleep",
+                "0.3",
+                "mousemove_relative",
+                "--",
+                "20",
+                "0",
+                "sleep",
+                "0.3",
+                "mousemove",
+                "--window",
+                &b,
+                &tx.to_string(),
+                &ty.to_string(),
+                "sleep",
+                "0.5",
+                "mouseup",
+                "1"
+            ])
+            .status()
+            .unwrap()
+            .success());
     });
 }
 pub(super) fn run(a: Rc<Ui>, ui: Rc<Ui>, editor: Rc<RichEditor>) {
@@ -213,12 +213,11 @@ pub(super) fn run(a: Rc<Ui>, ui: Rc<Ui>, editor: Rc<RichEditor>) {
                 assert!(!root.join("receiver/images/3.png").exists());
                 assert_eq!(*editor.expected.borrow(), before);
                 assert!(ui.project.borrow().is_none());
-                assert!(
-                    !ui.documents
-                        .borrow()
-                        .iter()
-                        .any(|doc| doc.disk_path().as_ref() == Some(&note))
-                );
+                assert!(!ui
+                    .documents
+                    .borrow()
+                    .iter()
+                    .any(|doc| doc.disk_path().as_ref() == Some(&note)));
                 cancelled.set(true);
                 next(0);
             }
@@ -337,19 +336,15 @@ pub(super) fn run(a: Rc<Ui>, ui: Rc<Ui>, editor: Rc<RichEditor>) {
                 }
                 assert_eq!(*editor.expected.borrow(), *before_bad.borrow());
                 assert!(!root.join("receiver/images/4.png").exists());
-                assert!(
-                    window(
-                        ui.lang
-                            .text("Bilder und Dateien einfügen", "Insert images and files")
-                    )
-                    .is_none()
-                );
-                assert!(
-                    editor
-                        .status
-                        .text()
-                        .contains(ui.lang.text("Einfügen angehalten", "Paste held"))
-                );
+                assert!(window(
+                    ui.lang
+                        .text("Bilder und Dateien einfügen", "Insert images and files")
+                )
+                .is_none());
+                assert!(editor
+                    .status
+                    .text()
+                    .contains(ui.lang.text("Einfügen angehalten", "Paste held")));
                 println!(
                     "PASS native asset drop/RTF: real X11 mixed-file/folder drag, real GDK FileList+String priority, preview before writes, exact copied bytes with source intact, RTF-only actual GDK MIME enters explicit PMT loss-preview dialog"
                 );

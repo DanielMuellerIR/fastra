@@ -127,7 +127,7 @@ fn tabs(ui: Rc<Ui>, rich: bool) {
     let old_context = RefCell::new(None::<Rc<State>>);
     let replaced = Cell::new(false);
     let rich_requested = Cell::new(false);
-    let webview = RefCell::new(None::<webkit6::WebView>);
+    let webview = RefCell::new(None::<crate::web::View>);
     let phase = Cell::new(0);
     let started = Instant::now();
     let pause = Cell::new(started);
@@ -422,7 +422,7 @@ fn saved(ui: Rc<Ui>, rich: bool) {
     let basis = RefCell::new(String::new());
     let comparison = RefCell::new(None::<Rc<State>>);
     let typed = RefCell::new(None::<std::sync::mpsc::Receiver<()>>);
-    let webview = RefCell::new(None::<webkit6::WebView>);
+    let webview = RefCell::new(None::<crate::web::View>);
     let phase = Cell::new(0);
     let started = Instant::now();
     let pause = Cell::new(started);

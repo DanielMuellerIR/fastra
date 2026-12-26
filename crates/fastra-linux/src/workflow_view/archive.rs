@@ -187,7 +187,12 @@ impl View {
             );
             return;
         }
-        let bytes = match self.snapshot.borrow().as_ref().map(|s| s.library.workflows.encode()) {
+        let bytes = match self
+            .snapshot
+            .borrow()
+            .as_ref()
+            .map(|s| s.library.workflows.encode())
+        {
             Some(Ok(bytes)) => bytes,
             Some(Err(e)) => {
                 self.error(e);
@@ -212,12 +217,9 @@ impl View {
 }
 
 fn read_archive(path: &std::path::Path) -> Result<Vec<u8>, Error> {
-    use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt};
+    use std::io::Read;
     let path = std::fs::canonicalize(path)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)?;
+    let file = crate::platform::read_regular(&path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > workflow::MAX_ARCHIVE_BYTES as u64 {
         return Err(Error::Limit);

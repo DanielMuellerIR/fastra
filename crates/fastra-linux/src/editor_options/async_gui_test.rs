@@ -1,8 +1,7 @@
 use super::*;
 use crate::git_view as support;
-use gtk::gio;
+use crate::web::ViewExt as _;
 use std::time::{Duration, Instant};
-use webkit6::prelude::*;
 pub(crate) async fn wait(reason: &str, ready: impl Fn() -> bool) {
     let began = Instant::now();
     while !ready() {
@@ -23,25 +22,18 @@ pub(crate) async fn input(widget: &impl IsA<gtk::Widget>, keys: &[&str], click: 
     glib::timeout_future(Duration::from_millis(100)).await;
 }
 
-pub(crate) async fn inspect(view: &webkit6::WebView, script: &str) -> serde_json::Value {
+pub(crate) async fn inspect(view: &crate::web::View, script: &str) -> serde_json::Value {
     let reply = Rc::new(RefCell::new(None));
     let result = reply.clone();
-    view.call_async_javascript_function(
-        script,
-        None,
-        None,
-        None,
-        None::<&gio::Cancellable>,
-        move |value| {
-            *result.borrow_mut() = Some(
-                value
-                    .ok()
-                    .and_then(|v| serde_json::from_str(&v.to_str()).ok())
-                    .unwrap_or_default(),
-            );
-        },
-    );
-    wait("WebKit reply", || reply.borrow().is_some()).await;
+    view.evaluate_async(script, move |value| {
+        *result.borrow_mut() = Some(
+            value
+                .ok()
+                .and_then(|v| serde_json::from_str(&v.to_str()).ok())
+                .unwrap_or_default(),
+        );
+    });
+    wait("Web view reply", || reply.borrow().is_some()).await;
     let result = reply.borrow_mut().take().unwrap();
     result
 }

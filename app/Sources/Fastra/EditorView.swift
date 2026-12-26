@@ -121,15 +121,16 @@ struct EditorView: View {
     /// Schmalste Breite, die dem Dokumentinhalt beim Ziehen des Markdown-
     /// Splitters bleiben muss. Kleiner darf der Editor nur werden, wenn das
     /// Fenster selbst zu schmal ist — dann drückt das Layout ihn zusammen.
-    private let editorMinWidth: CGFloat = 240
-    private let markdownPreviewMinWidth: CGFloat = 260
+    private let editorMinWidth = SidebarVisibility.minimumEditorWidth
+    private let markdownPreviewMinWidth = SidebarVisibility.minimumPreviewWidth
 
     /// Ein Ordner oder Repo ist offen — nur dann gibt es die Seitenleiste.
     private var hasProject: Bool { workspace.projectURL != nil }
 
-    /// Sichtbar = Projekt offen und Nutzerschalter dieses Fensters an.
+    /// Bei Platzmangel bleiben die Einstellungen erhalten. Zuerst weicht die
+    /// Vorschau, dann die Seitenleiste. Der Editor behält seine Mindestbreite.
     private var sidebarVisible: Bool {
-        SidebarVisibility.isVisible(userWantsSidebar: workspace.showSidebar, hasProject: hasProject)
+        SidebarVisibility.isVisible(userWantsSidebar: workspace.showSidebar, hasProject: hasProject, contentWidth: contentWidth)
     }
 
     /// Gemessene Breite des gesamten Editor-Fensterinhalts (Seitenleiste,
@@ -534,19 +535,11 @@ struct EditorView: View {
     /// Fensterabhängige Obergrenze: Die neue großzügige 760-pt-Grenze gilt
     /// nur, solange daneben mindestens `editorMinWidth` Platz bleibt.
     private var effectiveSidebarMaximum: CGFloat {
-        guard contentWidth > 0 else { return sidebarMaxWidth }
-        return CGFloat(SplitterSizing.leadingMaximum(
-            total: Double(contentWidth),
-            splitter: Double(ResizableDivider.thickness),
-            minimumLeading: Double(sidebarMinWidth),
-            minimumTrailing: Double(editorMinWidth),
-            absoluteMaximum: Double(sidebarMaxWidth)
-        ))
+        SidebarVisibility.maximumWidth(contentWidth)
     }
 
     private var effectiveSidebarWidth: CGFloat {
-        min(max(CGFloat(workspace.sidebarWidth), sidebarMinWidth),
-            effectiveSidebarMaximum)
+        SidebarVisibility.effectiveWidth(workspace.sidebarWidth, in: contentWidth)
     }
 
     /// Obergrenze der Vorschau: Früher war hier eine
@@ -578,6 +571,7 @@ struct EditorView: View {
 
     private var showsIntegratedMarkdownPreview: Bool {
         showMarkdownPreview && workspace.activeTabIsMarkdown && !workspace.activeMarkdownIsVisual
+            && SidebarVisibility.fitsPreview(contentWidth, occupiedLeading: sidebarOccupiedWidth)
     }
 
     private var markdownSplitter: some View {

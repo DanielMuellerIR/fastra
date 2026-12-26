@@ -1,5 +1,5 @@
 //! Begrenzte Ordnersuche mit unveränderlicher Trefferbasis und expliziter Freigabe.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 use fastra_core::{
     encoding, Cancellation, Limits, PreparedSearch, Preview, SearchFlags, SearchMode, SearchRequest,
 };
@@ -7,16 +7,26 @@ use fastra_io::{Change, FileBasis, Snapshot, Transaction, MAX_READ_BASIS_FILES};
 use std::sync::Arc;
 use std::{
     collections::HashSet,
-    ffi::{CString, OsStr},
+    ffi::OsStr,
     fs::{self, File, Metadata},
+    path::{Component, Path, PathBuf},
+    time::{Duration, Instant},
+};
+#[cfg(unix)]
+use std::{
+    ffi::CString,
     os::{
         fd::{AsRawFd, FromRawFd},
         unix::{ffi::OsStrExt, fs::MetadataExt},
     },
-    path::{Component, Path, PathBuf},
-    time::{Duration, Instant},
 };
+#[cfg(unix)]
+type DirHandle = File;
+#[cfg(windows)]
+mod windows;
 use unicode_normalization::UnicodeNormalization;
+#[cfg(windows)]
+use windows::{open_dir, writable, DirHandle, Stamp};
 
 #[derive(Debug, Clone, Copy)]
 pub enum Capacity {
@@ -42,7 +52,10 @@ pub enum Error {
     Core(fastra_core::Error),
     File(fastra_io::Error),
     Stale,
-    Limit { resource: Capacity, maximum: usize },
+    Limit {
+        resource: Capacity,
+        maximum: usize,
+    },
     InvalidRoots,
     SavedFolder {
         path: PathBuf,
@@ -175,6 +188,9 @@ impl FilePreview {
     pub fn path(&self) -> PathBuf {
         self.snapshot.path()
     }
+    pub fn file_identity(&self) -> fastra_io::FileIdentity {
+        self.snapshot.file_identity()
+    }
     pub fn preview(&self) -> &Preview {
         &self.preview
     }
@@ -208,6 +224,7 @@ struct Directory {
     path: PathBuf,
     stamp: Stamp,
 }
+#[cfg(unix)]
 #[derive(Debug, PartialEq, Eq)]
 struct Stamp {
     device: u64,
@@ -217,6 +234,7 @@ struct Stamp {
     ctime: i64,
     ctime_ns: i64,
 }
+#[cfg(unix)]
 fn stamp(m: &Metadata) -> Stamp {
     Stamp {
         device: m.dev(),
@@ -227,6 +245,7 @@ fn stamp(m: &Metadata) -> Stamp {
         ctime_ns: m.ctime_nsec(),
     }
 }
+#[cfg(unix)]
 fn owned(fd: i32) -> Result<File> {
     if fd < 0 {
         Err(std::io::Error::last_os_error().into())
@@ -234,6 +253,7 @@ fn owned(fd: i32) -> Result<File> {
         Ok(unsafe { File::from_raw_fd(fd) })
     }
 }
+#[cfg(unix)]
 fn open_child(parent: &File, name: &OsStr) -> Result<File> {
     fastra_io::check_runtime_path(
         &PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd())).join(name),
@@ -249,6 +269,7 @@ fn open_child(parent: &File, name: &OsStr) -> Result<File> {
     fastra_io::check_runtime_file(&file)?;
     Ok(file)
 }
+#[cfg(unix)]
 fn open_dir(path: &Path) -> Result<File> {
     fastra_io::check_runtime_path(path)?;
     if !path.is_absolute() {
@@ -269,9 +290,19 @@ fn open_dir(path: &Path) -> Result<File> {
     }
     Ok(file)
 }
+fn directory_stamp(file: &DirHandle) -> Result<Stamp> {
+    #[cfg(unix)]
+    {
+        Ok(stamp(&file.metadata()?))
+    }
+    #[cfg(windows)]
+    {
+        windows::stamp(file)
+    }
+}
 impl Directory {
     fn validate(&self) -> Result<()> {
-        if stamp(&open_dir(&self.path)?.metadata()?) != self.stamp {
+        if directory_stamp(&open_dir(&self.path)?)? != self.stamp {
             return Err(Error::Stale);
         }
         Ok(())
@@ -302,7 +333,10 @@ impl FolderPreview {
         &self.skipped
     }
     pub fn is_complete(&self) -> bool {
-        !self.skipped.iter().any(|skipped| skipped.reason.blocks_approval())
+        !self
+            .skipped
+            .iter()
+            .any(|skipped| skipped.reason.blocks_approval())
     }
     pub fn matches(&self) -> usize {
         self.matches
@@ -324,8 +358,19 @@ impl FolderPreview {
         generation: u64,
         approved: &[Vec<usize>],
         cancel: &Cancellation,
-        mut validate: impl FnMut(&str) -> std::result::Result<(), E>,
+        validate: impl FnMut(&str) -> std::result::Result<(), E>,
     ) -> std::result::Result<Vec<PathBuf>, E> {
+        self.changed_files_checked(generation, approved, cancel, validate)
+            .map(|files| files.into_iter().map(|(_, path)| path).collect())
+    }
+
+    pub fn changed_files_checked<E: From<Error>>(
+        &self,
+        generation: u64,
+        approved: &[Vec<usize>],
+        cancel: &Cancellation,
+        mut validate: impl FnMut(&str) -> std::result::Result<(), E>,
+    ) -> std::result::Result<Vec<(fastra_io::FileIdentity, PathBuf)>, E> {
         cancel.check().map_err(Error::from)?;
         if generation != self.generation {
             return Err(Error::Stale.into());
@@ -341,7 +386,7 @@ impl FolderPreview {
             let after = file.after(indices, cancel)?;
             validate(&after)?;
             if after != file.preview.source() {
-                paths.push(file.path());
+                paths.push((file.file_identity(), file.path()));
             }
         }
         Ok(paths)
@@ -407,9 +452,14 @@ impl FolderPreview {
             cancel.check()?;
             check_saved_folder(folder)?;
         }
-        Ok(Transaction::apply_with_read_basis(changes, &self.read_basis, cancel)?)
+        Ok(Transaction::apply_with_read_basis(
+            changes,
+            &self.read_basis,
+            cancel,
+        )?)
     }
 }
+#[cfg(unix)]
 fn writable(path: &Path) -> bool {
     CString::new(path.as_os_str().as_bytes()).is_ok_and(|path| unsafe {
         libc::faccessat(
@@ -440,6 +490,10 @@ impl Exclusions {
             if raw.len() > 4096 {
                 return Err(capacity(Capacity::ExclusionBytes, 4096));
             }
+            #[cfg(windows)]
+            let normalized = raw.replace('\\', "/");
+            #[cfg(windows)]
+            let raw = normalized.as_str();
             let mut pattern: String = raw.nfc().collect();
             if pattern.starts_with('.') && pattern.len() > 1 && !pattern.contains(['/', '*', '?']) {
                 pattern.insert(0, '*');
@@ -487,6 +541,10 @@ impl Exclusions {
             return Ok(false);
         }
         let value = relative.to_str().ok_or(Error::InvalidRoots)?;
+        #[cfg(windows)]
+        let normalized = value.replace('\\', "/");
+        #[cfg(windows)]
+        let value = normalized.as_str();
         let value: String = value.nfc().collect();
         for rule in &self.0 {
             if rule.path {
@@ -516,7 +574,12 @@ struct Walker<'a> {
     cancel: &'a Cancellation,
     start: Instant,
     result: FolderPreview,
+    #[cfg(unix)]
     seen: HashSet<PathBuf>,
+    #[cfg(windows)]
+    seen: std::collections::BTreeSet<windows::PathKey>,
+    #[cfg(windows)]
+    visited_directories: HashSet<windows::FileId>,
     entries: usize,
     bytes: usize,
     captures: usize,
@@ -542,7 +605,9 @@ impl Walker<'_> {
     fn unreadable(&mut self, path: &Path, error: Error) -> Result<()> {
         // Synthetische Pfadverbote der Laufzeit bleiben Fehler.
         let is_system_error = match &error {
-            Error::Io(error) | Error::File(fastra_io::Error::Io(error)) => error.raw_os_error().is_some(),
+            Error::Io(error) | Error::File(fastra_io::Error::Io(error)) => {
+                error.raw_os_error().is_some()
+            }
             _ => false,
         };
         if self.workflow.is_some() || !is_system_error {
@@ -573,8 +638,25 @@ impl Walker<'_> {
     }
     fn file(&mut self, child: PathBuf, size: u64) -> Result<()> {
         self.check()?;
+        #[cfg(unix)]
         fastra_io::check_runtime_path(&child)?;
-        if !self.seen.insert(child.clone()) {
+        #[cfg(unix)]
+        let unique = self.seen.insert(child.clone());
+        #[cfg(windows)]
+        let file = match windows::open_regular(&child) {
+            Ok(file) => file,
+            Err(error) => return self.unreadable(&child, error.into()),
+        };
+        #[cfg(windows)]
+        let key = match windows::path_key(&child, &file) {
+            Ok(key) => key,
+            Err(error) => return self.unreadable(&child, error.into()),
+        };
+        #[cfg(windows)]
+        let expected = key.id;
+        #[cfg(windows)]
+        let unique = self.seen.insert(key);
+        if !unique {
             if self.workflow.is_some() {
                 return Err(Error::WorkflowInput {
                     path: child,
@@ -601,10 +683,16 @@ impl Walker<'_> {
             }
             Err(error) => return self.unreadable(&child, error.into()),
         };
+        #[cfg(windows)]
+        if !expected.matches_snapshot(snapshot.file_identity()) {
+            return Err(Error::Stale);
+        }
         let decoded = match encoding::decode(snapshot.bytes(), None) {
             Ok(d) => d,
             Err(_) if self.workflow.is_some() => return self.skip(child, SkipReason::Binary),
-            Err(encoding::EncodingError::Binary) if encoding::detect_bom(snapshot.bytes()).1.is_none() => {
+            Err(encoding::EncodingError::Binary)
+                if encoding::detect_bom(snapshot.bytes()).1.is_none() =>
+            {
                 self.skip(child, SkipReason::Binary)?;
                 return self.retain_file_basis(snapshot);
             }
@@ -613,7 +701,11 @@ impl Walker<'_> {
         if decoded.text().contains('\0') {
             return self.skip(
                 child,
-                if self.workflow.is_some() { SkipReason::Binary } else { SkipReason::Undecodable },
+                if self.workflow.is_some() {
+                    SkipReason::Binary
+                } else {
+                    SkipReason::Undecodable
+                },
             );
         }
         if self.workflow.is_none() && decoded.text().len() > file_limit {
@@ -683,10 +775,13 @@ impl Walker<'_> {
                         });
                     }
                     if seen.insert((text.as_ptr() as usize, text.len())) {
-                        self.retained =
-                            self.retained.checked_add(text.len())
-                                .filter(|total| *total <= WORKFLOW_PREVIEW_BYTES)
-                                .ok_or_else(|| capacity(Capacity::WorkflowPreviewBytes, WORKFLOW_PREVIEW_BYTES))?;
+                        self.retained = self
+                            .retained
+                            .checked_add(text.len())
+                            .filter(|total| *total <= WORKFLOW_PREVIEW_BYTES)
+                            .ok_or_else(|| {
+                                capacity(Capacity::WorkflowPreviewBytes, WORKFLOW_PREVIEW_BYTES)
+                            })?;
                     }
                 }
             }
@@ -757,19 +852,30 @@ impl Walker<'_> {
 
         Ok(())
     }
-    fn walk(&mut self, root: &Path, path: &Path, handle: File, depth: usize) -> Result<()> {
+    fn walk(&mut self, root: &Path, path: &Path, handle: DirHandle, depth: usize) -> Result<()> {
         self.check()?;
-        fastra_io::check_runtime_path(path)?;
-        fastra_io::check_runtime_file(&handle)?;
+        #[cfg(unix)]
+        {
+            fastra_io::check_runtime_path(path)?;
+            fastra_io::check_runtime_file(&handle)?;
+        }
         if depth > 128 {
             return Err(capacity(Capacity::Depth, 128));
         }
         if self.result.directories.len() >= 10_000 {
             return Err(capacity(Capacity::Directories, 10_000));
         }
-        let before = stamp(&handle.metadata()?);
+        let before = directory_stamp(&handle)?;
         let mut children = Vec::new();
-        let listing = match fs::read_dir(format!("/proc/self/fd/{}", handle.as_raw_fd())) {
+        #[cfg(windows)]
+        if !self.visited_directories.insert(before.id) {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        let listing = fs::read_dir(format!("/proc/self/fd/{}", handle.as_raw_fd()));
+        #[cfg(windows)]
+        let listing = fs::read_dir(path);
+        let listing = match listing {
             Ok(listing) => listing,
             Err(error) => return self.unreadable(path, error.into()),
         };
@@ -793,7 +899,10 @@ impl Walker<'_> {
             let name = entry.file_name();
             let child = path.join(&name);
             let relative = child.strip_prefix(root).map_err(|_| Error::InvalidRoots)?;
+            #[cfg(unix)]
             let hidden = !self.request.include_hidden && name.as_bytes().starts_with(b".");
+            #[cfg(windows)]
+            let hidden = !self.request.include_hidden && windows::hidden(&entry);
             if self.workflow.is_none() && hidden {
                 continue;
             }
@@ -804,11 +913,31 @@ impl Walker<'_> {
                     continue;
                 }
             };
-            if !self.selection.visit(relative, kind.is_dir()) {
+            #[cfg(windows)]
+            let reparse = match windows::reparse(&entry) {
+                Ok(reparse) => reparse,
+                Err(error) => {
+                    self.unreadable(&child, error.into())?;
+                    continue;
+                }
+            };
+            #[cfg(windows)]
+            if reparse {
+                if self.selection.visit(root, relative, kind.is_dir())
+                    && !hidden
+                    && !self.exclude.matches(relative)?
+                {
+                    self.skip(child, SkipReason::LinkOrSpecial)?;
+                }
                 continue;
             }
+            if !self.selection.visit(root, relative, kind.is_dir()) {
+                continue;
+            }
+            #[cfg(unix)]
             fastra_io::check_runtime_path(&child)?;
-            let excluded_type = kind.is_file() && self.request.known_text_only && !is_known_text(&child);
+            let excluded_type =
+                kind.is_file() && self.request.known_text_only && !is_known_text(&child);
             if self.workflow.is_none() && excluded_type {
                 continue;
             }
@@ -825,7 +954,11 @@ impl Walker<'_> {
                 continue;
             }
             if kind.is_dir() {
-                match open_child(&handle, &name) {
+                #[cfg(unix)]
+                let opened = open_child(&handle, &name);
+                #[cfg(windows)]
+                let opened = open_dir(&child);
+                match opened {
                     Ok(next) => self.walk(root, &child, next, depth + 1)?,
                     Err(error) => self.unreadable(&child, error)?,
                 }
@@ -845,8 +978,8 @@ impl Walker<'_> {
         Ok(())
     }
 
-    fn record_directory(&mut self, path: &Path, handle: &File, before: Stamp) -> Result<()> {
-        if stamp(&handle.metadata()?) != before {
+    fn record_directory(&mut self, path: &Path, handle: &DirHandle, before: Stamp) -> Result<()> {
+        if directory_stamp(&handle)? != before {
             return Err(Error::Stale);
         }
         let directory = Directory {
@@ -878,7 +1011,12 @@ pub fn preview_saved_folders(
     generation: u64,
     cancel: &Cancellation,
 ) -> Result<FolderPreview> {
-    if folders.is_empty() || !folders.iter().map(|member| member.path()).eq(request.roots.iter().cloned()) {
+    if folders.is_empty()
+        || !folders
+            .iter()
+            .map(|member| member.path())
+            .eq(request.roots.iter().cloned())
+    {
         return Err(Error::InvalidRoots);
     }
     preview_folder_request(request, None, folders, &[], generation, cancel)
@@ -900,7 +1038,10 @@ fn check_saved_folder(folder: &fastra_workflow::search_locations::SavedFolder) -
     use fastra_workflow::search_locations::FolderStatus;
     let status = folder.status();
     if status != FolderStatus::Available {
-        return Err(Error::SavedFolder { path: folder.path(), status });
+        return Err(Error::SavedFolder {
+            path: folder.path(),
+            status,
+        });
     }
     Ok(())
 }
@@ -914,7 +1055,10 @@ fn preview_folder_request(
     cancel: &Cancellation,
 ) -> Result<FolderPreview> {
     let selection = selection::Selection::new(paths, request.roots.len())?;
-    if (request.roots.is_empty() && files.is_empty()) || request.roots.len() > 64 || request.search.range.is_some() {
+    if (request.roots.is_empty() && files.is_empty())
+        || request.roots.len() > 64
+        || request.search.range.is_some()
+    {
         return Err(Error::InvalidRoots);
     }
     let search = PreparedSearch::new(
@@ -1025,7 +1169,9 @@ fn preview_inner(
             matches: 0,
             workflow,
         },
-        seen: HashSet::new(),
+        seen: Default::default(),
+        #[cfg(windows)]
+        visited_directories: HashSet::new(),
         entries: 0,
         bytes: 0,
         captures: 0,
@@ -1035,34 +1181,49 @@ fn preview_inner(
         walker.check()?;
         check_saved_folder(folder)?;
     }
-    for root in &request.roots {
-        fastra_io::check_runtime_path(root)?;
-        if !saved_folders.is_empty() {
-            roots.push(root.clone());
-            continue;
-        }
-        let root = match fs::canonicalize(root) {
+    for (index, root) in request.roots.iter().enumerate() {
+        let saved = saved_folders.get(index);
+        #[cfg(unix)]
+        let normalized = {
+            fastra_io::check_runtime_path(root)?;
+            if saved.is_some() {
+                Ok(root.clone())
+            } else {
+                fastra_io::canonicalize_local(root).map_err(Error::from)
+            }
+        };
+        #[cfg(windows)]
+        let normalized = windows::canonical_root(root);
+        let root = match normalized {
             Ok(root) => root,
             Err(error) => {
-                walker.unreadable(root, error.into())?;
+                walker.unreadable(root, error)?;
                 continue;
             }
         };
-        if !roots.contains(&root) {
-            roots.push(root)
+        if saved.is_some() || !roots.iter().any(|(path, _)| path == &root) {
+            roots.push((root, saved));
         }
     }
-    roots.sort();
-    for root in roots {
+    roots.sort_by(|(left, _), (right, _)| left.cmp(right));
+    #[cfg(windows)]
+    let mut visited_roots = HashSet::new();
+    for (root, saved) in roots {
+        #[cfg(windows)]
+        walker.visited_directories.clear();
         match open_dir(&root) {
             Ok(directory) => {
-                if let Some(folder) = saved_folders.iter().find(|folder| folder.path() == root) {
+                if let Some(folder) = saved {
                     if !folder.matches(&directory.metadata()?) {
                         return Err(Error::SavedFolder {
-                            path: root,
+                            path: folder.path(),
                             status: fastra_workflow::search_locations::FolderStatus::Replaced,
                         });
                     }
+                }
+                #[cfg(windows)]
+                if !visited_roots.insert(directory_stamp(&directory)?.id) {
+                    continue;
                 }
                 walker.walk(&root, &root, directory, 0)?;
             }
@@ -1071,7 +1232,12 @@ fn preview_inner(
     }
     for path in files {
         walker.check()?;
+        #[cfg(unix)]
         fastra_io::check_runtime_path(path)?;
+        #[cfg(windows)]
+        let normalized = windows::absolute(path)?;
+        #[cfg(windows)]
+        let path = &normalized;
         if walker.workflow.is_none() && path.to_str().is_none() && !walker.exclude.0.is_empty() {
             walker.skip(path.clone(), SkipReason::NonUnicodePath)?;
             continue;
@@ -1081,8 +1247,14 @@ fn preview_inner(
             Err(_) if walker.workflow.is_none() => return Err(Error::SavedFile(path.clone())),
             Err(error) => return Err(error.into()),
         };
-        if !metadata.is_file() {
-            if walker.workflow.is_none() { return Err(Error::SavedFile(path.clone())); }
+        #[cfg(unix)]
+        let regular = metadata.is_file();
+        #[cfg(windows)]
+        let regular = windows::regular(&metadata);
+        if !regular {
+            if walker.workflow.is_none() {
+                return Err(Error::SavedFile(path.clone()));
+            }
             return Err(Error::WorkflowInput {
                 path: path.clone(),
                 message: "not a regular file".into(),
@@ -1090,15 +1262,19 @@ fn preview_inner(
         }
         let parent = path.parent().ok_or(Error::InvalidRoots)?;
         let handle = open_dir(parent).map_err(|error| {
-            if walker.workflow.is_none() { Error::SavedFile(path.clone()) } else { error }
+            if walker.workflow.is_none() {
+                Error::SavedFile(path.clone())
+            } else {
+                error
+            }
         })?;
         if walker.workflow.is_none()
             && ((request.known_text_only && !is_known_text(path))
-                || walker.exclude.matches(path.strip_prefix("/").map_err(|_| Error::InvalidRoots)?)?)
+                || excluded_explicit_path(&walker.exclude, path)?)
         {
             continue;
         }
-        let before = stamp(&handle.metadata()?);
+        let before = directory_stamp(&handle)?;
         walker.file(path.clone(), metadata.len())?;
         walker.record_directory(parent, &handle, before)?;
     }
@@ -1114,6 +1290,23 @@ fn preview_inner(
     Ok(walker.result)
 }
 
+fn excluded_explicit_path(exclude: &Exclusions, path: &Path) -> Result<bool> {
+    #[cfg(unix)]
+    {
+        exclude.matches(path.strip_prefix("/").map_err(|_| Error::InvalidRoots)?)
+    }
+    #[cfg(windows)]
+    {
+        let relative: PathBuf = path
+            .components()
+            .filter_map(|part| match part {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        exclude.matches(&relative)
+    }
+}
 /// Dieselbe bewusste Textendungs-Auswahl wie im Mac-Ordnerfilter.
 pub fn is_known_text(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(OsStr::to_str) else {

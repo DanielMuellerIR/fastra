@@ -1,8 +1,8 @@
 //! Kurzlebiger Katalogcache, an die tatsächliche Werkzeugdatei gebunden.
 use crate::{Cancellation, Catalog, Error, Importer, Limits, Policy};
+#[cfg(target_os = "linux")]
+use std::{fs, os::unix::fs::MetadataExt};
 use std::{
-    fs,
-    os::unix::fs::MetadataExt,
     path::PathBuf,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
@@ -15,9 +15,13 @@ pub struct ToolCatalog {
 #[derive(Clone, PartialEq, Eq)]
 struct ToolIdentity {
     path: PathBuf,
+    #[cfg(windows)]
+    values: (u64, crate::tree::windows::Signature),
+    #[cfg(target_os = "linux")]
     values: (u64, u64, u64, i64, i64, i64, i64),
 }
 impl ToolIdentity {
+    #[cfg(target_os = "linux")]
     fn read(importer: &Importer) -> Result<Self, Error> {
         let path = fs::canonicalize(&importer.executable).map_err(crate::io)?;
         if path.to_str().is_none() {
@@ -39,6 +43,13 @@ impl ToolIdentity {
                 m.ctime_nsec(),
             ),
         })
+    }
+    #[cfg(windows)]
+    fn read(importer: &Importer) -> Result<Self, Error> {
+        use crate::tree::windows::{open_tool, tool_signature};
+        let path = importer.executable.clone();
+        let values = tool_signature(&open_tool(&path)?)?;
+        Ok(Self { path, values })
     }
 }
 struct Entry {
@@ -76,7 +87,7 @@ impl Importer {
         policy.stdout_bytes = policy.stdout_bytes.min(1024 * 1024);
         let (catalog, catalog_output) = self.catalog(policy, limits, cancel)?;
         let help = self.run(
-            std::path::Path::new("/"),
+            self.neutral_directory(),
             &["--help".into()],
             policy,
             limits,

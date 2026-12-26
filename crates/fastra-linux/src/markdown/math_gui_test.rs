@@ -3,11 +3,7 @@ use std::time::Instant;
 fn xid(view: &impl IsA<gtk::Widget>) -> String {
     let native = view.native().unwrap();
     let surface = native.surface().unwrap();
-    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_surface_get_xid".as_ptr()) };
-    assert!(!symbol.is_null());
-    let getter: unsafe extern "C" fn(*mut std::ffi::c_void) -> libc::c_ulong =
-        unsafe { std::mem::transmute(symbol) };
-    unsafe { getter(surface.as_ptr().cast()) }.to_string()
+    crate::web::surface_handle(&surface).unwrap().to_string()
 }
 fn input(view: &impl IsA<gtk::Widget>, x: f64, y: f64, keys: Option<&str>) {
     let native = view.native().unwrap();

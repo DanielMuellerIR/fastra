@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use fastra_git::*;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command, time::Duration};
 use tempfile::TempDir;
@@ -82,8 +84,12 @@ fn nested_repository_survives_unrelated_switch_and_blocks_overlap() {
             &Cancellation::default(),
         );
         if nested_name == "added" {
-            assert!(matches!(preview,
-                Err(Error::InvalidInput("Git operation overlaps an untracked directory"))));
+            assert!(matches!(
+                preview,
+                Err(Error::InvalidInput(
+                    "Git operation overlaps an untracked directory"
+                ))
+            ));
             assert_eq!(git(p, &["branch", "--show-current"]), b"main\n");
         } else {
             let report = execute(preview.unwrap());
@@ -414,7 +420,6 @@ fn limited_preview_never_publishes_and_native_output_limit_still_scans() {
     assert!(report.state.is_ok());
 }
 
-
 #[test]
 fn config_output_limit_hides_opaque_values_without_switch_dispatch() {
     let fixture = fixture("sha1");
@@ -428,11 +433,26 @@ fn config_output_limit_hides_opaque_values_without_switch_dispatch() {
     let before_head = git(root, &["rev-parse", "HEAD"]);
     let before_index = fs::read(root.join(".git/index")).unwrap();
     let before_file = fs::read(root.join("file")).unwrap();
-    let result = repo(root).prepare_switch(b"refs/heads/target".to_vec(), Policy { stdout_bytes: 4 * 1024 * 1024, ..Policy::default() }, &Cancellation::default());
-    let Error::OutputLimit(output) = result.unwrap_err() else { panic!("expected config output cap") };
-    assert!(output.stdout.is_empty(), "config failure must omit opaque values");
+    let result = repo(root).prepare_switch(
+        b"refs/heads/target".to_vec(),
+        Policy {
+            stdout_bytes: 4 * 1024 * 1024,
+            ..Policy::default()
+        },
+        &Cancellation::default(),
+    );
+    let Error::OutputLimit(output) = result.unwrap_err() else {
+        panic!("expected config output cap")
+    };
+    assert!(
+        output.stdout.is_empty(),
+        "config failure must omit opaque values"
+    );
     assert_eq!(git(root, &["rev-parse", "HEAD"]), before_head);
     assert_eq!(fs::read(root.join(".git/index")).unwrap(), before_index);
     assert_eq!(fs::read(root.join("file")).unwrap(), before_file);
-    assert!(fs::read(path).unwrap() == config, "configuration must remain unchanged");
+    assert!(
+        fs::read(path).unwrap() == config,
+        "configuration must remain unchanged"
+    );
 }

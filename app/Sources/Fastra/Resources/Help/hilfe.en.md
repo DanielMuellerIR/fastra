@@ -1,6 +1,6 @@
 # Fastra Help
 
-Fastra is an open-source text editor for macOS and Linux. Edit Markdown in
+Fastra is an open-source text editor for macOS, Linux, and Windows 11. Edit Markdown in
 source with a preview or directly in the formatted document, open folders as
 projects, and review changes in file diffs and Git history. In 4D projects,
 jump to methods and classes and run supported macros. Saved code explanations
@@ -73,6 +73,18 @@ the current main window.
 The separate Force Push mode starts disabled. Its new preview lists outgoing
 commits and commits removed from the target branch; a separate confirmation
 allows only the exact server lease held by that preview.
+
+## Windows 11: Platform Details and Helpers
+
+Fastra runs on Windows 11 (x64 and ARM64) either as a portable ZIP folder or as a per-user installation under `%LOCALAPPDATA%\Fastra` (registering `App Paths\Fastra.exe` and providing a clean uninstaller that leaves user documents untouched).
+
+Run `Fastra.exe "C:\Texts\My notes.txt"` to open a file directly. Fastra opens `.txt` files and files without an extension without waiting for the import tool.
+
+- **Markdown Preview, WYSIWYG, and Printing:** Use the Microsoft Edge WebView2 Runtime strictly offline via local virtual origins with zero outbound network traffic. PDF export and printing guard the source document and referenced images against accidental overwrite. If WebView2 is unavailable, the source editor stays fully usable and shows a clear diagnostic notice. Replacing an existing PDF requires both the destination and the export to be at most 32 MiB. Choose a new filename for larger PDFs.
+- **NTFS Safety and Multi-File Changes:** Every multi-file write still requires a complete preview, verifies file identity and locks on open handles, and preserves originals across cancellation or crashes.
+- **Keyboard and Accessibility:** German `AltGr` characters (`@ € { [ ] } \ ~ |`) remain free of shortcut conflicts. The interface supports Windows DPI scaling (100–200%), light/dark Windows themes, and Windows UI Automation / Narrator.
+- **Local Helpers:** When `md-clip.exe` is installed locally, **Smart Paste** converts HTML/RTF clipboard content to Markdown in a single Undo step. When **Poor Man’s Text** (`poormans-text.exe`) is installed, Fastra converts supported documents and collections locally with progress, cooperative cancel, and loss diagnostics; conversely, Poor Man’s Text can open results directly in Fastra.
+- **Updates:** Per-user installations can check Ed25519-signed Windows feeds and install new versions side by side only after explicit confirmation. Active sessions stay open until you quit and reopen Fastra normally.
 
 ## Documents and Saving
 
@@ -1740,7 +1752,10 @@ open. In detail:
   Arrows then still show the last locally known state. The tooltip gives the age
   of the last success, and fetch feedback names the retrieved remotes.
 - **Changes:** stage/unstage files, discard, and commit right from the
-  sidebar. After a local commit, the Commit button becomes a Push button:
+  sidebar. Enter a message above **Commit**. If the field is empty or contains
+  only whitespace, Fastra displays a reminder and moves the cursor to the
+  field. The staged files stay unchanged.
+  After a local commit, the Commit button becomes a Push button:
   every locally configured remote gets its own fully clickable surface with
   its name and effective push address; two targets sit side by side at regular
   widths. While the push runs, a spinning indicator turns inside the card;
@@ -1828,6 +1843,10 @@ operations require a visible confirmation.
 Cursor position and statistics stay on one line. When space is limited,
 the tooltip shows the complete values. Statistics count characters, words
 and lines; with a selection they refer to the selected text.
+
+In narrow windows, scroll horizontally through the file details on the left of the footer. The view controls stay visible on the right.
+
+On Mac, Fastra hides the Markdown preview first and then the project sidebar when space is tight. Both return when the window is wide enough.
 
 The footer shows the encoding and line ending of the active tab:
 

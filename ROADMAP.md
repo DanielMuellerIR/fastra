@@ -153,20 +153,29 @@ Die historische Timeout-Ursache wird getrennt weiter diagnostiziert.
 
 ## Jetzt
 
+- **Schwankende macOS-Selbsttests eingrenzen (2026-12-18).**
+  Bei `tabsearchmemory` fehlte vereinzelt schon vor dem ersten Suchsprung
+  der Einfügepunkt, obwohl der Editor First Responder war. Ein anderer
+  Lauf bestand alle 48 Wechsel. `loadperf` maß auch ohne gleichzeitigen
+  Swift-Test 422 ms Hauptthread-Pause bei einer Grenze von 250 ms.
+  `diffnowrap` meldete einmal 7 % abweichende Bildpunkte und im Einzellauf
+  0 %. Fenstergröße, abgeschlossenen Layoutdurchlauf und Cursorzustand beim
+  Laden erfassen. Bei diesen Fehlern gab es keine Systemton-Anfrage.
+
 - **Intermittierende Markdown-Tooltips eingrenzen.** Die Formatierungsbuttons
   besitzen Hilfetexte; der Auslöser für zeitweise ausbleibende Tooltips im
   WYSIWYG-Modus ist noch nicht reproduzierbar belegt.
 
-- **Build-Reproduzierbarkeit: frische SwiftPM-Auflösung stabilisieren.**
-  Ein frischer isolierter Build löste SwiftLintPlugin 0.65.0 über die
-  Original-Manifeste von CodeEditSourceEditor und CodeEditTextView auf.
-  Erst danach entfernten die Checkout-Patches beide Plugin-Abhängigkeiten.
-  Die erzeugte `Package.resolved` enthielt weiterhin den Pin und einen
-  geänderten `originHash`. Mit bereits gepatchten Checkouts baute 1.243.57
-  erneut portabel und ließ die zuvor aus Git geholte `Package.resolved`
-  bytegleich. Als Nächstes eine Auflösung für frische Arbeitskopien prüfen,
-  die den erwarteten kalten und warmen Zustand eindeutig festlegt.
-  Referenz ist der reguläre Bundle-Build mit Portabilitätsprüfung.
+- **Bild direkt nach dem Ausschneiden wieder einfügen (macOS, 2026-12-17).**
+  In der [GitHub-Prüfung](https://github.com/DanielMuellerIR/fastra/actions/runs/50107594211)
+  fehlte in `cutImageOwnsBytes(false)` der erwartete Verweis auf
+  `images/2.png` bis zum Ende der Prüffrist. Das Ausschneiden und die Variante
+  mit geschlossenem Quelldokument bestanden. Zwei lokale Gesamtläufe und
+  zehn gezielte Wiederholungen mit beiden Varianten blieben unauffällig.
+  Bei erneutem Auftreten den Zustand der Bildaktion, die Freigabe der
+  Eingabe und das Ergebnis des Einfügens erfassen. Ob der Verweis verspätet
+  eintraf oder das Einfügen ausblieb, ist offen.
+
 - **4D-Parameterhilfe/Typeahead: verbliebene Komponenten-/Plugin-Grenzen**
   (verbleibende Grenze nach der Komponentenmethoden-Unterstützung; diese ist mit
   v1.50.0 umgesetzt — Typeahead + Signaturhilfe aus `.4dbase`, `.4DZ` und

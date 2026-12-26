@@ -1,56 +1,56 @@
+use super::markdown::visible_blank_lines;
 use super::*;
+use crate::web::{self, Channel, Resource, ViewExt as _};
 use pulldown_cmark::{html, Event, Options, Parser, Tag, TagEnd};
 use serde_json::{json, Value};
-use webkit6::prelude::*;
-use super::markdown::visible_blank_lines;
 
-pub(super) mod mark;
-mod math_page;
+mod asset_copy;
+mod asset_drop;
+pub(super) mod asset_flow;
+#[cfg(all(debug_assertions, unix))]
+mod asset_gui;
+#[cfg(all(debug_assertions, unix))]
+mod asset_gui_drop;
+#[cfg(all(debug_assertions, unix))]
+mod asset_gui_transfer;
+pub(super) mod asset_refs;
+mod asset_ui;
+#[cfg(debug_assertions)]
+mod autolink_gui_test;
+#[cfg(debug_assertions)]
+mod blank_lines_clipboard_gui_test;
+#[cfg(debug_assertions)]
+mod blank_lines_gui_test;
+pub(crate) mod clipboard;
 mod code_blocks;
 #[cfg(debug_assertions)]
 mod code_gui_test;
-#[cfg(debug_assertions)]
-mod math_gui_test;
-#[cfg(debug_assertions)]
-mod autolink_gui_test;
-pub(crate) mod clipboard;
-mod transfer;
-mod images;
-mod image_watch;
-pub(crate) mod source_replacement;
-#[cfg(debug_assertions)]
-mod image_watch_gui_test;
-pub(super) mod asset_flow;
-pub(super) mod asset_refs;
-mod asset_ui;
-mod asset_copy;
-mod asset_drop;
-#[cfg(debug_assertions)]
-mod asset_gui;
-#[cfg(debug_assertions)]
-mod asset_gui_transfer;
-#[cfg(debug_assertions)]
-mod asset_gui_drop;
-mod viewport;
-mod navigation;
-mod links;
-mod table_tools;
-pub(crate) mod mode;
 mod find;
-pub(crate) mod snippet;
-#[cfg(debug_assertions)]
-mod gui_test;
 #[cfg(debug_assertions)]
 mod formatting_test;
 #[cfg(debug_assertions)]
-mod blank_lines_gui_test;
-#[cfg(debug_assertions)]
-mod blank_lines_clipboard_gui_test;
+mod gui_test;
+mod image_watch;
+#[cfg(all(debug_assertions, unix))]
+mod image_watch_gui_test;
+mod images;
+mod links;
+pub(super) mod mark;
+#[cfg(all(debug_assertions, unix))]
+mod math_gui_test;
+mod math_page;
+pub(crate) mod mode;
+mod navigation;
+pub(crate) mod snippet;
+pub(crate) mod source_replacement;
+mod table_tools;
+mod transfer;
+mod viewport;
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_BLOCKS: usize = 10_000;
-const BASE: &str = "fastra-rich://document/page";
-const VENDOR: &str = "fastra-rich://resource/";
+const MODE: web::Mode = web::Mode::Rich;
+const VENDOR: &str = MODE.vendor();
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -112,7 +112,9 @@ fn list_markers<'a>(
     let mut bullets = Vec::new();
     let mut ordered = Vec::new();
     for (event, offset) in events {
-        let Event::Start(Tag::List(start)) = event else { continue };
+        let Event::Start(Tag::List(start)) = event else {
+            continue;
+        };
         // Der Parser belegt, dass an dieser Stelle eine Liste beginnt. Sein
         // Bereich kann die Einrückung vor dem Marker einschließen.
         let mut bytes = source.as_bytes()[offset..]
@@ -149,10 +151,22 @@ fn fragment<'a>(
     let mut events = events;
     while let Some(event) = events.next() {
         match event {
-            Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
-                let source = image_sources.and_then(|s| s.0.get(dest_url.as_ref())).ok_or("image")?;
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
+                let source = image_sources
+                    .and_then(|s| s.0.get(dest_url.as_ref()))
+                    .ok_or("image")?;
                 let uri = format!("{}{}", images::PREFIX, source.token);
-                let mut image = vec![Event::Start(Tag::Image { link_type, dest_url: uri.into(), title, id })];
+                let mut image = vec![Event::Start(Tag::Image {
+                    link_type,
+                    dest_url: uri.into(),
+                    title,
+                    id,
+                })];
                 let mut depth = 1;
                 for event in events.by_ref() {
                     match &event {
@@ -161,15 +175,23 @@ fn fragment<'a>(
                         _ => {}
                     }
                     image.push(event);
-                    if depth == 0 { break; }
+                    if depth == 0 {
+                        break;
+                    }
                 }
-                if depth != 0 { return Err("parse"); }
+                if depth != 0 {
+                    return Err("parse");
+                }
                 let mut tag = String::new();
                 html::push_html(&mut tag, image.into_iter());
                 let tail = tag.strip_prefix("<img ").ok_or("parse")?;
-                rendered.push(Event::Html(format!("<img data-md-src=\"{}\" {tail}", escape(&dest_url)).into()));
+                rendered.push(Event::Html(
+                    format!("<img data-md-src=\"{}\" {tail}", escape(&dest_url)).into(),
+                ));
             }
-            Event::Start(Tag::Link { dest_url, title, .. }) => {
+            Event::Start(Tag::Link {
+                dest_url, title, ..
+            }) => {
                 let href = escape(&dest_url);
                 let tag = if title.is_empty() {
                     format!("<a href=\"{href}\">")
@@ -183,7 +205,10 @@ fn fragment<'a>(
         }
     }
     let mut html = String::new();
-    html::push_html(&mut html, code_blocks::enhance(rendered.into_iter(), original, opaque, session, id));
+    html::push_html(
+        &mut html,
+        code_blocks::enhance(rendered.into_iter(), original, opaque, session, id),
+    );
     Ok(html.replace("<table>", "<table data-md-table=\"gfm\">"))
 }
 
@@ -217,19 +242,37 @@ fn append_blank_gap(
 }
 // Unveränderte Blöcke behalten ihre Originalbytes; unbekannte Syntax bleibt ein geschütztes Atom.
 fn page(source: &str, session: &str, dark: bool, de: bool) -> Result<Page, &'static str> {
-    page_images(source,session,dark,de,None)
+    page_images(source, session, dark, de, None)
 }
-fn page_images(source:&str,session:&str,dark:bool,de:bool,image_sources:Option<&images::Sources>)->Result<Page,&'static str>{
+fn page_images(
+    source: &str,
+    session: &str,
+    dark: bool,
+    de: bool,
+    image_sources: Option<&images::Sources>,
+) -> Result<Page, &'static str> {
     if source.len() > MAX_BYTES || source.contains('\0') {
         return Err("size");
     }
-    if source.contains('$') || crate::markdown::autolinks::may_link(source) { return math_page::page(source,session,dark,de,image_sources); }
+    if source.contains('$') || crate::markdown::autolinks::may_link(source) {
+        return math_page::page(source, session, dark, de, image_sources);
+    }
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_MATH;
-    let mapped = crate::markdown::math::normalized(source, crate::markdown::math::Budget::default(), &Cancellation::default()).map_err(|_| "size")?;
-    let formulas = mapped.protected_regions(crate::markdown::math::Budget::default(), &Cancellation::default()).map_err(|_| "size")?;
+    let mapped = crate::markdown::math::normalized(
+        source,
+        crate::markdown::math::Budget::default(),
+        &Cancellation::default(),
+    )
+    .map_err(|_| "size")?;
+    let formulas = mapped
+        .protected_regions(
+            crate::markdown::math::Budget::default(),
+            &Cancellation::default(),
+        )
+        .map_err(|_| "size")?;
     let line_starts = visible_blank_lines::line_starts(source);
     let mut blocks = Vec::new();
     let mut opaque = serde_json::Map::new();
@@ -249,12 +292,22 @@ fn page_images(source:&str,session:&str,dark:bool,de:bool,image_sources:Option<&
         if event_count > 50_000 {
             return Err("size");
         }
-        let original_range = mapped.original_range(range.clone()).map_err(|_| "parse")?.bytes;
+        let original_range = mapped
+            .original_range(range.clone())
+            .map_err(|_| "parse")?
+            .bytes;
         if depth == 0 {
             view_start = range.start;
             start = original_range.start;
             if start > cursor {
-                append_blank_gap(&source[cursor..start], cursor, &formulas, &mut blocks, &mut body, &mut clipboard_fragment)?;
+                append_blank_gap(
+                    &source[cursor..start],
+                    cursor,
+                    &formulas,
+                    &mut blocks,
+                    &mut body,
+                    &mut clipboard_fragment,
+                )?;
             }
         }
         match &event {
@@ -266,8 +319,10 @@ fn page_images(source:&str,session:&str,dark:bool,de:bool,image_sources:Option<&
             Event::Html(_) => true,
             Event::InlineHtml(raw) => !safe_inline(raw),
             Event::Start(Tag::Link { dest_url, .. }) => !links::renderable(dest_url),
-            Event::Start(Tag::Image{dest_url,..})=>image_sources.is_none_or(|sources|!sources.0.contains_key(dest_url.as_ref())),
-            Event::Start(Tag::FootnoteDefinition(_)) => { true }
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                image_sources.is_none_or(|sources| !sources.0.contains_key(dest_url.as_ref()))
+            }
+            Event::Start(Tag::FootnoteDefinition(_)) => true,
             Event::InlineMath(_) | Event::DisplayMath(_) | Event::FootnoteReference(_) => true,
             _ => false,
         };
@@ -282,35 +337,73 @@ fn page_images(source:&str,session:&str,dark:bool,de:bool,image_sources:Option<&
         protected |= formulas.get(before).is_some_and(|r| r.start < end);
         let id = blocks.len();
         let (bullet_markers, ordered_delimiters) = list_markers(
-            parser_source, events.iter().map(|(event, range)| (event, range.start)),
+            parser_source,
+            events.iter().map(|(event, range)| (event, range.start)),
         );
-        let marked = if protected { None } else {
-            match mark::rewrite(parser_block, options) { Ok(value) => value, Err(_) => { protected = true; None } }
+        let marked = if protected {
+            None
+        } else {
+            match mark::rewrite(parser_block, options) {
+                Ok(value) => value,
+                Err(_) => {
+                    protected = true;
+                    None
+                }
+            }
         };
         let fragment = if protected {
             let key = format!("atom-{session}-{id}");
             opaque.insert(key.clone(), Value::String(original.into()));
             format!("<div data-md-opaque=\"{key}\" contenteditable=\"false\" class=\"protected\"><pre>{}</pre></div>",escape(original))
         } else {
-            let first_line = line_starts.partition_point(|offset| *offset <= start).max(1);
+            let first_line = line_starts
+                .partition_point(|offset| *offset <= start)
+                .max(1);
             let rendered_events = if let Some(marked) = marked.as_deref() {
                 // Auch nach dem bestehenden Mark-Rewrite gehören Referenzen
                 // weiterhin zu den Definitionen des vollständigen Dokuments.
                 let definitions = parser.reference_definitions();
                 let resolve = |link: pulldown_cmark::BrokenLink<'_>| {
-                    definitions.get(&link.reference).map(|definition| (
-                        definition.dest.to_string().into(),
-                        definition.title.as_ref().map_or("", |title| title.as_ref()).to_owned().into(),
-                    ))
+                    definitions.get(&link.reference).map(|definition| {
+                        (
+                            definition.dest.to_string().into(),
+                            definition
+                                .title
+                                .as_ref()
+                                .map_or("", |title| title.as_ref())
+                                .to_owned()
+                                .into(),
+                        )
+                    })
                 };
                 let parser = Parser::new_with_broken_link_callback(marked, options, Some(resolve));
-                visible_blank_lines::insert_with_math(marked, parser.into_offset_iter(), first_line, false)
+                visible_blank_lines::insert_with_math(
+                    marked,
+                    parser.into_offset_iter(),
+                    first_line,
+                    false,
+                )
             } else {
-                visible_blank_lines::insert_with_math(parser_block,
-                    std::mem::take(&mut events).into_iter().map(|(event, range)|
-                        (event, range.start - view_start..range.end - view_start)), first_line, false)
-            }.map_err(|_| "size")?.into_iter().map(|event| event.0);
-            fragment(rendered_events, image_sources, &mut opaque, (session, id, original))?
+                visible_blank_lines::insert_with_math(
+                    parser_block,
+                    std::mem::take(&mut events)
+                        .into_iter()
+                        .map(|(event, range)| {
+                            (event, range.start - view_start..range.end - view_start)
+                        }),
+                    first_line,
+                    false,
+                )
+            }
+            .map_err(|_| "size")?
+            .into_iter()
+            .map(|event| event.0);
+            fragment(
+                rendered_events,
+                image_sources,
+                &mut opaque,
+                (session, id, original),
+            )?
         };
         clipboard_fragment.push_str(&fragment);
         body.push_str(&format!("<div data-md-block=\"{id}\">{fragment}</div>"));
@@ -323,11 +416,18 @@ fn page_images(source:&str,session:&str,dark:bool,de:bool,image_sources:Option<&
         protected = false;
     }
     if cursor < source.len() {
-        append_blank_gap(&source[cursor..], cursor, &formulas, &mut blocks, &mut body, &mut clipboard_fragment)?;
+        append_blank_gap(
+            &source[cursor..],
+            cursor,
+            &formulas,
+            &mut blocks,
+            &mut body,
+            &mut clipboard_fragment,
+        )?;
     }
     let configuration =
         json!({"blocks":blocks,"opaqueSources":opaque,"markdown":source,"session":session});
-    let page=page_html(&body,dark,de);
+    let page = page_html(&body, dark, de);
     Ok(Page {
         html: page,
         body,
@@ -336,28 +436,38 @@ fn page_images(source:&str,session:&str,dark:bool,de:bool,image_sources:Option<&
     })
 }
 
-fn page_html(body:&str,dark:bool,de:bool)->String {
+fn page_html(body: &str, dark: bool, de: bool) -> String {
     let colors = if dark {
         "--fg:#f2f2f2;--bg:#171717;--control:#333;--secondary:#aaa;--border:#484848;--link:#8bb7f2"
     } else {
         "--fg:#363636;--bg:#fff;--control:#ececec;--secondary:#737373;--border:#d7d7d7;--link:#3f69a8"
     };
-    let text_style = format!("{}{}",visible_blank_lines::CSS,crate::fonts::web_style("fastra-rich"));
+    let csp = MODE.csp_source();
+    let text_style = format!("{}{}", visible_blank_lines::CSS, MODE.font_style());
     // Die freie Fläche bleibt editierbar; flow-root hält Absatzränder innerhalb der Mindesthöhe.
     format!(
-        r#"<!doctype html><html lang="{}" data-fastra-enhanced="true" data-dark="{dark}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; img-src fastra-rich:; font-src fastra-rich:; media-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; style-src 'unsafe-inline' fastra-rich:; script-src fastra-rich:"><link rel="stylesheet" href="{VENDOR}highlight.css"><style>:root{{{colors}}}{}{} #fastra-visual{{display:flow-root;outline:none;min-height:calc(100vh - 40px)}} #fastra-visual input[type="checkbox"]{{user-select:none;cursor:pointer}} .protected{{border:1px solid var(--border);padding:8px;color:var(--secondary)}} mark{{background:{};color:inherit}} table{{border-collapse:collapse}} td,th{{min-width:40px}} </style><script src="{VENDOR}katex.js"></script><script src="{VENDOR}highlight.js"></script><script src="{VENDOR}mermaid.js"></script><script src="{VENDOR}math.js"></script><script src="{VENDOR}editor.js"></script></head><body><div id="fastra-visual" contenteditable="false">{body}</div></body></html>"#,
+        r#"<!doctype html><html lang="{}" data-fastra-enhanced="true" data-dark="{dark}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; img-src {csp}; font-src {csp}; media-src 'none'; frame-src 'none'; object-src 'none'; worker-src 'none'; style-src 'unsafe-inline' {csp}; script-src {csp}"><link rel="stylesheet" href="{VENDOR}highlight.css"><style>:root{{{colors}}}{}{} #fastra-visual{{display:flow-root;outline:none;min-height:calc(100vh - 40px)}} #fastra-visual input[type="checkbox"]{{user-select:none;cursor:pointer}} .protected{{border:1px solid var(--border);padding:8px;color:var(--secondary)}} mark{{background:{};color:inherit}} table{{border-collapse:collapse}} td,th{{min-width:40px}} </style><script src="{VENDOR}katex.js"></script><script src="{VENDOR}highlight.js"></script><script src="{VENDOR}mermaid.js"></script><script src="{VENDOR}math.js"></script><script src="{VENDOR}editor.js"></script></head><body><div id="fastra-visual" contenteditable="false">{body}</div></body></html>"#,
         if de { "de" } else { "en" },
-        include_str!("../../../linux/resources/markdown.css"), text_style,
+        include_str!("../../../linux/resources/markdown.css"),
+        text_style,
         if dark { "#665200" } else { "#FFEE9A" }
     )
 }
 
 fn resource(name: &str) -> Option<&'static [u8]> {
     match name {
-        "katex.js" => Some(include_bytes!("../../../app/Sources/Fastra/Resources/MarkdownVendor/katex-0.17.0.min.js")),
-        "highlight.css" => Some(include_bytes!("../../../app/Sources/Fastra/Resources/MarkdownVendor/highlight-11.11.1.min.css")),
-        "highlight.js" => Some(include_bytes!("../../../app/Sources/Fastra/Resources/MarkdownVendor/highlight-11.11.1.min.js")),
-        "mermaid.js" => Some(include_bytes!("../../../app/Sources/Fastra/Resources/MarkdownVendor/mermaid-11.16.0.min.js")),
+        "katex.js" => Some(include_bytes!(
+            "../../../app/Sources/Fastra/Resources/MarkdownVendor/katex-0.17.0.min.js"
+        )),
+        "highlight.css" => Some(include_bytes!(
+            "../../../app/Sources/Fastra/Resources/MarkdownVendor/highlight-11.11.1.min.css"
+        )),
+        "highlight.js" => Some(include_bytes!(
+            "../../../app/Sources/Fastra/Resources/MarkdownVendor/highlight-11.11.1.min.js"
+        )),
+        "mermaid.js" => Some(include_bytes!(
+            "../../../app/Sources/Fastra/Resources/MarkdownVendor/mermaid-11.16.0.min.js"
+        )),
         "math.js" => Some(include_bytes!("../../../linux/resources/rich-math.js")),
         "editor.js" => Some(include_bytes!(
             "../../../app/Sources/Fastra/Resources/MarkdownVendor/visual-editor.js"
@@ -366,7 +476,7 @@ fn resource(name: &str) -> Option<&'static [u8]> {
     }
 }
 
-pub(super) type CloseStamp = (bool,bool,bool,bool,u64,u64,u64,u64,bool);
+pub(super) type CloseStamp = (bool, bool, bool, bool, u64, u64, u64, u64, bool);
 type Completion = Box<dyn FnOnce(bool)>;
 pub struct RichEditor {
     outline: RefCell<Option<Rc<crate::markdown_navigation::View>>>,
@@ -375,7 +485,7 @@ pub struct RichEditor {
     find: RefCell<Option<Rc<find::Bar>>>,
     pub widget: gtk::Box,
     more: gtk::Box,
-    pub view: webkit6::WebView,
+    pub view: crate::web::View,
     status: gtk::Label,
     status_dismiss: gtk::Button,
     table_tools: table_tools::TableTools,
@@ -395,102 +505,58 @@ pub struct RichEditor {
     link_popover: RefCell<Option<gtk::Popover>>,
     link_request: RefCell<Option<markdown::external_links::Request>>,
     clipboard_busy: Cell<bool>,
-    images:Rc<RefCell<images::Cache>>,
-    staged_images:Rc<RefCell<Option<(u64, images::Cache)>>>,
-    image_cancel:crate::viewer::Cancellation,
-    assets:Rc<RefCell<asset_ui::State>>,
+    images: Rc<RefCell<images::Cache>>,
+    staged_images: Rc<RefCell<Option<(u64, images::Cache)>>>,
+    image_cancel: crate::viewer::Cancellation,
+    assets: Rc<RefCell<asset_ui::State>>,
 }
 impl RichEditor {
     pub fn new(ui: &Rc<Ui>, doc: &Rc<Document>) -> Result<Rc<Self>, String> {
         let source = buffer_text(&doc.buffer);
         let session = glib::uuid_string_random().to_string();
         let dark = crate::editor_options::appearance::dark(&ui.window.settings());
-        let image_sources=images::Sources::collect(&source,doc.disk_path().as_deref(),&session)?;
-        let image_cache=Rc::new(RefCell::new(images::Cache::default()));
-        let image_cancel=crate::viewer::Cancellation::default();
-        let mut page = page_images(&source, &session, dark, ui.lang.0,Some(&image_sources)).map_err(|_| {
-            ui.lang
-                .text(
-                    "Rich-Markdown: höchstens 2 MiB und 10.000 Blöcke; kein Nullzeichen.",
-                    "Rich Markdown: at most 2 MiB and 10,000 blocks; no NUL character.",
-                )
-                .to_owned()
-        })?;
+        let image_sources =
+            images::Sources::collect(&source, doc.disk_path().as_deref(), &session)?;
+        let image_cache = Rc::new(RefCell::new(images::Cache::default()));
+        let image_cancel = crate::viewer::Cancellation::default();
+        let mut page = page_images(&source, &session, dark, ui.lang.0, Some(&image_sources))
+            .map_err(|_| {
+                ui.lang
+                    .text(
+                        "Rich-Markdown: höchstens 2 MiB und 10.000 Blöcke; kein Nullzeichen.",
+                        "Rich Markdown: at most 2 MiB and 10,000 blocks; no NUL character.",
+                    )
+                    .to_owned()
+            })?;
         page.configuration["clipboardLimit"] = json!(MAX_BYTES);
         page.configuration["sourceReplacements"] = json!(true);
-        if let Some(saved) = viewport::get(doc) { page.configuration["viewport"] = saved; }
-        let context = webkit6::WebContext::new();
-        let cached=image_cache.clone();
+        if let Some(saved) = viewport::get(doc) {
+            page.configuration["viewport"] = saved;
+        }
+        let cached = image_cache.clone();
         let staged_cache: Rc<RefCell<Option<(u64, images::Cache)>>> = Rc::new(RefCell::new(None));
         let staged_scheme = staged_cache.clone();
-        context.register_uri_scheme("fastra-rich",move |request| {
-            if crate::fonts::serve(request, "fastra-rich") { return; }
-            let uri = request.uri().unwrap_or_default();
+        let view = web::new(MODE, move |uri| {
             if let Some(bytes) = uri.strip_prefix(VENDOR).and_then(resource) {
-                let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_static(bytes));
-                request.finish(&stream, bytes.len() as i64, Some(if uri.ends_with(".css") { "text/css" } else { "text/javascript" }));
-            } else if let Some(token)=uri.strip_prefix(images::PREFIX){
-                if cached.borrow().lookup(token).is_some() {
-                    cached.borrow().serve(request, token);
-                } else if let Some((_, ref staged)) = *staged_scheme.borrow() {
-                    staged.serve(request, token);
+                let mime = if uri.ends_with(".css") {
+                    "text/css"
                 } else {
-                    cached.borrow().serve(request, token);
-                }
-            }else {
-                request.finish_error(&mut glib::Error::new(
-                    gio::IOErrorEnum::PermissionDenied,
-                    "Unlisted rich editor resource",
-                ));
+                    "text/javascript"
+                };
+                return Some(Resource(glib::Bytes::from_static(bytes), mime));
             }
+            let token = uri.strip_prefix(images::PREFIX)?;
+            cached.borrow().resource(token).or_else(|| {
+                staged_scheme
+                    .borrow()
+                    .as_ref()
+                    .and_then(|(_, staged)| staged.resource(token))
+            })
         });
-        if let Some(security) = context.security_manager() {
-            security.register_uri_scheme_as_local("fastra-rich");
-            security.register_uri_scheme_as_secure("fastra-rich");
-            security.register_uri_scheme_as_display_isolated("fastra-rich");
-        }
-        let manager = webkit6::UserContentManager::new();
-        manager.register_script_message_handler("visualMarkdown", None);
-        manager.register_script_message_handler("markdownCopy", None);
-        let view = webkit6::WebView::builder()
-            .web_context(&context)
-            .network_session(&webkit6::NetworkSession::new_ephemeral())
-            .user_content_manager(&manager)
-            .hexpand(true)
-            .vexpand(true)
-            .build();
-        let settings = webkit6::Settings::new();
-        settings.set_enable_html5_database(false);
-        settings.set_enable_html5_local_storage(false);
-        settings.set_javascript_can_open_windows_automatically(false);
-        view.set_settings(&settings);
         crate::editor_options::zoom::install_web(&view);
         crate::editor_options::appearance::install_web(&view);
         crate::editor_options::reading_font::install_web(&view);
-        view.connect_permission_request(|_, request| {
-            request.deny();
-            true
-        });
-        view.connect_context_menu(|_, _, _| true);
-        view.connect_decide_policy(|_, decision, kind| {
-            if matches!(
-                kind,
-                webkit6::PolicyDecisionType::NavigationAction
-                    | webkit6::PolicyDecisionType::NewWindowAction
-            ) {
-                let allowed = decision
-                    .downcast_ref::<webkit6::NavigationPolicyDecision>()
-                    .and_then(|d| d.navigation_action())
-                    .and_then(|a| a.request())
-                    .and_then(|r| r.uri())
-                    .is_some_and(|uri| uri == BASE);
-                if !allowed {
-                    decision.ignore();
-                    return true;
-                }
-            }
-            false
-        });
+        view.connect_external_link(|_| {});
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 0);
         widget.add_css_class("rich-editor");
         let toolbar = gtk::FlowBox::builder()
@@ -534,7 +600,10 @@ impl RichEditor {
         banner.set_halign(gtk::Align::Fill);
         banner.set_visible(false);
         banner.append(&status);
-        let close = chrome::icon("window-close-symbolic", ui.lang.text("Hinweis ausblenden", "Dismiss notice"));
+        let close = chrome::icon(
+            "window-close-symbolic",
+            ui.lang.text("Hinweis ausblenden", "Dismiss notice"),
+        );
         close.set_valign(gtk::Align::Center);
         banner.append(&close);
         let weak = status.downgrade();
@@ -553,7 +622,7 @@ impl RichEditor {
         overlay.add_overlay(&banner);
         overlay.set_measure_overlay(&banner, false);
         widget.append(&view);
-        let more_box=gtk::Box::new(gtk::Orientation::Vertical,4);
+        let more_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let editor = Rc::new(Self {
             outline: RefCell::new(None),
             navigation_source_completion: RefCell::new(None),
@@ -568,7 +637,11 @@ impl RichEditor {
             document: Rc::downgrade(doc),
             ui: doc.owner.clone(),
             session,
-            source_preview: doc.markdown_toggle.borrow().as_ref().is_some_and(|preview|preview.is_active()),
+            source_preview: doc
+                .markdown_toggle
+                .borrow()
+                .as_ref()
+                .is_some_and(|preview| preview.is_active()),
             expected: RefCell::new(source),
             revision: Cell::new(doc.revision.get()),
             input_revision: Cell::new(0),
@@ -581,22 +654,44 @@ impl RichEditor {
             link_popover: RefCell::new(None),
             link_request: RefCell::new(None),
             clipboard_busy: Cell::new(false),
-            images:image_cache.clone(),staged_images:staged_cache,image_cancel:image_cancel.clone(),assets:Rc::new(RefCell::new(asset_ui::State::default())),
+            images: image_cache.clone(),
+            staged_images: staged_cache,
+            image_cancel: image_cancel.clone(),
+            assets: Rc::new(RefCell::new(asset_ui::State::default())),
         });
+        #[cfg(windows)]
+        {
+            let weak = Rc::downgrade(&editor);
+            web::set_recovery(&editor.view, move |_| {
+                if let Some(editor) = weak.upgrade() {
+                    editor.confirm_discard();
+                }
+            });
+        }
         asset_drop::install(&editor);
         table_tools::TableTools::install(&editor);
         navigation::install(&editor, &toolbar);
-        let snippets = chrome::icon("fastra-snippets-symbolic", ui.lang.text("Textbausteine…", "Text snippets…"));
+        let snippets = chrome::icon(
+            "fastra-snippets-symbolic",
+            ui.lang.text("Textbausteine…", "Text snippets…"),
+        );
         let owner = doc.owner.clone();
         snippets.connect_clicked(move |_| {
-            if let Some(ui) = owner.upgrade() { crate::workflow_view::show(&ui, true); }
+            if let Some(ui) = owner.upgrade() {
+                crate::workflow_view::show(&ui, true);
+            }
         });
         toolbar.insert(&snippets, -1);
         *editor.find.borrow_mut() = Some(find::install(&editor, &toolbar));
-        for &(command,de,en,symbol) in &super::markdown_inline::COMMANDS[..13] {
+        for &(command, de, en, symbol) in &super::markdown_inline::COMMANDS[..13] {
             let button = gtk::Button::new();
             let title = ui.lang.text(de, en);
-            button.set_icon_name(symbol); button.set_has_frame(false); button.set_size_request(26,22); button.set_focus_on_click(false); button.set_tooltip_text(Some(title)); button.update_property(&[gtk::accessible::Property::Label(title)]);
+            button.set_icon_name(symbol);
+            button.set_has_frame(false);
+            button.set_size_request(26, 22);
+            button.set_focus_on_click(false);
+            button.set_tooltip_text(Some(title));
+            button.update_property(&[gtk::accessible::Property::Label(title)]);
             let weak = Rc::downgrade(&editor);
             button.connect_clicked(move |_| {
                 if let Some(editor) = weak.upgrade() {
@@ -604,32 +699,105 @@ impl RichEditor {
                 }
             });
             toolbar.insert(&button, -1);
-            if matches!(command,"hardBreak"|"plainParagraph"|"quote") {
-                let separator=gtk::Separator::new(gtk::Orientation::Vertical);
-                separator.set_margin_top(5);separator.set_margin_bottom(5);toolbar.insert(&separator,-1);
+            if matches!(command, "hardBreak" | "plainParagraph" | "quote") {
+                let separator = gtk::Separator::new(gtk::Orientation::Vertical);
+                separator.set_margin_top(5);
+                separator.set_margin_bottom(5);
+                toolbar.insert(&separator, -1);
             }
         }
-        let more=gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text(ui.lang.text("Weitere Rich-Aktionen","More rich actions")).build();
-        let more_popover=gtk::Popover::new();more_popover.set_child(Some(&more_box));more.set_popover(Some(&more_popover));
-        for (de,en,command) in [("Rückgängig","Undo","undo"),("Wiederholen","Redo","redo")] {
-            let button=gtk::Button::with_label(ui.lang.text(de,en));let weak=Rc::downgrade(&editor);let popup=more_popover.clone();
-            button.connect_clicked(move |_|{popup.popdown();if let Some(editor)=weak.upgrade(){editor.command(command);}});more_box.append(&button);
+        let more = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text(ui.lang.text("Weitere Rich-Aktionen", "More rich actions"))
+            .build();
+        let more_popover = gtk::Popover::new();
+        more_popover.set_child(Some(&more_box));
+        more.set_popover(Some(&more_popover));
+        for (de, en, command) in [
+            ("Rückgängig", "Undo", "undo"),
+            ("Wiederholen", "Redo", "redo"),
+        ] {
+            let button = gtk::Button::with_label(ui.lang.text(de, en));
+            let weak = Rc::downgrade(&editor);
+            let popup = more_popover.clone();
+            button.connect_clicked(move |_| {
+                popup.popdown();
+                if let Some(editor) = weak.upgrade() {
+                    editor.command(command);
+                }
+            });
+            more_box.append(&button);
         }
-        let clipboard_menu=gtk::MenuButton::builder().label(ui.lang.text("Zwischenablage","Clipboard")).build();
-        let clipboard_popover=gtk::Popover::new();let clipboard_box=gtk::Box::new(gtk::Orientation::Vertical,6);
-        for (de,en,action) in [("Kopieren","Copy","copy"),("Ausschneiden","Cut","cut"),("Einfügen","Paste","paste"),("Klartext einfügen","Paste plain","plain")] {
-            let button=gtk::Button::with_label(ui.lang.text(de,en));let weak=Rc::downgrade(&editor);let popover=clipboard_popover.clone();let outer=more_popover.clone();
-            button.connect_clicked(move |_| {popover.popdown();outer.popdown();if let Some(editor)=weak.upgrade(){editor.clipboard_command(action);}});clipboard_box.append(&button);
+        let clipboard_menu = gtk::MenuButton::builder()
+            .label(ui.lang.text("Zwischenablage", "Clipboard"))
+            .build();
+        let clipboard_popover = gtk::Popover::new();
+        let clipboard_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        for (de, en, action) in [
+            ("Kopieren", "Copy", "copy"),
+            ("Ausschneiden", "Cut", "cut"),
+            ("Einfügen", "Paste", "paste"),
+            ("Klartext einfügen", "Paste plain", "plain"),
+        ] {
+            let button = gtk::Button::with_label(ui.lang.text(de, en));
+            let weak = Rc::downgrade(&editor);
+            let popover = clipboard_popover.clone();
+            let outer = more_popover.clone();
+            button.connect_clicked(move |_| {
+                popover.popdown();
+                outer.popdown();
+                if let Some(editor) = weak.upgrade() {
+                    editor.clipboard_command(action);
+                }
+            });
+            clipboard_box.append(&button);
         }
-        clipboard_popover.set_child(Some(&clipboard_box));clipboard_menu.set_popover(Some(&clipboard_popover));
-        clipboard_menu.set_tooltip_text(Some("Ctrl+C · Ctrl+X · Ctrl+V · Ctrl+Shift+V"));more_box.append(&clipboard_menu);
-        let image_menu=gtk::MenuButton::builder().label(ui.lang.text("Bild", "Image")).build();
-        let image_popover=gtk::Popover::new();let image_box=gtk::Box::new(gtk::Orientation::Vertical,4);
-        for (de,en,action) in [("Bilder oder Dateien einfügen …","Insert images or files …","choose"),("Ausgewähltes Bild entfernen","Remove selected image","delete"),("Rücknahmedaten anzeigen …","Show recovery files …","recovery")] {
-            let button=gtk::Button::with_label(ui.lang.text(de,en));let weak=Rc::downgrade(&editor);let popover=image_popover.clone();let outer=more_popover.clone();
-            button.connect_clicked(move|_|{popover.popdown();outer.popdown();if let Some(editor)=weak.upgrade(){match action {"choose"=>asset_drop::choose(editor),"delete"=>editor.command("deleteImage"),_=>asset_ui::recovery(&editor)}}});image_box.append(&button);
+        clipboard_popover.set_child(Some(&clipboard_box));
+        clipboard_menu.set_popover(Some(&clipboard_popover));
+        clipboard_menu.set_tooltip_text(Some("Ctrl+C · Ctrl+X · Ctrl+V · Ctrl+Shift+V"));
+        more_box.append(&clipboard_menu);
+        let image_menu = gtk::MenuButton::builder()
+            .label(ui.lang.text("Bild", "Image"))
+            .build();
+        let image_popover = gtk::Popover::new();
+        let image_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        for (de, en, action) in [
+            (
+                "Bilder oder Dateien einfügen …",
+                "Insert images or files …",
+                "choose",
+            ),
+            (
+                "Ausgewähltes Bild entfernen",
+                "Remove selected image",
+                "delete",
+            ),
+            (
+                "Rücknahmedaten anzeigen …",
+                "Show recovery files …",
+                "recovery",
+            ),
+        ] {
+            let button = gtk::Button::with_label(ui.lang.text(de, en));
+            let weak = Rc::downgrade(&editor);
+            let popover = image_popover.clone();
+            let outer = more_popover.clone();
+            button.connect_clicked(move |_| {
+                popover.popdown();
+                outer.popdown();
+                if let Some(editor) = weak.upgrade() {
+                    match action {
+                        "choose" => asset_drop::choose(editor),
+                        "delete" => editor.command("deleteImage"),
+                        _ => asset_ui::recovery(&editor),
+                    }
+                }
+            });
+            image_box.append(&button);
         }
-        image_popover.set_child(Some(&image_box));image_menu.set_popover(Some(&image_popover));more_box.append(&image_menu);
+        image_popover.set_child(Some(&image_box));
+        image_menu.set_popover(Some(&image_popover));
+        more_box.append(&image_menu);
         let link_menu = gtk::MenuButton::builder().label("Link").build();
         let link_popover = gtk::Popover::new();
         let link_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -640,57 +808,87 @@ impl RichEditor {
         link_box.append(&url);
         let insert = gtk::Button::with_label(ui.lang.text("Link einfügen", "Insert link"));
         let weak = Rc::downgrade(&editor);
-        insert.connect_clicked(move |_|{if let Some(editor)=weak.upgrade(){let value=url.text();if safe_link(&value){editor.command_value("link",json!(value.as_str()));}else{editor.status.set_text(editor.text("Nur HTTP(S)- oder Mailto-Adresse oder interner #-Verweis.","Only HTTP(S) or mailto addresses or internal # references."));}}});
+        insert.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                let value = url.text();
+                if safe_link(&value) {
+                    editor.command_value("link", json!(value.as_str()));
+                } else {
+                    editor.status.set_text(editor.text(
+                        "Nur HTTP(S)- oder Mailto-Adresse oder interner #-Verweis.",
+                        "Only HTTP(S) or mailto addresses or internal # references.",
+                    ));
+                }
+            }
+        });
         link_box.append(&insert);
         link_popover.set_child(Some(&link_box));
         link_menu.set_popover(Some(&link_popover));
         toolbar.insert(&link_menu, -1);
-        let insert_table = gtk::Button::with_label(ui.lang.text("Tabelle einfügen …", "Insert table …"));
+        let insert_table =
+            gtk::Button::with_label(ui.lang.text("Tabelle einfügen …", "Insert table …"));
         let weak = Rc::downgrade(&editor);
         let popup = more_popover.downgrade();
         insert_table.connect_clicked(move |_| {
-            if let Some(popup) = popup.upgrade() { popup.popdown(); }
-            if let Some(editor) = weak.upgrade() { editor.insert_table(); }
+            if let Some(popup) = popup.upgrade() {
+                popup.popdown();
+            }
+            if let Some(editor) = weak.upgrade() {
+                editor.insert_table();
+            }
         });
         more_box.append(&insert_table);
-        let table_button=chrome::icon("fastra-table-symbolic",ui.lang.text("Tabelle einfügen …","Insert table …"));
-        let weak=Rc::downgrade(&editor);table_button.connect_clicked(move |_|{if let Some(editor)=weak.upgrade(){editor.insert_table();}});
-        toolbar.insert(&table_button,-1);
+        let table_button = chrome::icon(
+            "fastra-table-symbolic",
+            ui.lang.text("Tabelle einfügen …", "Insert table …"),
+        );
+        let weak = Rc::downgrade(&editor);
+        table_button.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.insert_table();
+            }
+        });
+        toolbar.insert(&table_button, -1);
         more.add_css_class("rich-toolbar-more");
         more.set_valign(gtk::Align::Center);
         toolbar_row.append(&more);
         // Alle Aktionen bleiben über Tooltip und zugänglichen Namen auffindbar.
         // Breite Labelreihen werden wie auf dem Mac durch kompakte Symbole ersetzt.
-        link_menu.set_label("");link_menu.set_icon_name("fastra-link-symbolic");link_menu.set_tooltip_text(Some("Link"));link_menu.update_property(&[gtk::accessible::Property::Label("Link")]);
+        link_menu.set_label("");
+        link_menu.set_icon_name("fastra-link-symbolic");
+        link_menu.set_tooltip_text(Some("Link"));
+        link_menu.update_property(&[gtk::accessible::Property::Label("Link")]);
         let weak = Rc::downgrade(&editor);
-        manager.connect_script_message_received(Some("visualMarkdown"), move |_, value| {
-            if let Some(editor) = weak.upgrade() {
-                if let Some(json) = value.to_json(0).filter(|v| v.len() <= 3 * MAX_BYTES) {
-                    if let Ok(value) = serde_json::from_str(&json) {
-                        editor.message(value);
-                    }
-                }
+        editor.view.connect_message(Channel::Visual, move |raw| {
+            if let (Some(editor), Some(value)) = (
+                weak.upgrade(),
+                raw.and_then(|raw| serde_json::from_str(raw).ok()),
+            ) {
+                editor.message(value);
             }
         });
         let weak = Rc::downgrade(&editor);
-        manager.connect_script_message_received(Some("markdownCopy"), move |_, value| {
+        editor.view.connect_message(Channel::Copy, move |raw| {
             if let Some(editor) = weak.upgrade() {
-                if let Some(raw) = value.to_json(0).filter(|v|v.len()<=16*MAX_BYTES) {
-                    if let Ok(payload) = serde_json::from_str(&raw) { editor.copy(payload);return; }
+                if let Some(payload) = raw.and_then(|raw| serde_json::from_str(raw).ok()) {
+                    editor.copy(payload);
+                } else {
+                    editor.clipboard_error("size");
+                    editor.evaluate(
+                        "fastraVisual.cancelClipboard();return JSON.stringify(false);",
+                        |_| {},
+                    );
                 }
-                editor.clipboard_error("size");
-                editor.evaluate("fastraVisual.cancelClipboard();return JSON.stringify(false);", |_| {});
             }
         });
-        let page_html=page.html.clone();
+        let page_html = page.html.clone();
         let weak = Rc::downgrade(&editor);
-        editor.view.connect_load_changed(move |_,event|{
-            if event!=webkit6::LoadEvent::Finished{return;}
+        editor.view.connect_document_loaded(move |_| {
             if let Some(editor)=weak.upgrade(){
                 let configuration=page.configuration.clone();
                 let boot=format!(r#"const config={configuration};
                     const root=document.getElementById('fastra-visual');
-                    // WebKit braucht ein Fokusziel, während die Bildtransaktion den Editor kurz sperrt.
+                    // Die Webansicht braucht ein Fokusziel, während die Bildtransaktion den Editor kurz sperrt.
                     root.tabIndex=0;
                     root.addEventListener('keydown',event=>{{
                       const key=event.key.toLowerCase();
@@ -733,7 +931,14 @@ impl RichEditor {
             }
         });
         let weak = Rc::downgrade(&editor);
-        editor.view.connect_web_process_terminated(move|_,_|{if let Some(editor)=weak.upgrade(){editor.fail("Rich-WebKit-Prozess beendet. Aktionen angehalten; Quelle und Ansicht nicht still verworfen.","Rich WebKit process ended. Actions held; source and view not silently discarded.");}});
+        editor.view.connect_failure(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                #[cfg(unix)]
+                editor.fail("Rich-WebKit-Prozess beendet. Aktionen angehalten; Quelle und Ansicht nicht still verworfen.","Rich WebKit process ended. Actions held; source and view not silently discarded.");
+                #[cfg(windows)]
+                editor.fail("Die Webansicht ist ausgefallen. Der Quelltext enthält die zuletzt übernommene Fassung.","The web view failed. The source contains the last synchronized version.");
+            }
+        });
         let weak = Rc::downgrade(&editor);
         glib::timeout_add_local_once(std::time::Duration::from_secs(130), move || {
             if let Some(editor) = weak.upgrade() {
@@ -742,18 +947,36 @@ impl RichEditor {
                 }
             }
         });
-        if image_sources.0.is_empty(){editor.view.load_html(&page_html,Some(BASE));}else{
-            let weak=Rc::downgrade(&editor);let content=page_html;
-            crate::git_view::background(move||Ok(image_sources.load(&image_cancel)),move|result|{
-                if let Some(editor)=weak.upgrade().filter(|e|e.current().is_some()){
-                    if let Ok(cache)=result{let content=cache.versioned_html(&content);*editor.images.borrow_mut()=cache;editor.view.load_html(&content,Some(BASE));}
-                }
-            });
+        if image_sources.0.is_empty() {
+            editor.view.load_document(&page_html);
+        } else {
+            let weak = Rc::downgrade(&editor);
+            let content = page_html;
+            crate::git_view::background(
+                move || Ok(image_sources.load(&image_cancel)),
+                move |result| {
+                    if let Some(editor) = weak.upgrade().filter(|e| e.current().is_some()) {
+                        if let Ok(cache) = result {
+                            let content = cache.versioned_html(&content);
+                            *editor.images.borrow_mut() = cache;
+                            editor.view.load_document(&content);
+                        }
+                    }
+                },
+            );
         }
         Ok(editor)
     }
-    pub(super) fn show_find(&self) { if let Some(bar) = self.find.borrow().as_ref() { bar.show(); } }
-    pub(super) fn find_next(&self, backwards: bool) { if let Some(bar) = self.find.borrow().as_ref() { bar.next(backwards); } }
+    pub(super) fn show_find(&self) {
+        if let Some(bar) = self.find.borrow().as_ref() {
+            bar.show();
+        }
+    }
+    pub(super) fn find_next(&self, backwards: bool) {
+        if let Some(bar) = self.find.borrow().as_ref() {
+            bar.next(backwards);
+        }
+    }
     fn text(&self, de: &'static str, en: &'static str) -> &'static str {
         self.ui.upgrade().map_or(en, |ui| ui.lang.text(de, en))
     }
@@ -779,13 +1002,8 @@ impl RichEditor {
         self.status_dismiss.set_visible(false);
         self.table_tools.refresh(self);
         self.status.set_text(message);
-        self.view.evaluate_javascript(
-            "const root=document.getElementById('fastra-visual');if(root)root.contentEditable='false';window.fastraVisual?.setFailed?.();",
-            None,
-            None,
-            None::<&gio::Cancellable>,
-            |_| {},
-        );
+        self.view.evaluate(
+            "const root=document.getElementById('fastra-visual');if(root)root.contentEditable='false';window.fastraVisual?.setFailed?.();");
     }
     fn accept(&self, markdown: &str, input_revision: u64) -> bool {
         let Some(doc) = self.current() else {
@@ -830,14 +1048,38 @@ impl RichEditor {
         }
         match value["kind"].as_str() {
             Some("linkMenu") => self.link_menu(&value),
-            Some("linuxPaste") => if let Some(bookmark) = value["bookmark"].as_str() { self.paste(bookmark.to_owned(), value["plain"].as_bool().unwrap_or(false)); },
-            Some("clipboardError") => self.clipboard_error(value["reason"].as_str().unwrap_or("format")),
-            Some("outlinePosition") => {
-                if self.outline_stamp().is_some() && value["revision"].as_u64() == Some(self.input_revision.get()) {
-                    if let Some(outline) = self.outline.borrow().as_ref() { outline.rich_position(value["index"].as_i64().filter(|n| *n >= 0).map(|n|n as usize)); }
+            Some("linuxPaste") => {
+                if let Some(bookmark) = value["bookmark"].as_str() {
+                    self.paste(
+                        bookmark.to_owned(),
+                        value["plain"].as_bool().unwrap_or(false),
+                    );
                 }
             }
-            Some("viewport") => if self.focused() && value["revision"].as_u64()==Some(self.input_revision.get()) { if let Some(doc)=self.current() { viewport::remember(&doc,&value["viewport"]); } },
+            Some("clipboardError") => {
+                self.clipboard_error(value["reason"].as_str().unwrap_or("format"))
+            }
+            Some("outlinePosition") => {
+                if self.outline_stamp().is_some()
+                    && value["revision"].as_u64() == Some(self.input_revision.get())
+                {
+                    if let Some(outline) = self.outline.borrow().as_ref() {
+                        outline.rich_position(
+                            value["index"]
+                                .as_i64()
+                                .filter(|n| *n >= 0)
+                                .map(|n| n as usize),
+                        );
+                    }
+                }
+            }
+            Some("viewport") => {
+                if self.focused() && value["revision"].as_u64() == Some(self.input_revision.get()) {
+                    if let Some(doc) = self.current() {
+                        viewport::remember(&doc, &value["viewport"]);
+                    }
+                }
+            }
             Some("tableContext") => self.table_tools.update(self, &value),
             Some("change") => {
                 let Some(revision) = value["revision"].as_u64() else {
@@ -856,19 +1098,32 @@ impl RichEditor {
                 }
                 let weak = Rc::downgrade(self);
                 let change = value.clone();
-                asset_ui::reconcile(self.clone(), &value, Box::new(move |ok| {
-                    let Some(editor) = weak.upgrade() else { return; };
-                    let is_image_change = change["imageFenceRevision"].as_u64() == Some(revision);
-                    if ok && change["markdown"].as_str().is_some_and(|text| editor.accept(text, revision)) {
-                        asset_ui::mark_accepted(&editor, &change);
-                        if is_image_change { asset_ui::finish_image(&editor, revision); }
-                    } else if is_image_change {
-                        editor.reject_image_change(change);
-                    } else if !editor.failed.get() {
-                        editor.fail("Rich-Synchronisation konnte die Änderung nicht übernehmen. Ansicht bleibt erhalten.",
+                asset_ui::reconcile(
+                    self.clone(),
+                    &value,
+                    Box::new(move |ok| {
+                        let Some(editor) = weak.upgrade() else {
+                            return;
+                        };
+                        let is_image_change =
+                            change["imageFenceRevision"].as_u64() == Some(revision);
+                        if ok
+                            && change["markdown"]
+                                .as_str()
+                                .is_some_and(|text| editor.accept(text, revision))
+                        {
+                            asset_ui::mark_accepted(&editor, &change);
+                            if is_image_change {
+                                asset_ui::finish_image(&editor, revision);
+                            }
+                        } else if is_image_change {
+                            editor.reject_image_change(change);
+                        } else if !editor.failed.get() {
+                            editor.fail("Rich-Synchronisation konnte die Änderung nicht übernehmen. Ansicht bleibt erhalten.",
                             "Rich synchronization could not accept the change. The view was retained.");
-                    }
-                }));
+                        }
+                    }),
+                );
             }
             Some("protectedFormat") => self.status.set_text(self.text(
                 "Geschützten Inhalt bitte im Quelltext bearbeiten.",
@@ -879,10 +1134,17 @@ impl RichEditor {
         }
     }
     fn reject_image_change(self: &Rc<Self>, value: Value) {
-        let Some(revision) = value["revision"].as_u64() else { return; };
-        if self.current().is_none() || value["base"].as_str() != Some(self.expected.borrow().as_str()) {
+        let Some(revision) = value["revision"].as_u64() else {
+            return;
+        };
+        if self.current().is_none()
+            || value["base"].as_str() != Some(self.expected.borrow().as_str())
+        {
             if !self.failed.get() {
-                self.fail("Bildaktion veraltet; Ansicht erhalten. Rücknahmedaten prüfen.","Image action is stale; view retained. Inspect recovery data.");
+                self.fail(
+                    "Bildaktion veraltet; Ansicht erhalten. Rücknahmedaten prüfen.",
+                    "Image action is stale; view retained. Inspect recovery data.",
+                );
             }
             return;
         }
@@ -899,12 +1161,17 @@ impl RichEditor {
         });
     }
     fn clipboard_command(&self, action: &str) {
-        if !self.ready.get() || self.busy.get() || self.failed.get() || !self.focused(){self.clipboard_error("stale");return;}
-        let code=match action {
-            "copy"=>"fastraVisual.requestClipboardCopy(false)","cut"=>"fastraVisual.requestClipboardCopy(true)",
-            "plain"=>"fastraVisual.requestClipboardPaste(true)",_=>"fastraVisual.requestClipboardPaste(false)",
+        if !self.ready.get() || self.busy.get() || self.failed.get() || !self.focused() {
+            self.clipboard_error("stale");
+            return;
+        }
+        let code = match action {
+            "copy" => "fastraVisual.requestClipboardCopy(false)",
+            "cut" => "fastraVisual.requestClipboardCopy(true)",
+            "plain" => "fastraVisual.requestClipboardPaste(true)",
+            _ => "fastraVisual.requestClipboardPaste(false)",
         };
-        self.evaluate(&format!("{code};return JSON.stringify(true);"),|_|{});
+        self.evaluate(&format!("{code};return JSON.stringify(true);"), |_| {});
     }
     fn clipboard_error(&self, reason: &str) {
         self.status.set_text(match reason {
@@ -928,7 +1195,13 @@ impl RichEditor {
             .is_some_and(|ui| ui.active().is_some_and(|active| Rc::ptr_eq(&active, &doc)))
     }
     fn copy(self: &Rc<Self>, value: Value) {
-        if value["imageSources"].as_array().is_some_and(|values|!values.is_empty()) {asset_copy::copy(self.clone(),value); return;}
+        if value["imageSources"]
+            .as_array()
+            .is_some_and(|values| !values.is_empty())
+        {
+            asset_copy::copy(self.clone(), value);
+            return;
+        }
         let bookmark = value["bookmark"].as_str().unwrap_or("");
         let valid = value["session"] == self.session
             && self.focused()
@@ -1046,25 +1319,31 @@ impl RichEditor {
                 Err(reason) => {editor.clipboard_error(reason);editor.evaluate(&format!("fastraVisual.discardBookmark({});return JSON.stringify(false);",json!(bookmark)), |_|{});return;}
             };
             let weak = Rc::downgrade(&editor);
-            editor.evaluate(&code, move |result| {if let Some(editor)=weak.upgrade(){if !result.as_ref().is_some_and(|v|v["ok"]==true){editor.clipboard_error(result.as_ref().and_then(|v|v["reason"].as_str()).unwrap_or("format"));}else{editor.status.set_text("");}}});
+            editor.evaluate(&code, move |result| {
+                if let Some(editor) = weak.upgrade() {
+                    if !result.as_ref().is_some_and(|v| v["ok"] == true) {
+                        editor.clipboard_error(
+                            result
+                                .as_ref()
+                                .and_then(|v| v["reason"].as_str())
+                                .unwrap_or("format"),
+                        );
+                    } else {
+                        editor.status.set_text("");
+                    }
+                }
+            });
         });
     }
     pub fn evaluate(&self, code: &str, done: impl FnOnce(Option<Value>) + 'static) {
         self.evaluate_result(code, move |result| done(result.ok()));
     }
     fn evaluate_result(&self, code: &str, done: impl FnOnce(Result<Value, String>) + 'static) {
-        self.view.call_async_javascript_function(
-            code,
-            None,
-            None,
-            Some(BASE),
-            None::<&gio::Cancellable>,
-            move |result| {
-                done(result.map_err(|error| error.to_string()).and_then(|value| {
-                    serde_json::from_str(&value.to_str()).map_err(|error| error.to_string())
-                }));
-            },
-        );
+        self.view.evaluate_async(code, move |result| {
+            done(result.map_err(|error| error.to_string()).and_then(|value| {
+                serde_json::from_str(&value.to_str()).map_err(|error| error.to_string())
+            }));
+        });
     }
     pub fn command(&self, command: &str) {
         if !self.ready.get()
@@ -1100,14 +1379,36 @@ impl RichEditor {
             |_| {},
         );
     }
-    fn insert_table(self:&Rc<Self>) {
-        let Some(ui)=self.ui.upgrade() else {return;};
-        if !self.ready.get()||self.busy.get()||self.failed.get()||!self.focused(){return;}
-        let weak=Rc::downgrade(self);let revision=self.revision.get();let input=self.input_revision.get();let operation=self.operation.get();let generation=ui.generation.get();
-        super::markdown_inline::table_prompt(&ui.window,ui.lang,move|columns,header|{
-            if let Some(editor)=weak.upgrade(){
-                if !editor.active.get()||!editor.focused()||editor.revision.get()!=revision||editor.input_revision.get()!=input||editor.operation.get()!=operation||editor.ui.upgrade().is_none_or(|ui|ui.generation.get()!=generation){return;}
-                editor.command_value("insertTable", json!({"rows": if header { 2 } else { 3 }, "columns": columns}));
+    fn insert_table(self: &Rc<Self>) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        if !self.ready.get() || self.busy.get() || self.failed.get() || !self.focused() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let revision = self.revision.get();
+        let input = self.input_revision.get();
+        let operation = self.operation.get();
+        let generation = ui.generation.get();
+        super::markdown_inline::table_prompt(&ui.window, ui.lang, move |columns, header| {
+            if let Some(editor) = weak.upgrade() {
+                if !editor.active.get()
+                    || !editor.focused()
+                    || editor.revision.get() != revision
+                    || editor.input_revision.get() != input
+                    || editor.operation.get() != operation
+                    || editor
+                        .ui
+                        .upgrade()
+                        .is_none_or(|ui| ui.generation.get() != generation)
+                {
+                    return;
+                }
+                editor.command_value(
+                    "insertTable",
+                    json!({"rows": if header { 2 } else { 3 }, "columns": columns}),
+                );
             }
         });
     }
@@ -1164,8 +1465,49 @@ impl RichEditor {
         }
     }
     fn table_error(&self, reason: Option<&str>) {
-        self.status.set_text(self.table_restriction(reason.unwrap_or_default()));
+        self.status
+            .set_text(self.table_restriction(reason.unwrap_or_default()));
     }
+    fn confirm_discard(self: &Rc<Self>) {
+        let (Some(doc), Some(ui), Some(display)) = (
+            self.document.upgrade(),
+            self.ui.upgrade(),
+            self.source_display.borrow().clone(),
+        ) else {
+            return;
+        };
+        if self.busy.get() || doc.saving.get() {
+            return;
+        }
+        let dialog = gtk::AlertDialog::builder()
+            .message(ui.lang.text("Nicht synchronisierte Rich-Eingaben verwerfen?", "Discard unsynchronized rich input?"))
+            .detail(ui.lang.text("Der aktuelle Quellpuffer bleibt erhalten. Noch nicht übernommene Eingaben dieser Rich-Ansicht gehen verloren.", "The current source buffer is retained. Input not yet accepted from this rich view is lost."))
+            .buttons([ui.lang.text("Abbrechen", "Cancel"), ui.lang.text("Rich-Ansicht verwerfen", "Discard rich view")])
+            .cancel_button(0)
+            .default_button(0)
+            .build();
+        let editor = self.clone();
+        let parent = ui.window.clone();
+        dialog.choose(Some(&parent), gio::Cancellable::NONE, move |result| {
+            if result == Ok(1) && !editor.busy.get() && !doc.saving.get() {
+                display.show(&ui, &doc, &editor, editor.revision.get(), true);
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn print_images(
+        &self,
+    ) -> Vec<(std::path::PathBuf, Option<fastra_io::FileIdentity>)> {
+        self.images
+            .borrow()
+            .images
+            .values()
+            .filter(|image| !image.version.is_empty())
+            .map(|image| (image.source.path.clone(), image.identity))
+            .collect()
+    }
+
     pub fn synchronize(self: &Rc<Self>, hold: bool, done: Completion) {
         if !self.active.get() {
             done(true);
@@ -1231,7 +1573,7 @@ impl RichEditor {
         glib::timeout_add_local_once(std::time::Duration::from_secs(10), move || {
             if let Some(editor) = weak.upgrade() {
                 if let Some(done) = completion.borrow_mut().take() {
-                    if editor.operation.get()==operation {
+                    if editor.operation.get() == operation {
                         editor.operation.set(editor.operation.get() + 1);
                         editor.busy.set(false);
                         editor.fail("Rich-Editor antwortet nicht. Aktion angehalten; ungesicherte Ansicht erhalten.","Rich editor did not respond. Action held; unsaved view retained.");
@@ -1244,14 +1586,26 @@ impl RichEditor {
     pub(super) fn ready_for_saved_source(&self) -> bool {
         self.ready.get() && !self.busy.get() && !self.failed.get() && self.current().is_some()
     }
-    pub(super) fn pending(&self) -> bool { self.busy.get() || self.clipboard_busy.get() }
+    pub(super) fn pending(&self) -> bool {
+        self.busy.get() || self.clipboard_busy.get()
+    }
     pub(super) fn change_outline_history(&self, ui: &Rc<Ui>) {
         if let Some(view) = self.outline.borrow().as_ref() {
             view.change_history(ui);
         }
     }
     pub(super) fn close_stamp(&self) -> CloseStamp {
-        (self.ready.get(),self.active.get(),self.busy.get(),self.failed.get(),self.revision.get(),self.input_revision.get(),self.operation.get(),self.clipboard_request.get(),self.clipboard_busy.get())
+        (
+            self.ready.get(),
+            self.active.get(),
+            self.busy.get(),
+            self.failed.get(),
+            self.revision.get(),
+            self.input_revision.get(),
+            self.operation.get(),
+            self.clipboard_request.get(),
+            self.clipboard_busy.get(),
+        )
     }
     pub fn release(&self) {
         if self.failed.get() {
@@ -1291,7 +1645,8 @@ pub fn install(
     let stack_copy = stack.clone();
     let source_options = options.clone();
     let previous_preview = Rc::new(Cell::new(None::<(u64, bool)>));
-    let source_display=mode::SourceDisplay::new(&stack,&source_options,&toggle,previous_preview.clone());
+    let source_display =
+        mode::SourceDisplay::new(&stack, &source_options, &toggle, previous_preview.clone());
     toggle.connect_toggled(move |toggle| {
         let (Some(ui), Some(doc)) = (weak_ui.upgrade(), weak_doc.upgrade()) else {
             return;
@@ -1314,19 +1669,11 @@ pub fn install(
                     stack_copy.set_visible_child_name("rich");
                     let discard=gtk::Button::with_label(ui.lang.text("Rich-Ansicht verwerfen …","Discard rich view …"));
                     discard.set_tooltip_text(Some(ui.lang.text("Nur nach Bestätigung: zum aktuellen Quellpuffer wechseln; nicht synchronisierte Rich-Eingaben gehen verloren.","After confirmation only: return to the current source buffer; unsynchronized rich input is lost.")));
-                    let source_display=source_display.clone();let weak_editor=Rc::downgrade(&editor);let weak_doc=Rc::downgrade(&doc);let weak_ui=doc.owner.clone();
-                    discard.connect_clicked(move |_|{
-                        let (Some(editor),Some(doc),Some(ui))=(weak_editor.upgrade(),weak_doc.upgrade(),weak_ui.upgrade())else{return;};
-                        if editor.busy.get()||doc.saving.get(){return;}
-                        let dialog=gtk::AlertDialog::builder().message(ui.lang.text("Nicht synchronisierte Rich-Eingaben verwerfen?","Discard unsynchronized rich input?"))
-                            .detail(ui.lang.text("Der aktuelle Quellpuffer bleibt erhalten. Noch nicht übernommene Eingaben dieser Rich-Ansicht gehen verloren.","The current source buffer is retained. Input not yet accepted from this rich view is lost."))
-                            .buttons([ui.lang.text("Abbrechen","Cancel"),ui.lang.text("Rich-Ansicht verwerfen","Discard rich view")]).cancel_button(0).default_button(0).build();
-                        let source_display=source_display.clone();
-                        let parent=ui.window.clone();
-                        dialog.choose(Some(&parent),None::<&gio::Cancellable>,move|result|{
-                            if result!=Ok(1)||editor.busy.get()||!doc.rich.borrow().as_ref().is_some_and(|current|Rc::ptr_eq(current,&editor)){return;}
-                            source_display.show(&ui,&doc,&editor,editor.revision.get(),true);
-                        });
+                    let weak_editor = Rc::downgrade(&editor);
+                    discard.connect_clicked(move |_| {
+                        if let Some(editor) = weak_editor.upgrade() {
+                            editor.confirm_discard();
+                        }
                     });
                     editor.more.append(&discard);
                     let popover=editor.more.ancestor(gtk::Popover::static_type()).and_then(|parent|parent.downcast::<gtk::Popover>().ok());
@@ -1398,12 +1745,22 @@ fn synchronize_all(editors: Rc<Vec<Rc<RichEditor>>>, index: usize, done: Complet
         }),
     );
 }
-pub fn drop_files_at(ui:&Rc<Ui>,files:&[gio::File],x:f64,y:f64)->bool{
-    ui.active().and_then(|doc|doc.rich.borrow().clone()).filter(|editor|editor.active.get()).is_some_and(|editor|asset_drop::files_at(editor,files,x,y))
+pub fn drop_files_at(ui: &Rc<Ui>, files: &[gio::File], x: f64, y: f64) -> bool {
+    ui.active()
+        .and_then(|doc| doc.rich.borrow().clone())
+        .filter(|editor| editor.active.get())
+        .is_some_and(|editor| asset_drop::files_at(editor, files, x, y))
 }
-pub fn after_save(doc:&Rc<Document>){
-    let Some(editor)=doc.rich.borrow().clone().filter(|editor|editor.active.get() && !editor.busy.get() && !editor.failed.get())else{return;};
-    let weak=Rc::downgrade(&editor);
+pub fn after_save(doc: &Rc<Document>) {
+    let Some(editor) = doc
+        .rich
+        .borrow()
+        .clone()
+        .filter(|editor| editor.active.get() && !editor.busy.get() && !editor.failed.get())
+    else {
+        return;
+    };
+    let weak = Rc::downgrade(&editor);
     editor.evaluate("return JSON.stringify(fastraVisual.clipboardState());",move|value|{
         let Some(editor)=weak.upgrade()else{return;};
         if let Some(value)=value.filter(|value|value["revision"].as_u64()==Some(editor.input_revision.get()) && value["markdown"].as_str()==Some(editor.expected.borrow().as_str())){
@@ -1420,58 +1777,133 @@ pub fn release_all(ui: &Ui) {
 }
 pub(super) struct CloseFences {
     cancelled: Cell<bool>,
-    held: RefCell<Vec<(std::rc::Weak<RichEditor>,u64)>>,
+    held: RefCell<Vec<(std::rc::Weak<RichEditor>, u64)>>,
 }
 impl CloseFences {
-    pub(super) fn new()->Rc<Self>{Rc::new(Self{cancelled:Cell::new(false),held:RefCell::new(Vec::new())})}
-    pub(super) fn cancel(&self){
+    pub(super) fn new() -> Rc<Self> {
+        Rc::new(Self {
+            cancelled: Cell::new(false),
+            held: RefCell::new(Vec::new()),
+        })
+    }
+    pub(super) fn cancel(&self) {
         self.cancelled.set(true);
-        for (editor,operation) in self.held.borrow().iter(){
-            if let Some(editor)=editor.upgrade().filter(|editor|editor.operation.get()==*operation){editor.release();}
+        for (editor, operation) in self.held.borrow().iter() {
+            if let Some(editor) = editor
+                .upgrade()
+                .filter(|editor| editor.operation.get() == *operation)
+            {
+                editor.release();
+            }
         }
     }
 }
 pub(super) fn remember_save_fence(doc: &Document) -> Option<Rc<CloseFences>> {
     doc.line_endings.pending()?;
-    let editor = doc.rich.borrow().clone().filter(|editor| editor.active.get())?;
+    let editor = doc
+        .rich
+        .borrow()
+        .clone()
+        .filter(|editor| editor.active.get())?;
     let fences = CloseFences::new();
-    fences.held.borrow_mut().push((Rc::downgrade(&editor), editor.operation.get()));
+    fences
+        .held
+        .borrow_mut()
+        .push((Rc::downgrade(&editor), editor.operation.get()));
     Some(fences)
 }
-pub(super) fn hold_for_close(fences: Rc<CloseFences>, editor: Rc<RichEditor>, done: Box<dyn FnOnce(bool)>) {
-    if fences.cancelled.get() { done(false); return; }
-    fences.held.borrow_mut().push((Rc::downgrade(&editor), editor.operation.get().wrapping_add(1)));
-    editor.synchronize(true, Box::new(move |ok| {
-        if ok && !fences.cancelled.get() { done(true); }
-        else { fences.cancel(); done(false); }
-    }));
+pub(super) fn hold_for_close(
+    fences: Rc<CloseFences>,
+    editor: Rc<RichEditor>,
+    done: Box<dyn FnOnce(bool)>,
+) {
+    if fences.cancelled.get() {
+        done(false);
+        return;
+    }
+    fences.held.borrow_mut().push((
+        Rc::downgrade(&editor),
+        editor.operation.get().wrapping_add(1),
+    ));
+    editor.synchronize(
+        true,
+        Box::new(move |ok| {
+            if ok && !fences.cancelled.get() {
+                done(true);
+            } else {
+                fences.cancel();
+                done(false);
+            }
+        }),
+    );
 }
-pub(super) fn flush_close(ui:&Rc<Ui>,fences:Rc<CloseFences>,done:Completion){
-    let editors=Rc::new(ui.documents.borrow().iter().filter_map(|doc|doc.rich.borrow().clone()).filter(|editor|editor.active.get()).collect());
-    flush_close_at(editors,0,fences,done);
+pub(super) fn flush_close(ui: &Rc<Ui>, fences: Rc<CloseFences>, done: Completion) {
+    let editors = Rc::new(
+        ui.documents
+            .borrow()
+            .iter()
+            .filter_map(|doc| doc.rich.borrow().clone())
+            .filter(|editor| editor.active.get())
+            .collect(),
+    );
+    flush_close_at(editors, 0, fences, done);
 }
-fn flush_close_at(editors:Rc<Vec<Rc<RichEditor>>>,index:usize,fences:Rc<CloseFences>,done:Completion){
-    if fences.cancelled.get(){fences.cancel();done(false);return;}
-    let Some(editor)=editors.get(index).cloned()else{done(true);return;};
-    let run=move||{
-        if fences.cancelled.get(){fences.cancel();done(false);return;}
-        fences.held.borrow_mut().push((Rc::downgrade(&editor),editor.operation.get()+1));
-        editor.synchronize(true,Box::new(move|ok|{
-            if ok && !fences.cancelled.get(){flush_close_at(editors,index+1,fences,done);}else{fences.cancel();done(false);}
-        }));
+fn flush_close_at(
+    editors: Rc<Vec<Rc<RichEditor>>>,
+    index: usize,
+    fences: Rc<CloseFences>,
+    done: Completion,
+) {
+    if fences.cancelled.get() {
+        fences.cancel();
+        done(false);
+        return;
+    }
+    let Some(editor) = editors.get(index).cloned() else {
+        done(true);
+        return;
+    };
+    let run = move || {
+        if fences.cancelled.get() {
+            fences.cancel();
+            done(false);
+            return;
+        }
+        fences
+            .held
+            .borrow_mut()
+            .push((Rc::downgrade(&editor), editor.operation.get() + 1));
+        editor.synchronize(
+            true,
+            Box::new(move |ok| {
+                if ok && !fences.cancelled.get() {
+                    flush_close_at(editors, index + 1, fences, done);
+                } else {
+                    fences.cancel();
+                    done(false);
+                }
+            }),
+        );
     };
     #[cfg(debug_assertions)]
-    if let Ok(value)=std::env::var("FASTRA_QUIT_TEST_DELAY_RICH_MS"){
-        assert_eq!(std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(),Ok("1"));
-        let millis:u64=value.parse().unwrap();assert!(millis<=3000);
-        glib::timeout_add_local_once(Duration::from_millis(millis),run);return;
+    if let Ok(value) = std::env::var("FASTRA_QUIT_TEST_DELAY_RICH_MS") {
+        assert_eq!(std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(), Ok("1"));
+        let millis: u64 = value.parse().unwrap();
+        assert!(millis <= 3000);
+        glib::timeout_add_local_once(Duration::from_millis(millis), run);
+        return;
     }
     run();
 }
 pub(super) fn flush_documents_owned(documents: &[Rc<Document>], done: Completion) {
     let mut editors = Vec::new();
     for document in documents {
-        if let Some(editor) = document.rich.borrow().clone().filter(|editor| editor.active.get()) {
+        if let Some(editor) = document
+            .rich
+            .borrow()
+            .clone()
+            .filter(|editor| editor.active.get())
+        {
             if !editors.iter().any(|old| Rc::ptr_eq(old, &editor)) {
                 editors.push(editor);
             }
@@ -1479,10 +1911,16 @@ pub(super) fn flush_documents_owned(documents: &[Rc<Document>], done: Completion
     }
     let editors = Rc::new(editors);
     let held = editors.clone();
-    synchronize_all(editors, 0, Box::new(move |ok| {
-        done(ok);
-        for editor in held.iter() { editor.release(); }
-    }));
+    synchronize_all(
+        editors,
+        0,
+        Box::new(move |ok| {
+            done(ok);
+            for editor in held.iter() {
+                editor.release();
+            }
+        }),
+    );
 }
 
 pub fn flush_all_owned(ui: &Rc<Ui>, hold: bool, done: Box<dyn FnOnce(bool)>) {
@@ -1508,7 +1946,7 @@ pub fn flush_all_owned(ui: &Rc<Ui>, hold: bool, done: Box<dyn FnOnce(bool)>) {
     );
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 fn capture(
     window: &gtk::ApplicationWindow,
     name: &str,
@@ -1567,6 +2005,18 @@ fn capture(
     true
 }
 
+#[cfg(all(debug_assertions, windows))]
+fn capture(
+    _window: &gtk::ApplicationWindow,
+    _name: &str,
+    _state: &RefCell<Option<mpsc::Receiver<bool>>>,
+) -> bool {
+    if std::env::var_os("FASTRA_RICH_SCREENSHOTS").is_some() {
+        gui_test::skip_x11();
+    }
+    true
+}
+
 fn mode_toggle(doc: &Document, _lang: Language) -> gtk::CheckButton {
     doc.rich_toggle
         .borrow()
@@ -1575,19 +2025,72 @@ fn mode_toggle(doc: &Document, _lang: Language) -> gtk::CheckButton {
 }
 #[cfg(debug_assertions)]
 pub fn run_selftest(ui: Rc<Ui>) {
-    if std::env::var_os("FASTRA_RICH_TABLE_SELFTEST").is_some() { table_tools::gui_test::run(ui); return; }
-    if std::env::var_os("FASTRA_RICH_CODE_SELFTEST").is_some() { code_gui_test::run(ui); return; }
-    if std::env::var_os("FASTRA_RICH_FORMATTING_SELFTEST").is_some() {formatting_test::run(ui);return;}
-    if std::env::var_os("FASTRA_RICH_FIND_SELFTEST").is_some() { find::selftest::run(ui); return; }
-    if std::env::var_os("FASTRA_AUTOLINK_SELFTEST").is_some() { autolink_gui_test::run(ui); return; }
-    if std::env::var_os("FASTRA_RICH_MATH_SELFTEST").is_some() { math_gui_test::run(ui); return; }
-    if std::env::var_os("FASTRA_RICH_BLANK_CLIPBOARD_SELFTEST").is_some() { blank_lines_clipboard_gui_test::run(ui); return; }
-    if std::env::var_os("FASTRA_RICH_BLANK_LINES_SELFTEST").is_some() { blank_lines_gui_test::run(ui); return; }
-    if std::env::var_os("FASTRA_RICH_IMAGE_WATCH_SELFTEST").is_some() { image_watch_gui_test::run(ui);return; }
-    if std::env::var_os("FASTRA_RTF_REAL_IMPORT").is_some() { crate::import_view::start_rtf_test(ui); return; }
-    if std::env::var_os("FASTRA_RICH_ASSET_SELFTEST").is_some() { asset_gui::run(ui); return; }
-    if std::env::var_os("FASTRA_RICH_OUTLINE_SELFTEST").is_some() { navigation::run_selftest(ui);return; }
-    if std::env::var_os("FASTRA_RICH_CLIPBOARD_SELFTEST").is_some() { gui_test::run(ui);return; }
+    #[cfg(windows)]
+    if [
+        "FASTRA_RICH_MATH_SELFTEST",
+        "FASTRA_RICH_IMAGE_WATCH_SELFTEST",
+        "FASTRA_RICH_ASSET_SELFTEST",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some())
+    {
+        gui_test::skip_x11();
+    }
+    if std::env::var_os("FASTRA_RICH_TABLE_SELFTEST").is_some() {
+        table_tools::gui_test::run(ui);
+        return;
+    }
+    if std::env::var_os("FASTRA_RICH_CODE_SELFTEST").is_some() {
+        code_gui_test::run(ui);
+        return;
+    }
+    if std::env::var_os("FASTRA_RICH_FORMATTING_SELFTEST").is_some() {
+        formatting_test::run(ui);
+        return;
+    }
+    if std::env::var_os("FASTRA_RICH_FIND_SELFTEST").is_some() {
+        find::selftest::run(ui);
+        return;
+    }
+    if std::env::var_os("FASTRA_AUTOLINK_SELFTEST").is_some() {
+        autolink_gui_test::run(ui);
+        return;
+    }
+    #[cfg(unix)]
+    if std::env::var_os("FASTRA_RICH_MATH_SELFTEST").is_some() {
+        math_gui_test::run(ui);
+        return;
+    }
+    if std::env::var_os("FASTRA_RICH_BLANK_CLIPBOARD_SELFTEST").is_some() {
+        blank_lines_clipboard_gui_test::run(ui);
+        return;
+    }
+    if std::env::var_os("FASTRA_RICH_BLANK_LINES_SELFTEST").is_some() {
+        blank_lines_gui_test::run(ui);
+        return;
+    }
+    #[cfg(unix)]
+    if std::env::var_os("FASTRA_RICH_IMAGE_WATCH_SELFTEST").is_some() {
+        image_watch_gui_test::run(ui);
+        return;
+    }
+    if std::env::var_os("FASTRA_RTF_REAL_IMPORT").is_some() {
+        crate::import_view::start_rtf_test(ui);
+        return;
+    }
+    #[cfg(unix)]
+    if std::env::var_os("FASTRA_RICH_ASSET_SELFTEST").is_some() {
+        asset_gui::run(ui);
+        return;
+    }
+    if std::env::var_os("FASTRA_RICH_OUTLINE_SELFTEST").is_some() {
+        navigation::run_selftest(ui);
+        return;
+    }
+    if std::env::var_os("FASTRA_RICH_CLIPBOARD_SELFTEST").is_some() {
+        gui_test::run(ui);
+        return;
+    }
     assert_eq!(std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(), Ok("1"));
     ui.window.set_default_size(
         std::env::var("FASTRA_RICH_WIDTH")
@@ -1786,16 +2289,28 @@ pub fn run_selftest(ui: Rc<Ui>) {
                 let Some(result) = response.borrow_mut().take() else {
                     return glib::ControlFlow::Continue;
                 };
-                assert!(result["javascriptError"].is_null(),
-                    "JavaScript bei Mausauswahl: {}", result["javascriptError"]);
+                assert!(
+                    result["javascriptError"].is_null(),
+                    "JavaScript bei Mausauswahl: {}",
+                    result["javascriptError"]
+                );
                 let partial = result["partial"].as_str().unwrap_or("");
                 let ext_up = result["extUp"].as_str().unwrap_or("");
                 let shrunk = result["shrunk"].as_str().unwrap_or("");
                 let rev_right = result["revRight"].as_str().unwrap_or("");
-                assert!(partial.contains("Alpha") && !partial.contains("Beta"), "partial={partial:?}");
+                assert!(
+                    partial.contains("Alpha") && !partial.contains("Beta"),
+                    "partial={partial:?}"
+                );
                 assert!(ext_up.contains("Rich gate"), "ext_up={ext_up:?}");
-                assert!(!shrunk.contains("Rich gate") && shrunk.contains("Alpha"), "shrunk={shrunk:?}");
-                assert!(!rev_right.contains("Rich gate") && rev_right.contains("first"), "rev_right={rev_right:?}");
+                assert!(
+                    !shrunk.contains("Rich gate") && shrunk.contains("Alpha"),
+                    "shrunk={shrunk:?}"
+                );
+                assert!(
+                    !rev_right.contains("Rich gate") && rev_right.contains("first"),
+                    "rev_right={rev_right:?}"
+                );
                 println!("PASS Rich roundtrip: real WebKit formatting/undo/redo/table/NBSP/Unicode, drag-selection inside and outside viewport, BOM/protected source preservation, Save synchronization, pending mode switch held, stale mode ignored; closing through synchronized clean-window path");
                 ui.window.close();
                 stage.set(9);
@@ -1843,7 +2358,11 @@ pub fn run_selftest(ui: Rc<Ui>) {
     });
 }
 
-impl Drop for RichEditor {fn drop(&mut self){self.image_cancel.cancel();}}
+impl Drop for RichEditor {
+    fn drop(&mut self) {
+        self.image_cancel.cancel();
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1855,8 +2374,14 @@ mod tests {
             let source = format!("{prefix}  + Parent\r\n\r\n    7) Nested\r\n\r\n>  * Quoted\r\n");
             let rendered = page(&source, "list-markers", false, false).unwrap();
             let blocks = rendered.configuration["blocks"].as_array().unwrap();
-            let bullets = blocks.iter().flat_map(|b| b["bulletMarkers"].as_array().into_iter().flatten()).collect::<Vec<_>>();
-            let ordered = blocks.iter().flat_map(|b| b["orderedDelimiters"].as_array().into_iter().flatten()).collect::<Vec<_>>();
+            let bullets = blocks
+                .iter()
+                .flat_map(|b| b["bulletMarkers"].as_array().into_iter().flatten())
+                .collect::<Vec<_>>();
+            let ordered = blocks
+                .iter()
+                .flat_map(|b| b["orderedDelimiters"].as_array().into_iter().flatten())
+                .collect::<Vec<_>>();
             assert_eq!(bullets, vec![&json!("+"), &json!("*")]);
             assert_eq!(ordered, vec![&json!(")")]);
         }
@@ -1870,9 +2395,14 @@ mod tests {
                     .replace('\n', ending);
                 let rendered = page(&source, "markers", false, false).unwrap();
                 let blocks = rendered.configuration["blocks"].as_array().unwrap();
-                let list = blocks.iter().find(|block| {
-                    block["source"].as_str().is_some_and(|text| text.starts_with("+ Äußerer Punkt"))
-                }).unwrap();
+                let list = blocks
+                    .iter()
+                    .find(|block| {
+                        block["source"]
+                            .as_str()
+                            .is_some_and(|text| text.starts_with("+ Äußerer Punkt"))
+                    })
+                    .unwrap();
                 assert_eq!(list["bulletMarkers"], json!(["+", "*"]));
             }
         }
@@ -1881,15 +2411,21 @@ mod tests {
     #[test]
     fn repeated_images_receive_one_source_attribute_in_both_parsers() {
         let directory = tempfile::tempdir().unwrap();
-        std::fs::write(directory.path().join("pic.png"), include_bytes!("../tests/fixtures/pixel-1.png")).unwrap();
+        std::fs::write(
+            directory.path().join("pic.png"),
+            include_bytes!("../tests/fixtures/pixel-1.png"),
+        )
+        .unwrap();
         for prefix in ["", "Math $x$\n\n"] {
             let source = format!("{prefix}![one](pic.png) ![two](pic.png)\n\n| Header |\n| --- |\n| ![three](pic.png) |\n");
             let filename = directory.path().join("image.md");
             let sources = images::Sources::collect(&source, Some(&filename), "repeated").unwrap();
             let rendered = page_images(&source, "repeated", false, false, Some(&sources)).unwrap();
-            let tags: Vec<_> = rendered.fragment.match_indices("<img ").map(|(start, _)| {
-                rendered.fragment[start..].split_once('>').unwrap().0
-            }).collect();
+            let tags: Vec<_> = rendered
+                .fragment
+                .match_indices("<img ")
+                .map(|(start, _)| rendered.fragment[start..].split_once('>').unwrap().0)
+                .collect();
             assert_eq!(tags.len(), 3);
             for tag in tags {
                 assert_eq!(tag.matches("data-md-src=\"pic.png\"").count(), 1, "{tag}");
@@ -1898,47 +2434,97 @@ mod tests {
     }
 
     fn check_global_reference_destinations(prefix: &str) {
-        let directory=tempfile::tempdir().unwrap();
-        std::fs::write(directory.path().join("pic.png"), include_bytes!("../tests/fixtures/pixel-1.png")).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join("pic.png"),
+            include_bytes!("../tests/fixtures/pixel-1.png"),
+        )
+        .unwrap();
         let source=format!("See [link][r] {prefix}![picture][p]\n  \nAfter\n\n[r]: https://example.invalid/\n[p]: pic.png\n");
-        let sources=images::Sources::collect(&source,Some(&directory.path().join("refs.md")),"refs").unwrap();
+        let sources =
+            images::Sources::collect(&source, Some(&directory.path().join("refs.md")), "refs")
+                .unwrap();
         assert!(sources.0.contains_key("pic.png"));
-        let rendered=page_images(&source,"refs",false,false,Some(&sources)).unwrap();
-        assert!(rendered.fragment.contains("href=\"https://example.invalid/\""),"{}",rendered.fragment);
-        assert!(rendered.fragment.contains("data-md-src=\"pic.png\""),"{}",rendered.fragment);
-        assert_eq!(rendered.fragment.matches(visible_blank_lines::CLASS).count(),1);
-        assert_eq!(rendered.configuration["blocks"].as_array().unwrap().iter().map(|block|block["source"].as_str().unwrap()).collect::<String>(),source);
+        let rendered = page_images(&source, "refs", false, false, Some(&sources)).unwrap();
+        assert!(
+            rendered
+                .fragment
+                .contains("href=\"https://example.invalid/\""),
+            "{}",
+            rendered.fragment
+        );
+        assert!(
+            rendered.fragment.contains("data-md-src=\"pic.png\""),
+            "{}",
+            rendered.fragment
+        );
+        assert_eq!(
+            rendered
+                .fragment
+                .matches(visible_blank_lines::CLASS)
+                .count(),
+            1
+        );
+        assert_eq!(
+            rendered.configuration["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|block| block["source"].as_str().unwrap())
+                .collect::<String>(),
+            source
+        );
     }
     #[test]
     fn cr_parser_view_preserves_every_rich_source_block_and_global_references() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("pic.png"), include_bytes!("../tests/fixtures/pixel-1.png")).unwrap();
+        std::fs::write(
+            dir.path().join("pic.png"),
+            include_bytes!("../tests/fixtures/pixel-1.png"),
+        )
+        .unwrap();
         let lf = "雪🙂\n\n```md\n# code\n![fake](missing.png)\n==literal==\n```\n\n~~~text\nsecond\n~~~\n\n```\nthird\n```\n\n$$\na+b\n  \n# formula heading\n![math](missing.png)\n$$\n\n  \n# Real\n\n==Marked== [link][r] ![picture][p]\n\n[r]: https://example.invalid/\n[p]: pic.png\n";
         for eol in ["\n", "\r\n", "\r"] {
             let source = lf.replace('\n', eol);
-            let sources = images::Sources::collect(&source, Some(&dir.path().join("source.md")), "cr-map").unwrap();
-            assert_eq!(sources.0.len(),1);
+            let sources =
+                images::Sources::collect(&source, Some(&dir.path().join("source.md")), "cr-map")
+                    .unwrap();
+            assert_eq!(sources.0.len(), 1);
             let page = page_images(&source, "cr-map", false, false, Some(&sources)).unwrap();
-            let reconstructed = page.configuration["blocks"].as_array().unwrap().iter().map(|b|b["source"].as_str().unwrap()).collect::<String>();
-            assert_eq!(reconstructed,source);
+            let reconstructed = page.configuration["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b["source"].as_str().unwrap())
+                .collect::<String>();
+            assert_eq!(reconstructed, source);
             assert!(page.fragment.contains("data-md-src=\"pic.png\""));
             assert!(page.fragment.contains("href=\"https://example.invalid/\""));
             assert!(page.fragment.contains("<mark>Marked</mark>"));
-            assert_eq!(page.fragment.matches(visible_blank_lines::CLASS).count(),1);
-            let opaque = page.configuration["opaqueSources"].as_object().unwrap().values().map(|v|v.as_str().unwrap()).collect::<Vec<_>>();
+            assert_eq!(page.fragment.matches(visible_blank_lines::CLASS).count(), 1);
+            let opaque = page.configuration["opaqueSources"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|v| v.as_str().unwrap())
+                .collect::<Vec<_>>();
             assert_eq!(page.fragment.matches("<pre><code").count(), 3);
             assert!(page.fragment.contains("==literal=="));
             assert!(!page.fragment.contains("<mark>literal</mark>"));
-            assert!(!opaque.iter().any(|text|text.contains("==literal==")));
-            assert!(opaque.iter().any(|text|text.contains("# formula heading")));
+            assert!(!opaque.iter().any(|text| text.contains("==literal==")));
+            assert!(opaque.iter().any(|text| text.contains("# formula heading")));
             assert!(page.html.contains("katex.js"));
             assert!(page.fragment.contains("data-tex=\""));
         }
     }
     #[test]
-    fn visible_blank_global_reference_destinations() { check_global_reference_destinations(""); }
+    fn visible_blank_global_reference_destinations() {
+        check_global_reference_destinations("");
+    }
     #[test]
-    fn visible_blank_marked_global_reference_destinations() { check_global_reference_destinations("==Marked== "); }
+    fn visible_blank_marked_global_reference_destinations() {
+        check_global_reference_destinations("==Marked== ");
+    }
     #[test]
     fn visible_blank_rich_math_gap_matches_mac_blank_assertions() {
         let source="| A | B |\n| - | - |\n| 1 | 2 |\n  \n![Bild](bild.png)\n  \n$$\nx + y\n  \nz\n$$\n  \nEnde";
@@ -2024,12 +2610,16 @@ mod tests {
             rendered.fragment
         );
         assert!(
-            rendered.fragment.contains("<a href=\"https://example.invalid/b\">b</a>"),
+            rendered
+                .fragment
+                .contains("<a href=\"https://example.invalid/b\">b</a>"),
             "{}",
             rendered.fragment
         );
         assert!(
-            rendered.fragment.contains("<a href=\"https://example.invalid/r\" title=\"Ref Title\">ref</a>"),
+            rendered
+                .fragment
+                .contains("<a href=\"https://example.invalid/r\" title=\"Ref Title\">ref</a>"),
             "{}",
             rendered.fragment
         );
@@ -2065,14 +2655,26 @@ mod tests {
     }
     #[test]
     fn clipboard_fragments_have_fresh_atom_names_and_no_foreign_block_ids() {
-        let first=page("==Marked== and **Bold&nbsp;**\n\n<script>first()</script>\n","first",false,false).unwrap();
-        let second=page("Other\n\n<script>second()</script>\n","second",false,false).unwrap();
+        let first = page(
+            "==Marked== and **Bold&nbsp;**\n\n<script>first()</script>\n",
+            "first",
+            false,
+            false,
+        )
+        .unwrap();
+        let second = page(
+            "Other\n\n<script>second()</script>\n",
+            "second",
+            false,
+            false,
+        )
+        .unwrap();
         assert!(first.html.contains("<mark>Marked</mark>"));
         assert!(first.fragment.contains("<mark>Marked</mark>"));
         assert!(!first.fragment.contains("data-md-block"));
-        let first_keys=first.configuration["opaqueSources"].as_object().unwrap();
-        let second_keys=second.configuration["opaqueSources"].as_object().unwrap();
-        assert!(first_keys.keys().all(|key|!second_keys.contains_key(key)));
+        let first_keys = first.configuration["opaqueSources"].as_object().unwrap();
+        let second_keys = second.configuration["opaqueSources"].as_object().unwrap();
+        assert!(first_keys.keys().all(|key| !second_keys.contains_key(key)));
     }
     #[test]
     fn mirrored_edits_use_minimal_unicode_boundaries() {
@@ -2083,7 +2685,10 @@ mod tests {
             ("α", "αβ", 2, 0),
             ("same", "same", 4, 0),
         ] {
-            assert_eq!(crate::text_change::unchanged_edges(old, new), (prefix, suffix));
+            assert_eq!(
+                crate::text_change::unchanged_edges(old, new),
+                (prefix, suffix)
+            );
             let mut rebuilt = old[..prefix].to_owned();
             rebuilt.push_str(&new[prefix..new.len() - suffix]);
             rebuilt.push_str(&old[old.len() - suffix..]);
@@ -2109,29 +2714,54 @@ mod tests {
     }
 }
 
-pub(super) fn raster_extension(path: &std::path::Path) -> Option<&'static str> { images::extension(path) }
+pub(super) fn raster_extension(path: &std::path::Path) -> Option<&'static str> {
+    images::extension(path)
+}
 
 pub(super) mod save_as;
 
-pub(super) fn relocation_safe_inline(raw:&str)->bool { safe_inline(raw) }
+pub(super) fn relocation_safe_inline(raw: &str) -> bool {
+    safe_inline(raw)
+}
 
-#[cfg(test)] mod autolink_tests;
+#[cfg(test)]
+mod autolink_tests;
 #[cfg(test)]
 mod latency_probe {
     use super::*;
     #[test]
     #[ignore]
     fn measure_rich_page_latency() {
-        for (name,source) in [
-            ("small-plain","# Title\n\nA paragraph with Unicode 雪🙂.\n\nTail\n".to_owned()),
-            ("plain-100k","ordinary text 雪🙂 ".repeat(5000)),
-            ("plain-1m","ordinary text 雪🙂 ".repeat(50000)),
-            ("small-links","https://example.com/ www.example.com a@example.com\n\nTail\n".to_owned()),
-            ("small-math","Before $x$ after\n\nhttps://example.com/$x$\n\nTail\n".to_owned()),
+        for (name, source) in [
+            (
+                "small-plain",
+                "# Title\n\nA paragraph with Unicode 雪🙂.\n\nTail\n".to_owned(),
+            ),
+            ("plain-100k", "ordinary text 雪🙂 ".repeat(5000)),
+            ("plain-1m", "ordinary text 雪🙂 ".repeat(50000)),
+            (
+                "small-links",
+                "https://example.com/ www.example.com a@example.com\n\nTail\n".to_owned(),
+            ),
+            (
+                "small-math",
+                "Before $x$ after\n\nhttps://example.com/$x$\n\nTail\n".to_owned(),
+            ),
         ] {
-            let _=page(&source,"warm",false,false).unwrap();let mut samples=Vec::new();
-            for _ in 0..11{let start=std::time::Instant::now();std::hint::black_box(page(&source,"measure",false,false).unwrap());samples.push(start.elapsed().as_micros());}
-            samples.sort_unstable();println!("LATENCY {name} bytes={} median_us={} max_us={}",source.len(),samples[5],samples[10]);
+            let _ = page(&source, "warm", false, false).unwrap();
+            let mut samples = Vec::new();
+            for _ in 0..11 {
+                let start = std::time::Instant::now();
+                std::hint::black_box(page(&source, "measure", false, false).unwrap());
+                samples.push(start.elapsed().as_micros());
+            }
+            samples.sort_unstable();
+            println!(
+                "LATENCY {name} bytes={} median_us={} max_us={}",
+                source.len(),
+                samples[5],
+                samples[10]
+            );
         }
     }
 }

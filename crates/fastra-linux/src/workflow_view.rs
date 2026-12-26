@@ -225,9 +225,11 @@ fn config_path() -> Result<PathBuf, Error> {
             return Ok(path);
         }
     }
-    let path = std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".config"))
-        .filter(|path| path.is_absolute());
+    #[cfg(unix)]
+    let path = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"));
+    #[cfg(windows)]
+    let path = std::env::var_os("APPDATA").map(|root| PathBuf::from(root).join("Fastra"));
+    let path = path.filter(|path| path.is_absolute());
     path.ok_or_else(|| Error::Invalid("config directory".into()))
 }
 #[derive(Clone)]
@@ -1311,6 +1313,7 @@ pub fn run_selftest(ui: Rc<Ui>) {
         return;
     }
     if std::env::var_os("FASTRA_WORKFLOW_TABS_SELFTEST").is_some() {
+        #[cfg(unix)]
         workflow_tabs::selftest(ui);
     } else {
         selftest::run(ui);
@@ -1352,9 +1355,9 @@ pub fn prevent_close(ui: &Ui) -> bool {
 
 mod display;
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod titlecase_selftest;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub fn run_titlecase_selftest(ui: Rc<Ui>) {
     titlecase_selftest::run(ui);
 }

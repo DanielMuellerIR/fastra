@@ -143,16 +143,16 @@ fn network_environment() -> fastra_process::Environment {
             ("GIT_TERMINAL_PROMPT", "0"),
             ("GIT_NO_LAZY_FETCH", "1"),
             ("GIT_ALLOW_PROTOCOL", "file:ssh:https:http:git"),
-            ("GIT_ASKPASS", "/usr/bin/false"),
-            ("SSH_ASKPASS", "/usr/bin/false"),
+            ("GIT_ASKPASS", DISABLED_PROGRAM),
+            ("SSH_ASKPASS", DISABLED_PROGRAM),
             ("SSH_ASKPASS_REQUIRE", "never"),
             (
                 "GIT_SSH_COMMAND",
                 "ssh -oBatchMode=yes -oStrictHostKeyChecking=yes",
             ),
-            ("GIT_EDITOR", "/usr/bin/false"),
+            ("GIT_EDITOR", DISABLED_PROGRAM),
             ("GIT_NO_REPLACE_OBJECTS", "1"),
-            ("GIT_GRAFT_FILE", "/dev/null"),
+            ("GIT_GRAFT_FILE", NULL_DEVICE),
         ]
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))
@@ -190,7 +190,7 @@ fn bound_call(
             format!("remote.{remote}.pushurl").into(),
             sentinel.clone().into(),
         ),
-        (OsString::from_vec(url_key), sentinel.into()),
+        (git_arg(url_key)?, sentinel.into()),
     ];
     env.set
         .push(("GIT_CONFIG_COUNT".into(), entries.len().to_string().into()));
@@ -223,6 +223,7 @@ fn bound_call(
             a.clone()
         }
     }));
+    finish_command(&mut all, &mut env);
     let out = fastra_process::run_with_stderr(
         &repo.git.executable,
         &repo.root,
@@ -257,7 +258,7 @@ impl Repository {
             &all,
             policy,
             cancel,
-            &[("GIT_GRAFT_FILE".into(), "/dev/null".into())],
+            &[("GIT_GRAFT_FILE".into(), NULL_DEVICE.into())],
         )
     }
     pub fn push_target(
@@ -282,7 +283,7 @@ impl Repository {
                 "--push".into(),
                 "--all".into(),
                 "--".into(),
-                OsString::from_vec(remote.to_vec()),
+                git_arg(remote.to_vec())?,
             ],
             budget.policy()?,
             cancel,
@@ -430,7 +431,7 @@ impl Repository {
             "--refs".into(),
             "--".into(),
             "@BOUND_REMOTE@".into(),
-            OsString::from_vec(remote_ref.clone()),
+            git_arg(remote_ref.clone())?,
         ];
         let remote_oid = match bound_call(self, target, &args, &budget, cancel, observer) {
             Err(Error::GitFailed(out)) if out.exit_code == Some(2) && out.stdout.is_empty() => None,
@@ -472,7 +473,7 @@ impl Repository {
                     "--no-auto-maintenance".into(),
                     "--".into(),
                     "@BOUND_REMOTE@".into(),
-                    OsString::from_vec(old.clone()),
+                    git_arg(old.clone())?,
                 ],
                 &budget,
                 cancel,
@@ -524,11 +525,11 @@ impl Repository {
         .into_iter()
         .map(Into::into)
         .collect();
-        args.push(OsString::from_vec(source_oid.clone()));
+        args.push(git_arg(source_oid.clone())?);
         if let Some(old) = &remote_oid {
             let mut arg = vec![b'^'];
             arg.extend_from_slice(old);
-            args.push(OsString::from_vec(arg));
+            args.push(git_arg(arg)?);
         }
         args.push("--".into());
         let commits = self.push_read(&args, budget.policy()?, cancel)?;
@@ -549,8 +550,8 @@ impl Repository {
                     "--format=%H %s".into(),
                     "--no-color".into(),
                     "--no-decorate".into(),
-                    OsString::from_vec(old.clone()),
-                    OsString::from_vec([b"^".as_slice(), source_oid.as_slice()].concat()),
+                    git_arg(old.clone())?,
+                    git_arg([b"^".as_slice(), source_oid.as_slice()].concat())?,
                     "--".into(),
                 ],
                 budget.policy()?,
@@ -622,7 +623,7 @@ impl PushPreview {
             .as_ref()
             .filter(|_| !self.force_with_lease())
         {
-            let extra = [("GIT_GRAFT_FILE".into(), "/dev/null".into())];
+            let extra = [("GIT_GRAFT_FILE".into(), NULL_DEVICE.into())];
             repo.git.checked_env(
                 &repo.root,
                 &[
@@ -631,8 +632,8 @@ impl PushPreview {
                     "--no-replace-objects".into(),
                     "merge-base".into(),
                     "--is-ancestor".into(),
-                    OsString::from_vec(old.clone()),
-                    OsString::from_vec(self.source_oid.clone()),
+                    git_arg(old.clone())?,
+                    git_arg(self.source_oid.clone())?,
                 ],
                 budget.policy()?,
                 cancel,
@@ -656,10 +657,10 @@ impl PushPreview {
                 "--progress".into(),
                 "--no-follow-tags".into(),
                 "--recurse-submodules=no".into(),
-                OsString::from_vec(lease),
+                git_arg(lease)?,
                 "--".into(),
                 "@BOUND_REMOTE@".into(),
-                OsString::from_vec(refspec),
+                git_arg(refspec)?,
             ],
             &budget,
             cancel,
@@ -667,5 +668,5 @@ impl PushPreview {
         )
     }
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

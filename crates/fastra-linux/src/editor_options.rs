@@ -1,28 +1,28 @@
 use super::{Document, Ui};
 use gtk::{glib, prelude::*};
-use sourceview5::{SpaceLocationFlags, SpaceTypeFlags, prelude::*};
+use sourceview5::{prelude::*, SpaceLocationFlags, SpaceTypeFlags};
 use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     rc::{Rc, Weak},
 };
-pub(super) mod font;
-mod font_selection;
-pub(crate) mod printing;
-pub(crate) mod startup;
-pub(super) mod reading_font;
-pub(super) mod markdown_preview;
-pub(super) mod markdown_mode;
-pub(super) mod rich_table_tools;
 pub(super) mod appearance;
-pub(super) mod zoom;
-pub(super) mod settings_form;
-mod page_guide;
-mod profile;
-mod store;
-mod soft_wrap;
 #[cfg(debug_assertions)]
 pub(crate) mod async_gui_test;
+pub(super) mod font;
+mod font_selection;
+pub(super) mod markdown_mode;
+pub(super) mod markdown_preview;
+mod page_guide;
+pub(crate) mod printing;
+mod profile;
+pub(super) mod reading_font;
+pub(super) mod rich_table_tools;
+pub(super) mod settings_form;
+mod soft_wrap;
+pub(crate) mod startup;
+mod store;
+pub(super) mod zoom;
 
 type LanguageWidget = (glib::WeakRef<gtk::DropDown>, Vec<Option<String>>);
 struct DialogSelection {
@@ -85,9 +85,7 @@ pub(super) fn comparison_attached(doc: &Document) {
     }
 }
 fn config_root() -> Result<PathBuf, String> {
-    let root = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    let root = crate::platform::base("XDG_CONFIG_HOME", ".config")
         .ok_or("No configuration directory available")?;
     if !root.is_absolute() {
         return Err("Configuration directory must be absolute".into());
@@ -108,7 +106,9 @@ pub(super) fn install(
         generation: Cell::new(0),
         numbers: Cell::new(true),
         show_invisibles: Cell::new(false),
-        invisible_types: Cell::new(SpaceTypeFlags::SPACE | SpaceTypeFlags::TAB | SpaceTypeFlags::NEWLINE),
+        invisible_types: Cell::new(
+            SpaceTypeFlags::SPACE | SpaceTypeFlags::TAB | SpaceTypeFlags::NEWLINE,
+        ),
         guide_controls: page_guide::Controls::default(),
         soft_wrap: soft_wrap::State::default(),
         source_pane: Cell::new(0),
@@ -138,7 +138,10 @@ pub(super) fn install(
     button.connect_clicked(move |button| {
         // Den Menü-Grab vor dem neuen Fenster lösen; sonst verschluckt das
         // noch offene Popover dessen ersten Klick.
-        if let Some(popover) = button.ancestor(gtk::Popover::static_type()).and_downcast::<gtk::Popover>() {
+        if let Some(popover) = button
+            .ancestor(gtk::Popover::static_type())
+            .and_downcast::<gtk::Popover>()
+        {
             popover.popdown();
         }
         if let Some(state) = weak.upgrade() {
@@ -280,48 +283,60 @@ impl Options {
                 });
             }
         }
-        for view in self.views.iter().filter_map(|v|v.upgrade()) {
-        let weak = Rc::downgrade(self);
-        view.buffer().connect_mark_set(move |buffer, _, mark| {
-            if !matches!(mark.name().as_deref(), Some("insert" | "selection_bound")) {
-                return;
-            }
-            let Some(state) = weak.upgrade() else {
-                return;
-            };
-            if state.dialog_selection.borrow().as_ref().is_some_and(|snapshot| snapshot.buffer.upgrade().is_none_or(|b|b.upcast_ref::<gtk::TextBuffer>()!=buffer)) {return;}
-            let keep = {
-                let held = state.dialog_selection.borrow();
-                held.as_ref().is_some_and(|snapshot| {
-                    let head = buffer.cursor_position();
-                    let anchor = buffer.iter_at_mark(&buffer.selection_bound()).offset();
-                    let saved_head = buffer.iter_at_mark(&snapshot.head).offset();
-                    let saved_anchor = buffer.iter_at_mark(&snapshot.anchor).offset();
-                    let dialog_active = state
-                        .window
-                        .borrow()
-                        .as_ref()
-                        .and_then(|w| w.upgrade())
-                        .is_some_and(|w| w.is_active());
-                    // Gtk-PRIMARY darf beim Editieren im Dialog nur den Auswahlanker einklappen.
-                    mark.name().as_deref() != Some("insert")
-                        && head == saved_head
-                        && (anchor == saved_anchor || anchor == head && dialog_active)
-                })
-            };
-            #[cfg(debug_assertions)]
-            if std::env::var_os("FASTRA_OPTIONS_FOCUS_SELFTEST").is_some() {
-                eprintln!(
-                    "OPTIONS source mark {:?} head={} anchor={} keep={keep}",
-                    mark.name(),
-                    buffer.cursor_position(),
-                    buffer.iter_at_mark(&buffer.selection_bound()).offset()
-                );
-            }
-            if !keep {
-                state.cancel_dialog_selection();
-            }
-        });
+        for view in self.views.iter().filter_map(|v| v.upgrade()) {
+            let weak = Rc::downgrade(self);
+            view.buffer().connect_mark_set(move |buffer, _, mark| {
+                if !matches!(mark.name().as_deref(), Some("insert" | "selection_bound")) {
+                    return;
+                }
+                let Some(state) = weak.upgrade() else {
+                    return;
+                };
+                if state
+                    .dialog_selection
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|snapshot| {
+                        snapshot
+                            .buffer
+                            .upgrade()
+                            .is_none_or(|b| b.upcast_ref::<gtk::TextBuffer>() != buffer)
+                    })
+                {
+                    return;
+                }
+                let keep = {
+                    let held = state.dialog_selection.borrow();
+                    held.as_ref().is_some_and(|snapshot| {
+                        let head = buffer.cursor_position();
+                        let anchor = buffer.iter_at_mark(&buffer.selection_bound()).offset();
+                        let saved_head = buffer.iter_at_mark(&snapshot.head).offset();
+                        let saved_anchor = buffer.iter_at_mark(&snapshot.anchor).offset();
+                        let dialog_active = state
+                            .window
+                            .borrow()
+                            .as_ref()
+                            .and_then(|w| w.upgrade())
+                            .is_some_and(|w| w.is_active());
+                        // Gtk-PRIMARY darf beim Editieren im Dialog nur den Auswahlanker einklappen.
+                        mark.name().as_deref() != Some("insert")
+                            && head == saved_head
+                            && (anchor == saved_anchor || anchor == head && dialog_active)
+                    })
+                };
+                #[cfg(debug_assertions)]
+                if std::env::var_os("FASTRA_OPTIONS_FOCUS_SELFTEST").is_some() {
+                    eprintln!(
+                        "OPTIONS source mark {:?} head={} anchor={} keep={keep}",
+                        mark.name(),
+                        buffer.cursor_position(),
+                        buffer.iter_at_mark(&buffer.selection_bound()).offset()
+                    );
+                }
+                if !keep {
+                    state.cancel_dialog_selection();
+                }
+            });
         }
     }
     fn selection_owner(
@@ -348,11 +363,19 @@ impl Options {
             return None;
         }
         let bound = gtk::prelude::TextViewExt::buffer(&view);
-        let buffer=snapshot.buffer.upgrade()?;
-        if bound != buffer.clone().upcast::<gtk::TextBuffer>() || !snapshot.pane.same_pane_for_reading(&doc)
-            || !doc.source_panes.borrow().as_ref().is_some_and(|p|p.owns(&view)) {return None;}
-        let head=buffer.cursor_position();
-        let anchor=buffer.iter_at_mark(&buffer.selection_bound()).offset();
+        let buffer = snapshot.buffer.upgrade()?;
+        if bound != buffer.clone().upcast::<gtk::TextBuffer>()
+            || !snapshot.pane.same_pane_for_reading(&doc)
+            || !doc
+                .source_panes
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.owns(&view))
+        {
+            return None;
+        }
+        let head = buffer.cursor_position();
+        let anchor = buffer.iter_at_mark(&buffer.selection_bound()).offset();
         if head != buffer.iter_at_mark(&snapshot.head).offset()
             || !(anchor == head || anchor == buffer.iter_at_mark(&snapshot.anchor).offset())
         {
@@ -371,12 +394,16 @@ impl Options {
         {
             return;
         }
-        let Some(pane)=crate::source_panes::capture(doc) else{return};
-        let view=pane.view.clone();
-        if self.views[self.source_pane.get()].upgrade().as_ref()!=Some(&view){return;}
-        let buffer=pane.buffer.clone();
-        let head=buffer.iter_at_mark(&buffer.get_insert());
-        let anchor=buffer.iter_at_mark(&buffer.selection_bound());
+        let Some(pane) = crate::source_panes::capture(doc) else {
+            return;
+        };
+        let view = pane.view.clone();
+        if self.views[self.source_pane.get()].upgrade().as_ref() != Some(&view) {
+            return;
+        }
+        let buffer = pane.buffer.clone();
+        let head = buffer.iter_at_mark(&buffer.get_insert());
+        let anchor = buffer.iter_at_mark(&buffer.selection_bound());
         *self.dialog_selection.borrow_mut() = Some(DialogSelection {
             buffer: buffer.downgrade(),
             view: view.downgrade(),
@@ -411,10 +438,12 @@ impl Options {
             {
                 return;
             }
-            let Some(buffer)=snapshot.buffer.upgrade() else{return};
-            let head=buffer.iter_at_mark(&snapshot.head);
-            let anchor=buffer.iter_at_mark(&snapshot.anchor);
-            buffer.select_range(&head,&anchor);
+            let Some(buffer) = snapshot.buffer.upgrade() else {
+                return;
+            };
+            let head = buffer.iter_at_mark(&snapshot.head);
+            let anchor = buffer.iter_at_mark(&snapshot.anchor);
+            buffer.select_range(&head, &anchor);
             view.grab_focus();
         });
     }
@@ -519,7 +548,8 @@ impl Options {
 
     fn invisibles_controls(self: &Rc<Self>, ui: &Ui, root: &gtk::Box) {
         let enabled = gtk::CheckButton::with_label(
-            ui.lang.text("Unsichtbare Zeichen anzeigen", "Show invisible characters"),
+            ui.lang
+                .text("Unsichtbare Zeichen anzeigen", "Show invisible characters"),
         );
         enabled.set_active(self.show_invisibles.get());
         root.append(&enabled);
@@ -530,7 +560,10 @@ impl Options {
         for (kind, label) in [
             (SpaceTypeFlags::SPACE, ui.lang.text("Leerzeichen", "Spaces")),
             (SpaceTypeFlags::TAB, ui.lang.text("Tabulatoren", "Tabs")),
-            (SpaceTypeFlags::NEWLINE, ui.lang.text("Zeilenenden", "Line endings")),
+            (
+                SpaceTypeFlags::NEWLINE,
+                ui.lang.text("Zeilenenden", "Line endings"),
+            ),
         ] {
             let button = gtk::CheckButton::with_label(label);
             button.set_active(self.invisible_types.get().contains(kind));
@@ -825,7 +858,12 @@ pub(super) fn document_owner_changing(doc: &Document) {
 pub(super) fn document_owner_changed(doc: &Document, ui: &Rc<Ui>) {
     if let Some(options) = doc.editor_options.borrow().as_ref() {
         options.watch_window(ui);
-        if let Some(window) = options.window.borrow().as_ref().and_then(glib::WeakRef::upgrade) {
+        if let Some(window) = options
+            .window
+            .borrow()
+            .as_ref()
+            .and_then(glib::WeakRef::upgrade)
+        {
             window.set_transient_for(Some(&ui.window));
         }
     }
@@ -944,15 +982,18 @@ pub(super) fn saved(doc: &Document) {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
-#[cfg(debug_assertions)]
-mod profile_gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod page_guide_gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
+mod profile_gui_test;
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn run_selftest(ui: Rc<Ui>) {
-    if std::env::var_os("FASTRA_WRAP_PROFILE_SELFTEST").is_some() {soft_wrap::selftest(ui);return;}
+    if std::env::var_os("FASTRA_WRAP_PROFILE_SELFTEST").is_some() {
+        soft_wrap::selftest(ui);
+        return;
+    }
     gui_test::run(ui);
 }
 
@@ -971,7 +1012,15 @@ pub(super) fn install_wrap(doc: &Document, wrap: &gtk::CheckButton) {
 }
 
 pub(super) fn profiles_pending() -> bool {
-    printing::pending() || startup::pending() || profile::pending() || font::pending() || zoom::pending() || appearance::pending() || reading_font::pending() || markdown_preview::pending() || markdown_mode::pending()
+    printing::pending()
+        || startup::pending()
+        || profile::pending()
+        || font::pending()
+        || zoom::pending()
+        || appearance::pending()
+        || reading_font::pending()
+        || markdown_preview::pending()
+        || markdown_mode::pending()
 }
 pub(super) fn profiles_can_close(ui: &Ui) -> bool {
     page_guide::commit_forms();
@@ -1004,5 +1053,12 @@ pub(super) fn profiles_can_close(ui: &Ui) -> bool {
     let reading_font_ready = reading_font::can_close(ui);
     let markdown_preview_ready = markdown_preview::can_close(ui);
     let markdown_mode_ready = markdown_mode::can_close(ui);
-    printing_ready && markdown_mode_ready && markdown_preview_ready && reading_font_ready && profiles_ready && font_ready && zoom_ready && appearance_ready
+    printing_ready
+        && markdown_mode_ready
+        && markdown_preview_ready
+        && reading_font_ready
+        && profiles_ready
+        && font_ready
+        && zoom_ready
+        && appearance_ready
 }

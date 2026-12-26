@@ -93,25 +93,26 @@ impl SwitchPreview {
                 .into_iter()
                 .map(Into::into)
                 .collect();
-                args.push(OsString::from_vec(
+                args.push(git_arg(
                     self.target.strip_prefix(b"refs/heads/").unwrap().to_vec(),
-                ));
-                let environment = fastra_process::Environment {
+                )?);
+                let mut environment = fastra_process::Environment {
                     remove_prefixes: vec!["GIT_".into()],
                     set: [
                         ("GIT_TERMINAL_PROMPT", "0"),
                         ("GIT_NO_LAZY_FETCH", "1"),
                         ("GIT_ALLOW_PROTOCOL", ""),
-                        ("GIT_ASKPASS", "/usr/bin/false"),
-                        ("SSH_ASKPASS", "/usr/bin/false"),
+                        ("GIT_ASKPASS", DISABLED_PROGRAM),
+                        ("SSH_ASKPASS", DISABLED_PROGRAM),
                         ("SSH_ASKPASS_REQUIRE", "never"),
-                        ("GIT_EDITOR", "/usr/bin/false"),
+                        ("GIT_EDITOR", DISABLED_PROGRAM),
                         ("GIT_NO_REPLACE_OBJECTS", "1"),
                     ]
                     .into_iter()
                     .map(|(k, v)| (k.into(), v.into()))
                     .collect(),
                 };
+                finish_command(&mut args, &mut environment);
                 let out = fastra_process::run_with_stderr(
                     &repo.git.executable,
                     &repo.root,
@@ -196,17 +197,30 @@ impl Budget {
             ..self.policy
         })
     }
-    pub(super) fn consume(&mut self, out: &GitOutput) { self.stdout=self.stdout.saturating_sub(out.stdout.len()); self.stderr=self.stderr.saturating_sub(out.stderr.len()); }
-    pub(super) fn command(&mut self,repo:&Repository,args:Vec<OsString>,cancel:&Cancellation)->Result<GitOutput,Error>{self.command_env(repo,args,cancel,&[])}
-    pub(super) fn command_env(&mut self,repo:&Repository,args:Vec<OsString>,cancel:&Cancellation,extra:&[(OsString,OsString)])->Result<GitOutput,Error>{
-        let mut environment=vec![("GIT_NO_REPLACE_OBJECTS".into(),"1".into())];environment.extend_from_slice(extra);
-        let out = repo.git.checked_env(
-            &repo.root,
-            &args,
-            self.policy()?,
-            cancel,
-            &environment,
-        )?;
+    pub(super) fn consume(&mut self, out: &GitOutput) {
+        self.stdout = self.stdout.saturating_sub(out.stdout.len());
+        self.stderr = self.stderr.saturating_sub(out.stderr.len());
+    }
+    pub(super) fn command(
+        &mut self,
+        repo: &Repository,
+        args: Vec<OsString>,
+        cancel: &Cancellation,
+    ) -> Result<GitOutput, Error> {
+        self.command_env(repo, args, cancel, &[])
+    }
+    pub(super) fn command_env(
+        &mut self,
+        repo: &Repository,
+        args: Vec<OsString>,
+        cancel: &Cancellation,
+        extra: &[(OsString, OsString)],
+    ) -> Result<GitOutput, Error> {
+        let mut environment = vec![("GIT_NO_REPLACE_OBJECTS".into(), "1".into())];
+        environment.extend_from_slice(extra);
+        let out = repo
+            .git
+            .checked_env(&repo.root, &args, self.policy()?, cancel, &environment)?;
         self.stdout = self.stdout.saturating_sub(out.stdout.len());
         self.stderr = self.stderr.saturating_sub(out.stderr.len());
         Ok(out)
@@ -216,7 +230,11 @@ fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(Into::into).collect()
 }
 impl Repository {
-    pub(super) fn switch_config(&self, budget: &mut Budget, cancel: &Cancellation) -> Result<Vec<u8>, Error> {
+    pub(super) fn switch_config(
+        &self,
+        budget: &mut Budget,
+        cancel: &Cancellation,
+    ) -> Result<Vec<u8>, Error> {
         Ok(budget
             .command(
                 self,
@@ -228,7 +246,8 @@ impl Repository {
                     "--show-scope",
                 ]),
                 cancel,
-            ).map_err(crate::clear_config_stdout)?
+            )
+            .map_err(crate::clear_config_stdout)?
             .stdout)
     }
     pub(super) fn switch_target(
@@ -244,7 +263,7 @@ impl Repository {
             return Err(Error::InvalidInput("invalid local target branch"));
         }
         let mut literal = args(&["check-ref-format", "--branch"]);
-        literal.push(OsString::from_vec(short.to_vec()));
+        literal.push(git_arg(short.to_vec())?);
         if budget
             .command(self, literal, cancel)?
             .stdout
@@ -256,7 +275,7 @@ impl Repository {
             ));
         }
         let mut a = args(&["show-ref", "--verify", "--hash", "--"]);
-        a.push(OsString::from_vec(target.to_vec()));
+        a.push(git_arg(target.to_vec())?);
         let out = budget.command(self, a, cancel)?;
         let oid = out
             .stdout
@@ -264,7 +283,7 @@ impl Repository {
             .ok_or(Error::MalformedOutput("branch object ID"))?;
         check_oid(oid)?;
         let mut a = args(&["cat-file", "-t"]);
-        a.push(OsString::from_vec(oid.to_vec()));
+        a.push(git_arg(oid.to_vec())?);
         if budget.command(self, a, cancel)?.stdout != b"commit\n" {
             return Err(Error::InvalidInput("target must be a commit"));
         }
@@ -384,8 +403,8 @@ impl Repository {
             "--submodule=short",
         ]);
         a.extend([
-            OsString::from_vec(source_oid.clone()),
-            OsString::from_vec(target_oid.clone()),
+            git_arg(source_oid.clone())?,
+            git_arg(target_oid.clone())?,
             "--".into(),
         ]);
         let delta = budget.command(self, a, cancel)?;
@@ -398,8 +417,8 @@ impl Repository {
             "-z",
         ]);
         a.extend([
-            OsString::from_vec(source_oid.clone()),
-            OsString::from_vec(target_oid.clone()),
+            git_arg(source_oid.clone())?,
+            git_arg(target_oid.clone())?,
             "--".into(),
         ]);
         let names = budget.command(self, a, cancel)?;
@@ -422,7 +441,8 @@ impl Repository {
                 }
             }
         }
-        let bindings = mutation::SwitchBindings::capture(self, paths, untracked_directories, cancel)?;
+        let bindings =
+            mutation::SwitchBindings::capture(self, paths, untracked_directories, cancel)?;
         let config = self.switch_config(&mut budget, cancel)?;
         if self.switch_state_with(&mut budget, cancel)? != source
             || self.switch_target(&target, &mut budget, cancel)? != target_oid

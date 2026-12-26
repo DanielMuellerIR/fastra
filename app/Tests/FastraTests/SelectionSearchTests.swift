@@ -140,7 +140,10 @@ func useSelectionForFind_noSelectionNoOp() {
     let ws = makeWorkspace(content: "hello")
     ws.findPattern = "alt"
     ws.selectionRange = nil
+    var warnings: [Workspace.Warning] = []
+    ws.warningHandler = { warnings.append($0) }
     ws.useSelectionForFind()
+    #expect(warnings == [.missingSelection])
     #expect(ws.findPattern == "alt")
 }
 

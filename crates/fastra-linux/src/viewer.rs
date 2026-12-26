@@ -2,13 +2,19 @@ use super::{loader, Language};
 use fastra_core::encoding::Encoding;
 use fastra_io::ReadSnapshot;
 use std::{
-    ffi::OsString,
-    fs::{self, OpenOptions},
+    fs,
     io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
+
+#[cfg(unix)]
+use std::{ffi::OsString, os::unix::fs::MetadataExt};
+#[cfg(windows)]
+#[path = "viewer/windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub(super) use windows::worker_entry;
 
 const SOURCE_BYTES: usize = 32 * 1024 * 1024;
 const SVG_BYTES: usize = 4 * 1024 * 1024;
@@ -167,6 +173,7 @@ struct Stamp {
     mtime: (i64, i64),
     ctime: (i64, i64),
 }
+#[cfg(unix)]
 fn stamp(path: &Path) -> Result<Stamp, Error> {
     let m = fs::metadata(path)?;
     Ok(Stamp {
@@ -175,6 +182,19 @@ fn stamp(path: &Path) -> Result<Stamp, Error> {
         size: m.len(),
         mtime: (m.mtime(), m.mtime_nsec()),
         ctime: (m.ctime(), m.ctime_nsec()),
+    })
+}
+#[cfg(windows)]
+fn stamp(path: &Path) -> Result<Stamp, Error> {
+    let file = crate::windows_native::files::open(path, false)?;
+    let (device, inode, size, modified, changed, created, _) =
+        crate::windows_native::files::stamp(&file)?;
+    Ok(Stamp {
+        device,
+        inode,
+        size,
+        mtime: (modified, 0),
+        ctime: (changed, created),
     })
 }
 #[derive(Clone)]
@@ -203,15 +223,15 @@ impl Source {
     pub fn snapshot(&self) -> &ReadSnapshot {
         &self.snapshot
     }
-    fn open(path: &Path, cancel: &Cancellation) -> Result<Self, Error> {
+    fn capture(path: &Path, cancel: &Cancellation) -> Result<Self, Error> {
         cancel.check()?;
-        fastra_io::check_runtime_path(path)?;
         let requested = if path.is_absolute() {
             path.to_owned()
         } else {
             std::env::current_dir()?.join(path)
         };
-        let resolved = requested.canonicalize()?;
+        fastra_io::check_runtime_path(&requested)?;
+        let resolved = fastra_io::canonicalize_local(&requested)?;
         let kind = kind(path).ok_or(Error::Invalid)?;
         let snapshot = ReadSnapshot::read_bounded(&resolved, SOURCE_BYTES, &cancel.core)?;
         let current = stamp(&resolved)?;
@@ -234,14 +254,35 @@ impl Source {
                 Geometry::checked(1., 1.)?
             }
         };
-        let mut source = Self {
+        Ok(Self {
             snapshot,
             requested,
             stamp: current,
             kind,
             pages: 1,
             geometry: initial,
-        };
+        })
+    }
+    fn open(path: &Path, cancel: &Cancellation) -> Result<Self, Error> {
+        let mut source = Self::capture(path, cancel)?;
+        let kind = source.kind;
+        #[cfg(windows)]
+        {
+            let info = windows::decode(
+                kind,
+                source.snapshot.bytes(),
+                1,
+                0,
+                false,
+                false,
+                INPUT_PIXELS,
+                cancel,
+            )?
+            .0;
+            source.pages = info.pages;
+            source.geometry = Geometry::checked(info.width, info.height)?;
+        }
+        #[cfg(unix)]
         match kind {
             Kind::Image => {
                 let sandbox = Sandbox::new(
@@ -279,7 +320,9 @@ impl Source {
     }
     fn verify(&self, cancel: &Cancellation) -> Result<(), Error> {
         cancel.check()?;
-        let resolved = self.requested.canonicalize().map_err(|_| Error::Stale)?;
+        #[cfg(windows)]
+        fastra_io::check_runtime_path(&self.requested).map_err(|_| Error::Stale)?;
+        let resolved = fastra_io::canonicalize_local(&self.requested).map_err(|_| Error::Stale)?;
         if resolved != self.snapshot.path()
             || stamp(&resolved).map_err(|_| Error::Stale)? != self.stamp
         {
@@ -307,85 +350,124 @@ impl Source {
         if page == 0 || page > self.pages {
             return Err(Error::Invalid);
         }
-        let mut geometry = self.geometry;
-        let sandbox = Sandbox::new(
-            self.snapshot.bytes(),
-            match self.kind {
-                Kind::Pdf => "pdf",
-                Kind::Svg => "svg",
-                Kind::Image => image_format(self.snapshot.bytes())?,
-            },
-        )?;
-        if self.kind == Kind::Pdf {
-            geometry = sandbox.pdf_info(page, cancel)?.1;
+        #[cfg(windows)]
+        {
+            let geometry = if self.kind == Kind::Pdf && target_edge.is_none() && zoom.is_some() {
+                let info = windows::decode(
+                    self.kind,
+                    self.snapshot.bytes(),
+                    page,
+                    0,
+                    false,
+                    false,
+                    INPUT_PIXELS,
+                    cancel,
+                )?
+                .0;
+                Geometry::checked(info.width, info.height)?
+            } else {
+                self.geometry
+            };
+            let edge = render_edge(geometry, target_edge, zoom)?;
+            let (_, pixels) = windows::decode(
+                self.kind,
+                self.snapshot.bytes(),
+                page,
+                edge,
+                false,
+                false,
+                INPUT_PIXELS,
+                cancel,
+            )?;
+            let raster = parse_ppm(pixels)?;
+            self.verify(cancel)?;
+            return Ok(raster);
         }
-        let edge = if let Some(edge) = target_edge {
-            edge
-        } else {
-            match zoom {
-                None => 1536,
-                Some(percent) => {
-                    if !(25..=400).contains(&percent) {
-                        return Err(Error::Limit);
-                    }
-                    (geometry.edge() * percent as f64 / 100.).ceil() as u32
+        #[cfg(unix)]
+        {
+            let mut geometry = self.geometry;
+            let sandbox = Sandbox::new(
+                self.snapshot.bytes(),
+                match self.kind {
+                    Kind::Pdf => "pdf",
+                    Kind::Svg => "svg",
+                    Kind::Image => image_format(self.snapshot.bytes())?,
+                },
+            )?;
+            if self.kind == Kind::Pdf {
+                geometry = sandbox.pdf_info(page, cancel)?.1;
+            }
+            let edge = render_edge(geometry, target_edge, zoom)?;
+            match self.kind {
+                Kind::Image => {
+                    sandbox.run_image(false, edge, cancel)?;
+                }
+                Kind::Pdf => {
+                    let executable = backend("/usr/bin/pdftoppm", "Poppler (pdftoppm/pdfinfo)")?;
+                    sandbox.run(
+                        &executable,
+                        &[
+                            "-f".into(),
+                            page.to_string().into(),
+                            "-l".into(),
+                            page.to_string().into(),
+                            "-singlefile".into(),
+                            "-scale-to".into(),
+                            edge.to_string().into(),
+                            "/input/source.pdf".into(),
+                            "/output/page".into(),
+                        ],
+                        cancel,
+                    )?;
+                }
+                Kind::Svg => {
+                    let executable = backend("/usr/bin/rsvg-convert", "librsvg (rsvg-convert)")?;
+                    sandbox.run(
+                        &executable,
+                        &[
+                            "--format=png".into(),
+                            "--keep-aspect-ratio".into(),
+                            "--width".into(),
+                            edge.to_string().into(),
+                            "--height".into(),
+                            edge.to_string().into(),
+                            "--output".into(),
+                            "/output/vector.png".into(),
+                            "/input/source.svg".into(),
+                        ],
+                        cancel,
+                    )?;
+                    let png = read_output(&sandbox.output.join("vector.png"))?;
+                    let image = Sandbox::new(&png, "png")?;
+                    image.run_image(false, edge, cancel)?;
+                    let raster = parse_ppm(read_output(&image.output.join("page.ppm"))?)?;
+                    self.verify(cancel)?;
+                    return Ok(raster);
                 }
             }
-        };
-        if edge == 0 || edge > OUTPUT_EDGE {
-            return Err(Error::Limit);
+            let raster = parse_ppm(read_output(&sandbox.output.join("page.ppm"))?)?;
+            self.verify(cancel)?;
+            Ok(raster)
         }
-        match self.kind {
-            Kind::Image => {
-                sandbox.run_image(false, edge, cancel)?;
-            }
-            Kind::Pdf => {
-                let executable = backend("/usr/bin/pdftoppm", "Poppler (pdftoppm/pdfinfo)")?;
-                sandbox.run(
-                    &executable,
-                    &[
-                        "-f".into(),
-                        page.to_string().into(),
-                        "-l".into(),
-                        page.to_string().into(),
-                        "-singlefile".into(),
-                        "-scale-to".into(),
-                        edge.to_string().into(),
-                        "/input/source.pdf".into(),
-                        "/output/page".into(),
-                    ],
-                    cancel,
-                )?;
-            }
-            Kind::Svg => {
-                let executable = backend("/usr/bin/rsvg-convert", "librsvg (rsvg-convert)")?;
-                sandbox.run(
-                    &executable,
-                    &[
-                        "--format=png".into(),
-                        "--keep-aspect-ratio".into(),
-                        "--width".into(),
-                        edge.to_string().into(),
-                        "--height".into(),
-                        edge.to_string().into(),
-                        "--output".into(),
-                        "/output/vector.png".into(),
-                        "/input/source.svg".into(),
-                    ],
-                    cancel,
-                )?;
-                let png = read_output(&sandbox.output.join("vector.png"))?;
-                let image = Sandbox::new(&png, "png")?;
-                image.run_image(false, edge, cancel)?;
-                let raster = parse_ppm(read_output(&image.output.join("page.ppm"))?)?;
-                self.verify(cancel)?;
-                return Ok(raster);
-            }
-        }
-        let raster = parse_ppm(read_output(&sandbox.output.join("page.ppm"))?)?;
-        self.verify(cancel)?;
-        Ok(raster)
     }
+}
+fn render_edge(
+    geometry: Geometry,
+    target_edge: Option<u32>,
+    zoom: Option<u32>,
+) -> Result<u32, Error> {
+    if zoom.is_some_and(|percent| !(25..=400).contains(&percent)) {
+        return Err(Error::Limit);
+    }
+    let edge = target_edge.unwrap_or_else(|| {
+        zoom.map_or(1536, |percent| {
+            (geometry.edge() * percent as f64 / 100.).ceil() as u32
+        })
+    });
+    if edge == 0 || edge > OUTPUT_EDGE {
+        return Err(Error::Limit);
+    }
+    Ok(edge)
 }
 /// Nutzt für Rich-Assets denselben gekapselten Rasterdecoder und dieselben Speichergrenzen wie die Dateivorschau.
 pub(super) struct RichImage {
@@ -397,7 +479,7 @@ pub(super) struct RichImage {
     pub converted: bool,
     pub thumbnail: Option<Raster>,
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn prepare_rich_image(
     bytes: &[u8],
     extension: &str,
@@ -445,104 +527,146 @@ pub(super) fn prepare_rich_image_with_budget(
     } {
         return Err(Error::Invalid);
     }
-    let sandbox = Sandbox::new(bytes, format)?;
-    let magick = image_backend()?;
-    let (program, args) = if magick.file_name().is_some_and(|name| name == "magick") {
-        (
-            magick,
-            vec![
-                "identify".into(),
-                "-ping".into(),
-                "-format".into(),
-                "%w %h %W %H\n".into(),
-                format!("{format}:/input/source.{format}").into(),
-            ],
-        )
-    } else {
-        (
-            backend("/usr/bin/identify", "ImageMagick (identify)")?,
-            vec![
-                "-ping".into(),
-                "-format".into(),
-                "%w %h %W %H\n".into(),
-                format!("{format}:/input/source.{format}").into(),
-            ],
-        )
-    };
-    let information = sandbox.run(&program, &args, cancel)?;
-    let information = std::str::from_utf8(&information).map_err(|_| Error::Invalid)?;
-    let (mut width, mut height, mut frames, mut pixels) = (0, 0, 0u32, 0u64);
-    for line in information.lines() {
-        let values = line.split_whitespace().collect::<Vec<_>>();
-        if values.len() != 4 {
-            return Err(Error::Invalid);
-        }
-        let w = values[0].parse::<u32>().map_err(|_| Error::Invalid)?;
-        let h = values[1].parse::<u32>().map_err(|_| Error::Invalid)?;
-        let canvas_width = values[2].parse::<u32>().map_err(|_| Error::Invalid)?;
-        let canvas_height = values[3].parse::<u32>().map_err(|_| Error::Invalid)?;
-        let w = w.max(canvas_width);
-        let h = h.max(canvas_height);
-        Geometry::checked(w.into(), h.into())?;
-        frames += 1;
-        pixels = pixels
-            .checked_add(u64::from(w) * u64::from(h))
-            .ok_or(Error::Limit)?;
-        if frames > 64 || pixels > pixel_limit {
-            return Err(Error::Limit);
-        }
-        width = width.max(w);
-        height = height.max(h);
-    }
-    if frames == 0 {
-        return Err(Error::Invalid);
-    }
-    if u64::from(width) * u64::from(height) * u64::from(frames) > remaining_pixels {
-        return Err(Error::Limit);
-    }
-    let converted = matches!(format, "tiff" | "heic");
-    let output = if converted {
-        if frames != 1 {
-            return Err(Error::Limit);
-        }
-        sandbox.run(
-            &image_backend()?,
-            &[
-                "-regard-warnings".into(),
-                format!("{format}:/input/source.{format}[0]").into(),
-                "png:/output/asset.png".into(),
-            ],
+    #[cfg(windows)]
+    {
+        let converted = matches!(format, "tiff" | "heic");
+        let (info, output) = windows::decode(
+            Kind::Image,
+            bytes,
+            1,
+            0,
+            converted,
+            true,
+            pixel_limit,
             cancel,
         )?;
-        let output = read_output_bounded(&sandbox.output.join("asset.png"), byte_limit)?;
-        if output.len() > SOURCE_BYTES || !output.starts_with(b"\x89PNG\r\n\x1a\n") {
+        if converted && (output.is_empty() || output.len() > byte_limit) {
+            return Err(Error::Limit);
+        }
+        let thumbnail = if with_thumbnail {
+            let (_, pixels) =
+                windows::decode(Kind::Image, bytes, 1, 320, false, true, pixel_limit, cancel)?;
+            Some(parse_ppm(pixels)?)
+        } else {
+            None
+        };
+        return Ok(RichImage {
+            bytes: if converted { output } else { bytes.to_vec() },
+            extension: if converted {
+                "png"
+            } else if format == "jpeg" {
+                "jpg"
+            } else {
+                format
+            },
+            width: info.width as u32,
+            height: info.height as u32,
+            frames: info.pages,
+            converted,
+            thumbnail,
+        });
+    }
+    #[cfg(unix)]
+    {
+        let sandbox = Sandbox::new(bytes, format)?;
+        let magick = image_backend()?;
+        let (program, args) = if magick.file_name().is_some_and(|name| name == "magick") {
+            (
+                magick,
+                vec![
+                    "identify".into(),
+                    "-ping".into(),
+                    "-format".into(),
+                    "%w %h %W %H\n".into(),
+                    format!("{format}:/input/source.{format}").into(),
+                ],
+            )
+        } else {
+            (
+                backend("/usr/bin/identify", "ImageMagick (identify)")?,
+                vec![
+                    "-ping".into(),
+                    "-format".into(),
+                    "%w %h %W %H\n".into(),
+                    format!("{format}:/input/source.{format}").into(),
+                ],
+            )
+        };
+        let information = sandbox.run(&program, &args, cancel)?;
+        let information = std::str::from_utf8(&information).map_err(|_| Error::Invalid)?;
+        let (mut width, mut height, mut frames, mut pixels) = (0, 0, 0u32, 0u64);
+        for line in information.lines() {
+            let values = line.split_whitespace().collect::<Vec<_>>();
+            if values.len() != 4 {
+                return Err(Error::Invalid);
+            }
+            let w = values[0].parse::<u32>().map_err(|_| Error::Invalid)?;
+            let h = values[1].parse::<u32>().map_err(|_| Error::Invalid)?;
+            let canvas_width = values[2].parse::<u32>().map_err(|_| Error::Invalid)?;
+            let canvas_height = values[3].parse::<u32>().map_err(|_| Error::Invalid)?;
+            let w = w.max(canvas_width);
+            let h = h.max(canvas_height);
+            Geometry::checked(w.into(), h.into())?;
+            frames += 1;
+            pixels = pixels
+                .checked_add(u64::from(w) * u64::from(h))
+                .ok_or(Error::Limit)?;
+            if frames > 64 || pixels > pixel_limit {
+                return Err(Error::Limit);
+            }
+            width = width.max(w);
+            height = height.max(h);
+        }
+        if frames == 0 {
             return Err(Error::Invalid);
         }
-        output
-    } else {
-        bytes.to_vec()
-    };
-    let thumbnail = if with_thumbnail {
-        sandbox.run_image(false, 320, cancel)?;
-        Some(parse_ppm(read_output(&sandbox.output.join("page.ppm"))?)?)
-    } else {
-        None
-    };
-    Ok(RichImage {
-        bytes: output,
-        extension: if converted {
-            "png"
-        } else if format == "jpeg" {
-            "jpg"
+        if u64::from(width) * u64::from(height) * u64::from(frames) > remaining_pixels {
+            return Err(Error::Limit);
+        }
+        let converted = matches!(format, "tiff" | "heic");
+        let output = if converted {
+            if frames != 1 {
+                return Err(Error::Limit);
+            }
+            sandbox.run(
+                &image_backend()?,
+                &[
+                    "-regard-warnings".into(),
+                    format!("{format}:/input/source.{format}[0]").into(),
+                    "png:/output/asset.png".into(),
+                ],
+                cancel,
+            )?;
+            let output = read_output_bounded(&sandbox.output.join("asset.png"), byte_limit)?;
+            if output.len() > SOURCE_BYTES || !output.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err(Error::Invalid);
+            }
+            output
         } else {
-            format
-        },
-        width,
-        height,
-        frames,
-        converted,
-        thumbnail,
-    })
+            bytes.to_vec()
+        };
+        let thumbnail = if with_thumbnail {
+            sandbox.run_image(false, 320, cancel)?;
+            Some(parse_ppm(read_output(&sandbox.output.join("page.ppm"))?)?)
+        } else {
+            None
+        };
+        Ok(RichImage {
+            bytes: output,
+            extension: if converted {
+                "png"
+            } else if format == "jpeg" {
+                "jpg"
+            } else {
+                format
+            },
+            width,
+            height,
+            frames,
+            converted,
+            thumbnail,
+        })
+    }
 }
 
 fn image_format(bytes: &[u8]) -> Result<&'static str, Error> {
@@ -558,6 +682,7 @@ fn image_format(bytes: &[u8]) -> Result<&'static str, Error> {
         Err(Error::Invalid)
     }
 }
+#[cfg(unix)]
 fn backend(path: &str, name: &'static str) -> Result<PathBuf, Error> {
     let path = PathBuf::from(path);
     if fastra_process::host::is_active().unwrap_or(true) {
@@ -571,6 +696,7 @@ fn backend(path: &str, name: &'static str) -> Result<PathBuf, Error> {
         Err(Error::Missing(name))
     }
 }
+#[cfg(unix)]
 fn image_backend() -> Result<PathBuf, Error> {
     if let Ok(path) = backend("/usr/bin/magick", "ImageMagick (magick)") {
         Ok(path)
@@ -578,12 +704,14 @@ fn image_backend() -> Result<PathBuf, Error> {
         backend("/usr/bin/convert", "ImageMagick (magick/convert)")
     }
 }
+#[cfg(unix)]
 struct Sandbox {
     _directory: tempfile::TempDir,
     input: PathBuf,
     output: PathBuf,
     format: &'static str,
 }
+#[cfg(unix)]
 impl Sandbox {
     fn new(bytes: &[u8], format: &'static str) -> Result<Self, Error> {
         let directory = tempfile::Builder::new()
@@ -824,19 +952,18 @@ impl Sandbox {
         ))
     }
 }
+#[cfg(unix)]
 fn read_output(path: &Path) -> Result<Vec<u8>, Error> {
     read_output_bounded(path, OUTPUT_BYTES)
 }
+#[cfg(unix)]
 fn read_output_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, Error> {
     let directory = path.parent().ok_or(Error::Invalid)?;
     let metadata = fs::symlink_metadata(directory)?;
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err(Error::Invalid);
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)?;
+    let file = crate::platform::read_regular(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() > limit as u64 {
         return Err(Error::Limit);
@@ -1052,6 +1179,9 @@ impl Viewer {
         self.busy.set(false);
         self.controls();
         self.status.set_text(self.language.text("Git-Wechsel versucht. Bisherige Vorschau erhalten; für den aktuellen Dateistand neu öffnen.", "Git switch attempted. Previous preview retained; reopen for current file contents."));
+    }
+    pub(crate) fn source_identity(&self) -> fastra_io::FileIdentity {
+        self.source.snapshot.file_identity()
     }
     pub(crate) fn disk_path(&self) -> PathBuf {
         self.source.snapshot.path()
@@ -1426,7 +1556,10 @@ pub fn run_selftest(ui: Rc<super::Ui>) {
     fs::write(&pdf, &pdf_bytes).unwrap();
     for path in [&png, &svg, &pdf] {
         fs::hard_link(path, path.with_extension("linked-source")).unwrap();
-        assert!(matches!(fastra_io::Snapshot::read(path, &fastra_core::Cancellation::default()), Err(fastra_io::Error::UnsupportedMetadata)));
+        assert!(matches!(
+            fastra_io::Snapshot::read(path, &fastra_core::Cancellation::default()),
+            Err(fastra_io::Error::UnsupportedMetadata)
+        ));
     }
     let unsafe_svg = directory.path().join("external.svg");
     fs::write(
@@ -1588,12 +1721,10 @@ pub fn run_selftest(ui: Rc<super::Ui>) {
                     return glib::ControlFlow::Continue;
                 }
                 assert!(view.picture.paintable().is_none());
-                assert!(
-                    view.status.text().contains(
-                        ui.lang
-                            .text("Quelldatei wurde geändert", "source file changed")
-                    )
-                );
+                assert!(view.status.text().contains(
+                    ui.lang
+                        .text("Quelldatei wurde geändert", "source file changed")
+                ));
                 if !capture(&ui.window, "pdf-stale", &captures) {
                     return glib::ControlFlow::Continue;
                 }
@@ -1609,11 +1740,10 @@ pub fn run_selftest(ui: Rc<super::Ui>) {
                 if view.busy.get() {
                     return glib::ControlFlow::Continue;
                 }
-                assert!(
-                    view.status
-                        .text()
-                        .contains(ui.lang.text("Vorschau pausiert", "Preview paused"))
-                );
+                assert!(view
+                    .status
+                    .text()
+                    .contains(ui.lang.text("Vorschau pausiert", "Preview paused")));
                 ui.tabs.set_current_page(Some(saved_page.get()));
                 view.request();
                 stage.set(12)
@@ -1634,7 +1764,7 @@ pub fn run_selftest(ui: Rc<super::Ui>) {
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]
@@ -1704,14 +1834,12 @@ mod tests {
         assert_eq!(fs::read(&png).unwrap(), png_bytes);
         for extension in ["jpeg", "gif", "webp"] {
             let path = directory.path().join(format!("pixel.{extension}"));
-            assert!(
-                std::process::Command::new(image_backend().unwrap())
-                    .arg(&png)
-                    .arg(&path)
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+            assert!(std::process::Command::new(image_backend().unwrap())
+                .arg(&png)
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success());
             let source = Source::open(&path, &cancel).unwrap();
             let raster = source.render(1, Some(100), &cancel).unwrap();
             assert_eq!((raster.width, raster.height), (1, 1));
@@ -1753,16 +1881,12 @@ mod tests {
                 &cancel,
             )
             .unwrap();
-        assert!(
-            String::from_utf8(status)
-                .unwrap()
-                .contains("NoNewPrivs:\t1")
-        );
-        assert!(
-            sandbox
-                .run(Path::new("/usr/bin/cat"), &["/etc/passwd".into()], &cancel)
-                .is_err()
-        );
+        assert!(String::from_utf8(status)
+            .unwrap()
+            .contains("NoNewPrivs:\t1"));
+        assert!(sandbox
+            .run(Path::new("/usr/bin/cat"), &["/etc/passwd".into()], &cancel)
+            .is_err());
         fs::write(&svg, svg_bytes).unwrap();
         assert!(source.render(1, None, &cancel).is_ok());
         let old = Source::open(&svg, &cancel).unwrap();
@@ -1784,7 +1908,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod rich_image_tests {
     use super::*;
     #[test]
@@ -1838,14 +1962,12 @@ mod rich_image_tests {
         for extension in ["png", "jpg", "gif", "webp", "tiff"] {
             let path = dir.path().join(format!("pixel.{extension}"));
             if extension != "png" {
-                assert!(
-                    std::process::Command::new(image_backend().unwrap())
-                        .arg(&png)
-                        .arg(&path)
-                        .status()
-                        .unwrap()
-                        .success()
-                );
+                assert!(std::process::Command::new(image_backend().unwrap())
+                    .arg(&png)
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success());
             }
             let original = fs::read(&path).unwrap();
             let image = prepare_rich_image(&original, extension, &cancel, true).unwrap();
@@ -1862,15 +1984,13 @@ mod rich_image_tests {
             assert_eq!(fs::read(&path).unwrap(), original);
         }
         let multi = dir.path().join("multi.tiff");
-        assert!(
-            std::process::Command::new(image_backend().unwrap())
-                .arg(&png)
-                .arg(&png)
-                .arg(&multi)
-                .status()
-                .unwrap()
-                .success()
-        );
+        assert!(std::process::Command::new(image_backend().unwrap())
+            .arg(&png)
+            .arg(&png)
+            .arg(&multi)
+            .status()
+            .unwrap()
+            .success());
         assert!(prepare_rich_image(&fs::read(multi).unwrap(), "tiff", &cancel, false).is_err());
         let mut gif = fs::read(dir.path().join("pixel.gif")).unwrap();
         gif[6..8].copy_from_slice(&60000u16.to_le_bytes());
@@ -1882,4 +2002,20 @@ mod rich_image_tests {
         cancelled.cancel();
         assert!(prepare_rich_image(bytes, "png", &cancelled, false).is_err());
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn viewer_reopens_a_handle_normalized_image_path() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let path = dir.path().join("pixel.png");
+    std::fs::write(&path, include_bytes!("../tests/fixtures/pixel-1.png")).unwrap();
+    let raw = std::fs::canonicalize(&path).unwrap();
+    let cancel = Cancellation::default();
+    let source = Source::capture(&raw, &cancel).unwrap();
+    assert_eq!(
+        source.snapshot().path(),
+        fastra_io::canonicalize_local(&path).unwrap()
+    );
+    source.verify(&cancel).unwrap();
 }

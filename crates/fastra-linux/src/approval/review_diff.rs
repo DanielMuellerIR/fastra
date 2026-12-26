@@ -101,7 +101,7 @@ impl View {
         panes.set_vexpand(true);
         root.append(&panes);
         let dark = gtk::Settings::default()
-            .is_some_and(|s| s.is_gtk_application_prefer_dark_theme())
+            .is_some_and(|s| crate::editor_options::appearance::prefers_dark(&s))
             || std::env::var("GTK_THEME").is_ok_and(|v| v.contains("dark"));
         let tags = [
             left.buffer()

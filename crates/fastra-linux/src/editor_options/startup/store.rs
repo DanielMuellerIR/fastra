@@ -2,8 +2,6 @@ use super::super::store::Store;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashSet,
-    ffi::OsString,
-    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
 };
 
@@ -47,13 +45,13 @@ impl Default for Preference {
     }
 }
 pub(super) fn raw(path: &Path) -> Vec<u8> {
-    path.as_os_str().as_bytes().to_vec()
+    crate::platform::raw(path)
 }
 pub(super) fn path(raw: &[u8]) -> PathBuf {
-    PathBuf::from(OsString::from_vec(raw.to_vec()))
+    crate::platform::path(raw)
 }
-fn valid_path(path: &[u8]) -> bool {
-    path.first() == Some(&b'/') && path.len() <= 4096 && !path.contains(&0)
+fn valid_path(raw: &[u8]) -> bool {
+    raw.len() <= 4096 && !raw.contains(&0) && path(raw).is_absolute()
 }
 impl Preference {
     fn validate(&self) -> Result<(), String> {
@@ -140,6 +138,12 @@ pub(super) fn capture(root: &Path, windows: Vec<Window>) -> Result<Preference, S
     write(&store, &preference, &lock)?;
     Ok(preference)
 }
+fn available_path(raw_path: &[u8]) -> Option<PathBuf> {
+    let path = path(raw_path);
+    #[cfg(windows)]
+    fastra_io::check_runtime_path(&path).ok()?;
+    fastra_io::canonicalize_local(&path).ok()
+}
 pub(super) fn available(windows: Vec<Window>) -> Vec<Window> {
     windows
         .into_iter()
@@ -149,17 +153,17 @@ pub(super) fn available(windows: Vec<Window>) -> Vec<Window> {
                 .documents
                 .into_iter()
                 .filter_map(|raw_path| {
-                    let path = path(&raw_path).canonicalize().ok()?;
+                    let path = available_path(&raw_path)?;
                     (path.is_file() && seen.insert(path.clone())).then(|| raw(&path))
                 })
                 .collect();
             window.project = window.project.and_then(|raw_path| {
-                let path = path(&raw_path).canonicalize().ok()?;
+                let path = available_path(&raw_path)?;
                 path.is_dir().then(|| raw(&path))
             });
             window.active = window
                 .active
-                .and_then(|active| path(&active).canonicalize().ok())
+                .and_then(|active| available_path(&active))
                 .map(|active| raw(&active))
                 .filter(|active| window.documents.contains(active));
             (!window.documents.is_empty()).then_some(window)
@@ -167,9 +171,11 @@ pub(super) fn available(windows: Vec<Window>) -> Vec<Window> {
         .collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::{symlink, PermissionsExt};
     fn window(path: &Path) -> Window {
         Window {
@@ -261,11 +267,13 @@ mod tests {
                 5 => window.active = Some(b"/not-in-window".to_vec()),
                 6 => window.width = 0,
                 7 => window.height = 32769,
-                _ => window.position = Some(Position {
-                    x: i32::MIN,
-                    y: 0,
-                    logical: false,
-                }),
+                _ => {
+                    window.position = Some(Position {
+                        x: i32::MIN,
+                        y: 0,
+                        logical: false,
+                    })
+                }
             }
             cases.push(Preference {
                 version: 1,
@@ -292,4 +300,30 @@ mod tests {
             assert_eq!(std::fs::read(&file).unwrap(), data);
         }
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn restored_active_path_matches_the_open_document() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let file = dir.path().join("active.txt");
+    std::fs::write(&file, "test").unwrap();
+    let raw_path = raw(&std::fs::canonicalize(&file).unwrap());
+    let windows = available(vec![Window {
+        project: Some(raw(&std::fs::canonicalize(dir.path()).unwrap())),
+        documents: vec![raw_path.clone()],
+        active: Some(raw_path),
+        width: 800,
+        height: 600,
+        maximized: false,
+        position: None,
+    }]);
+    let snapshot = fastra_io::Snapshot::read(
+        &std::fs::canonicalize(&file).unwrap(),
+        &fastra_core::Cancellation::default(),
+    )
+    .unwrap();
+    let active = windows[0].active.as_deref().unwrap();
+    assert_eq!(path(active), snapshot.path());
+    assert_eq!(windows[0].documents, [raw(&snapshot.path())]);
 }

@@ -1,18 +1,15 @@
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::{
     ffi::CString,
-    fs::{File, OpenOptions},
+    fs::OpenOptions,
     io::{Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::{
-            ffi::OsStrExt,
-            fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-        },
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     },
-    path::Path,
 };
-
+use std::{fs::File, path::Path};
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Choices {
@@ -25,13 +22,62 @@ struct Choice {
     path: Vec<u8>,
     language: String,
 }
+#[cfg(windows)]
+pub(super) struct Store {
+    dir: crate::windows_native::files::PrivateDirectory,
+}
+#[cfg(windows)]
+impl Store {
+    pub(super) fn open(root: &Path) -> Result<Self, String> {
+        let dir = crate::windows_native::files::PrivateDirectory::open(&root.join("fastra-editor"))
+            .map_err(|error| error.to_string())?;
+        Ok(Self { dir })
+    }
+
+    pub(super) fn lock(&self) -> Result<File, String> {
+        self.dir
+            .lock(".lock", false)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| BUSY.into())
+    }
+
+    pub(super) fn wait_lock(&self) -> Result<File, String> {
+        for _ in 0..20 {
+            match self.lock() {
+                Err(error) if error == BUSY => {
+                    std::thread::sleep(std::time::Duration::from_millis(10))
+                }
+                result => return result,
+            }
+        }
+        self.lock()
+    }
+
+    pub(super) fn bytes(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        self.dir
+            .read(name, 1024 * 1024)
+            .map_err(|error| error.to_string())
+    }
+
+    pub(super) fn write(&self, name: &str, bytes: &[u8], _lock: &File) -> Result<(), String> {
+        if bytes.len() > 1024 * 1024 {
+            return Err("Format store is too large".into());
+        }
+        self.dir
+            .publish(name, bytes)
+            .map_err(|error| error.to_string())
+    }
+}
 const BUSY: &str = "Format store is busy; retry the choice";
+#[cfg(unix)]
 pub(super) struct Store {
     dir: File,
 }
+#[cfg(unix)]
 fn name(value: &str) -> CString {
     CString::new(value).unwrap()
 }
+#[cfg(unix)]
 fn safe(file: &File, directory: bool) -> Result<(), String> {
     let m = file.metadata().map_err(|e| e.to_string())?;
     if m.uid() != unsafe { libc::geteuid() }
@@ -46,6 +92,7 @@ fn safe(file: &File, directory: bool) -> Result<(), String> {
     }
     Ok(())
 }
+#[cfg(unix)]
 impl Store {
     pub(super) fn open(root: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
@@ -113,6 +160,8 @@ impl Store {
         }
         Ok(())
     }
+}
+impl Store {
     fn read(&self) -> Result<Choices, String> {
         let Some(bytes) = self.bytes("languages.json")? else {
             return Ok(Choices {
@@ -125,7 +174,7 @@ impl Store {
         if choices.version != 1
             || choices.entries.len() > 300
             || choices.entries.iter().any(|e| {
-                e.path.first() != Some(&b'/')
+                !crate::platform::path(&e.path).is_absolute()
                     || e.path.len() > 4096
                     || e.path.contains(&0)
                     || e.language.len() > 128
@@ -145,15 +194,16 @@ pub(super) fn get(root: &Path, path: &Path) -> Result<Option<String>, String> {
         .read()?
         .entries
         .into_iter()
-        .find(|e| e.path == path.as_os_str().as_bytes())
+        .find(|e| e.path == path.as_os_str().as_encoded_bytes())
         .map(|e| e.language))
 }
 pub(super) fn set(root: &Path, path: &Path, language: Option<&str>) -> Result<(), String> {
     let store = Store::open(root)?;
     let _lock = store.wait_lock()?;
     let mut choices = store.read()?;
-    let path = path.as_os_str().as_bytes();
-    if !path.starts_with(b"/")
+    let absolute = path.is_absolute();
+    let path = path.as_os_str().as_encoded_bytes();
+    if !absolute
         || path.len() > 4096
         || path.contains(&0)
         || language.is_some_and(|s| s.len() > 128 || s.contains('\0'))
@@ -177,6 +227,7 @@ pub(super) fn set(root: &Path, path: &Path, language: Option<&str>) -> Result<()
     }
     store.write("languages.json", &bytes, &_lock)
 }
+#[cfg(unix)]
 impl Store {
     pub(super) fn bytes(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
         let file = match self.file(path, libc::O_RDONLY) {
@@ -230,7 +281,7 @@ impl Store {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::{ffi::OsStrExt, fs::symlink};

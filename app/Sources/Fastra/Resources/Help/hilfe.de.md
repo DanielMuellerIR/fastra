@@ -1,6 +1,6 @@
 # Fastra-Hilfe
 
-Fastra ist ein quelloffener Texteditor für macOS und Linux. Du kannst
+Fastra ist ein quelloffener Texteditor für macOS, Linux und Windows 11. Du kannst
 Markdown im Quelltext mit Vorschau oder direkt im formatierten Dokument
 bearbeiten, Ordner als Projekte öffnen und Änderungen in Datei-Diffs und
 im Git-Verlauf prüfen. In 4D-Projekten kannst du zu Methoden und Klassen
@@ -80,6 +80,18 @@ Prüfung abgeschlossen sein. Ctrl+Q schließt das aktuelle Hauptfenster.
 Der eigene Force-Push-Modus ist zunächst ausgeschaltet. Seine neue Vorschau
 zeigt ausgehende und auf dem Zielbranch verdrängte Commits; eine eigene
 Bestätigung erlaubt ausschließlich die dabei festgehaltene Server-Lease.
+
+## Windows 11: Besonderheiten und Helfer
+
+Fastra läuft unter Windows 11 (x64 und ARM64) portabel aus einem ZIP-Ordner oder als Pro-Benutzer-Installation unter `%LOCALAPPDATA%\Fastra` (mit `App Paths`-Eintrag für `Fastra.exe` und sauberer Deinstallation, die eigene Dokumente unberührt lässt).
+
+Mit `Fastra.exe "C:\Texte\Meine Notizen.txt"` öffnest du eine Datei direkt. Für Textdateien mit der Endung `.txt` und Dateien ohne Endung wartet Fastra nicht auf das Importwerkzeug.
+
+- **Markdown-Vorschau, WYSIWYG und Druck:** Nutzen die auf Windows 11 vorhandene Microsoft Edge WebView2 Runtime streng lokal ohne ausgehenden Netzwerkverkehr. PDF-Export und Druck schützen Quelldateien und eingebundene Bilder vor versehentlichem Überschreiben. Fehlt WebView2, bleibt der Quelltexteditor voll nutzbar und zeigt einen klaren Diagnosehinweis. Beim Ersetzen einer vorhandenen PDF-Datei müssen Ziel und Export jeweils höchstens 32 MiB groß sein. Wähle für größere PDFs einen neuen Dateinamen.
+- **NTFS-Schutz und Mehrfachänderungen:** Schreibende Mehrfachänderungen verlangen wie auf macOS und Linux eine vollständige Vorschau, prüfen Dateiidentität und Sperren am geöffneten Handle und sichern Originale gegen Abbruch oder Absturz.
+- **Tastatur und Bedienungshilfen:** Auf deutschen Tastaturen bleiben alle `AltGr`-Zeichen (`@ € { [ ] } \ ~ |`) frei von Kurzbefehlskonflikten. Die Oberfläche unterstützt Windows-Skalierung (100–200 %), helles/dunkles Windows-Design sowie Windows UI Automation und die Sprachausgabe (Narrator).
+- **Lokale Helfer:** Ist `md-clip.exe` lokal installiert, fügt **Smart Paste** HTML/RTF aus der Zwischenablage als Markdown in einem einzigen Rückgängig-Schritt ein. Ist **Poor Man’s Text** (`poormans-text.exe`) installiert, wandelt Fastra unterstützte Dokumente und Sammlungen lokal mit Fortschritt, Abbruch und Verlusthinweisen um; umgekehrt öffnet Poor Man’s Text Ergebnisse direkt in Fastra.
+- **Updates:** Pro-Benutzer-Installationen prüfen auf Wunsch signierte Windows-Feeds (Ed25519) und installieren neue Fassungen erst nach Bestätigung parallel in einem eigenen Versionsordner. Die laufende Sitzung bleibt offen, bis du Fastra regulär beendest und neu startest.
 
 ## Dokumente und Speichern
 
@@ -1859,7 +1871,10 @@ sichtbar, während der Dateien- oder Graph-Tab offen ist. Im Einzelnen:
   zeigen dann weiterhin den letzten lokal bekannten Stand. Der Tooltip nennt
   das Alter des letzten Erfolgs; die Fetch-Rückmeldung nennt die geholten Remotes.
 - **Änderungen:** Dateien bereitstellen/entnehmen, verwerfen und direkt
-  committen. Nach einem lokalen Commit wird der Commit-Knopf zum Push-Knopf:
+  committen. Gib über **Commit** eine Nachricht ein. Ist das Feld leer oder
+  enthält es nur Leerraum, zeigt Fastra einen Hinweis und setzt den Cursor
+  ins Feld. Die bereitgestellten Dateien bleiben unverändert.
+  Nach einem lokalen Commit wird der Commit-Knopf zum Push-Knopf:
   Jeder lokal konfigurierte Remote erhält eine eigene vollständig klickbare
   Fläche mit Name und effektiver Push-Adresse; zwei Ziele stehen bei normaler
   Breite nebeneinander. Während der Push läuft, dreht in der Karte ein
@@ -1956,6 +1971,10 @@ destruktive Operationen verlangen eine sichtbare Bestätigung.
 Cursorposition und Statistik bleiben einzeilig. Bei wenig Platz zeigt der
 Tooltip die vollständigen Werte. Die Statistik zählt Zeichen, Wörter und
 Zeilen; bei einer Auswahl bezieht sie sich auf den markierten Bereich.
+
+In schmalen Fenstern kannst du die Dateiangaben links in der Fußzeile horizontal scrollen. Die Ansichtsumschalter bleiben rechts sichtbar.
+
+Auf dem Mac blendet Fastra bei Platzmangel zuerst die Markdown-Vorschau und dann die Projektseitenleiste aus. Beide erscheinen wieder, sobald das Fenster breit genug ist.
 
 Die Fußzeile zeigt Encoding und Zeilenende des aktiven Tabs:
 

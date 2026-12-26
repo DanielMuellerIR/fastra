@@ -2,8 +2,9 @@
 use fastra_core::Cancellation;
 use fastra_process::{self as process, Environment, Policy};
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
+use std::ffi::OsString;
 use std::{
-    ffi::OsString,
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicUsize, Ordering},
@@ -11,9 +12,15 @@ use std::{
 };
 mod project;
 mod source;
+#[cfg(windows)]
+mod windows;
 mod worker;
 pub use project::{ProjectDiagnostics, ProjectFileDiagnostics};
 pub use source::SourceIndex;
+#[cfg(windows)]
+pub use windows::{discover, discover_with_path};
+#[cfg(windows)]
+pub(crate) use windows::{runtime, Runtime};
 pub const MAX_SOURCE: usize = 1024 * 1024;
 const MAX_JSON: usize = 8 * 1024 * 1024;
 // JSON-Escaping kann jedes Quellbyte mit bis zu sechs Bytes darstellen.
@@ -100,7 +107,10 @@ struct Request {
     source_bytes: usize,
     source_hash: [u8; 32],
     token: String,
+    #[cfg(target_os = "linux")]
     parent_net: String,
+    #[cfg(windows)]
+    runtime_path: PathBuf,
     source: String,
     relative: String,
     operation: Operation,
@@ -137,7 +147,10 @@ fn process_error(e: process::Error) -> Error {
         process::Error::Cancelled(_) => error(ErrorKind::Cancelled, "Cancelled"),
         process::Error::TimedOut(_) => error(ErrorKind::Limit, "Runtime deadline: 25 s"),
         process::Error::OutputLimit(_) => error(ErrorKind::Limit, "Runtime output limit"),
+        #[cfg(target_os = "linux")]
         process::Error::Unavailable => error(ErrorKind::Unavailable, "prlimit/bwrap missing"),
+        #[cfg(windows)]
+        process::Error::Unavailable => error(ErrorKind::Unavailable, "Windows worker missing"),
         process::Error::Capture { message, .. } => error(ErrorKind::Process, message),
         other => error(ErrorKind::Process, other.to_string()),
     }
@@ -168,6 +181,7 @@ fn text(bytes: &[u8]) -> String {
     result
 }
 
+#[cfg(target_os = "linux")]
 pub fn discover() -> Option<PathBuf> {
     if process::host::is_active().unwrap_or(true) {
         return ["tool4d", "/opt/tool4d/tool4d"]
@@ -202,6 +216,7 @@ struct RuntimeProof {
     ctime_ns: i64,
 }
 impl RuntimeProof {
+    #[cfg(target_os = "linux")]
     fn of(file: &fs::File, directory: bool) -> Result<Self> {
         use std::os::unix::fs::MetadataExt;
         let meta = file.metadata().map_err(io_error)?;
@@ -226,7 +241,7 @@ impl RuntimeProof {
         })
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuntimeProofs {
     executable: RuntimeProof,
@@ -238,6 +253,7 @@ pub(crate) struct RuntimeBinding {
     _file: fs::File,
     proof: RuntimeProof,
 }
+#[cfg(target_os = "linux")]
 fn runtime_open_at(
     parent: &fs::File,
     name: &std::ffi::OsStr,
@@ -261,6 +277,7 @@ fn runtime_open_at(
         Ok(unsafe { fs::File::from_raw_fd(fd) })
     }
 }
+#[cfg(target_os = "linux")]
 fn runtime_binding(
     parent: &fs::File,
     parent_path: &Path,
@@ -275,12 +292,14 @@ fn runtime_binding(
         proof,
     })
 }
+#[cfg(target_os = "linux")]
 pub(crate) struct Runtime {
     pub(crate) executable: RuntimeBinding,
     pub(crate) resources: RuntimeBinding,
     pub(crate) lib: Option<RuntimeBinding>,
     _parent: fs::File,
 }
+#[cfg(target_os = "linux")]
 impl Runtime {
     pub(crate) fn proofs(&self) -> RuntimeProofs {
         RuntimeProofs {
@@ -290,6 +309,7 @@ impl Runtime {
         }
     }
 }
+#[cfg(target_os = "linux")]
 pub(crate) fn runtime(path: &Path) -> Result<Runtime> {
     use std::os::unix::fs::OpenOptionsExt;
     let executable = path.canonicalize().map_err(io_error)?;
@@ -336,6 +356,7 @@ pub(crate) fn runtime(path: &Path) -> Result<Runtime> {
 }
 // Die App lädt vor dieser Prüfung ausschließlich eigene Bibliotheken aus /app/lib.
 // Gehaltene Deskriptoren verhindern eine Wiederverwendung freigegebener Inodes.
+#[cfg(target_os = "linux")]
 pub(crate) fn verify_runtime_mounts(base: &Path, proofs: &RuntimeProofs) -> Result<Vec<fs::File>> {
     use std::os::unix::fs::OpenOptionsExt;
     let parent = fs::OpenOptions::new()
@@ -426,6 +447,8 @@ pub fn execute(query: Query<'_>) -> Result<Response> {
     if source.len() > MAX_SOURCE {
         return Err(error(ErrorKind::Limit, "Source: 1 MiB UTF-8"));
     }
+    let normalized_root = fastra_io::normalize_local_path(root.to_path_buf());
+    let root = normalized_root.as_path();
     let index = SourceIndex::new(source, cancel)?;
     let path = snapshot.path();
     let relative = path.strip_prefix(root).map_err(|_| {
@@ -438,6 +461,8 @@ pub fn execute(query: Query<'_>) -> Result<Response> {
         .to_str()
         .ok_or_else(|| error(ErrorKind::Source, "Method path must be UTF-8"))?
         .to_owned();
+    #[cfg(windows)]
+    let relative = relative.replace('\\', "/");
     validate_relative(&relative)?;
     project::project_file(root)?;
     let verify = || -> Result<()> {
@@ -456,6 +481,97 @@ pub fn execute(query: Query<'_>) -> Result<Response> {
         Operation::ProjectDiagnostics => Some(project::Basis::read(root, cancel)?),
         _ => None,
     };
+    #[cfg(windows)]
+    let (output, workspace_uri) = windows::execute(
+        runtime_path,
+        root,
+        root_identity,
+        snapshot,
+        source,
+        operation,
+        &token,
+        relative,
+        index.position(cursor)?,
+        cancel,
+        process_cancel,
+    )?;
+    #[cfg(target_os = "linux")]
+    let output = run_linux(
+        runtime_path,
+        root,
+        root_identity,
+        snapshot,
+        source,
+        operation,
+        &token,
+        relative,
+        &index,
+        cursor,
+        project_basis.is_some(),
+        cancel,
+        process_cancel,
+    )?;
+    check(cancel)?;
+    if !output.success() {
+        let stderr = text(&output.stderr);
+        let detail = if stderr.is_empty() {
+            format!("Worker exited with status {:?}", output.exit_code)
+        } else {
+            stderr
+        };
+        return Err(error(ErrorKind::Isolation, detail));
+    }
+    #[cfg(unix)]
+    let payload = output.stdout.as_slice();
+    #[cfg(windows)]
+    let payload = crate::windows::payload(&output.stdout).map_err(io_error)?;
+    let envelope: Envelope = serde_json::from_slice(payload).map_err(|_| {
+        error(
+            ErrorKind::Protocol,
+            format!("Invalid worker response: {}", text(&output.stderr)),
+        )
+    })?;
+    if envelope.version != 1 {
+        return Err(error(ErrorKind::Protocol, "Worker protocol version"));
+    }
+    let mut response = envelope.result?;
+    if response.token != token {
+        return Err(error(ErrorKind::Protocol, "Foreign worker response"));
+    }
+    verify()?;
+    if let Some(basis) = project_basis {
+        if project::Basis::read(root, cancel)? != basis {
+            return Err(error(
+                ErrorKind::Stale,
+                "Saved 4D project changed during diagnostics",
+            ));
+        }
+        let reports = std::mem::take(&mut response.workspace_reports);
+        #[cfg(unix)]
+        let workspace_uri = "file:///workspace";
+        #[cfg(windows)]
+        let workspace_uri = &workspace_uri;
+        response.project_diagnostics = Some(basis.bind(root, reports, workspace_uri)?);
+    }
+    Ok(response)
+}
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+fn run_linux(
+    runtime_path: &Path,
+    root: &Path,
+    root_identity: (u64, u64),
+    snapshot: &fastra_io::Snapshot,
+    source: &str,
+    operation: Operation,
+    token: &str,
+    relative: String,
+    index: &SourceIndex,
+    cursor: usize,
+    project_diagnostics: bool,
+    cancel: &Cancellation,
+    process_cancel: &process::Cancellation,
+) -> Result<process::Output> {
     let runtime = runtime(runtime_path)?;
     let (app, app_lib) = crate::worker_layout().map_err(io_error)?;
     for name in [
@@ -586,12 +702,12 @@ pub fn execute(query: Query<'_>) -> Result<Response> {
         source_identity: (original_id.device, original_id.inode),
         source_bytes: snapshot.bytes().len(),
         source_hash: Sha256::digest(snapshot.bytes()).into(),
-        token: token.clone(),
+        token: token.to_owned(),
         parent_net: fs::read_link("/proc/self/ns/net")
             .map_err(io_error)?
             .to_string_lossy()
             .into_owned(),
-        source: if project_basis.is_some() {
+        source: if project_diagnostics {
             std::str::from_utf8(snapshot.bytes())
                 .map_err(|_| error(ErrorKind::Source, "Saved 4D method must use UTF-8"))?
                 .into()
@@ -607,7 +723,7 @@ pub fn execute(query: Query<'_>) -> Result<Response> {
         return Err(error(ErrorKind::Limit, "Input JSON: 8 MiB"));
     }
     check(cancel)?;
-    let output = process::run_with_input(
+    process::run_with_input(
         Path::new("/usr/bin/prlimit"),
         directory.path(),
         &args,
@@ -624,33 +740,7 @@ pub fn execute(query: Query<'_>) -> Result<Response> {
             set: Vec::new(),
         },
     )
-    .map_err(process_error)?;
-    check(cancel)?;
-    if !output.success() {
-        return Err(error(ErrorKind::Isolation, text(&output.stderr)));
-    }
-    let envelope: Envelope = serde_json::from_slice(&output.stdout).map_err(|_| {
-        error(
-            ErrorKind::Protocol,
-            format!("Invalid worker response: {}", text(&output.stderr)),
-        )
-    })?;
-    if envelope.version != 1 {
-        return Err(error(ErrorKind::Protocol, "Worker protocol version"));
-    }
-    let mut response = envelope.result?;
-    if response.token != token {
-        return Err(error(ErrorKind::Protocol, "Foreign worker response"));
-    }
-    verify()?;
-    if let Some(basis) = project_basis {
-        if project::Basis::read(root, cancel)? != basis {
-            return Err(error(ErrorKind::Stale, "Saved 4D project changed during diagnostics"));
-        }
-        let reports = std::mem::take(&mut response.workspace_reports);
-        response.project_diagnostics = Some(basis.bind(root, reports)?);
-    }
-    Ok(response)
+    .map_err(process_error)
 }
 fn validate_relative(relative: &str) -> Result<()> {
     let path = Path::new(relative);
@@ -680,7 +770,7 @@ pub fn worker_entry() -> Option<i32> {
     }
     Some(worker::entry())
 }
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     #[test]
@@ -739,7 +829,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod binding_tests {
     use super::*;
     use std::os::unix::fs::symlink;

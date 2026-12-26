@@ -55,18 +55,18 @@ fn environment() -> fastra_process::Environment {
             ("GIT_TERMINAL_PROMPT", "0"),
             ("GIT_NO_LAZY_FETCH", "1"),
             ("GIT_ALLOW_PROTOCOL", "file:ssh:https:http:git"),
-            ("GIT_ASKPASS", "/usr/bin/false"),
-            ("SSH_ASKPASS", "/usr/bin/false"),
+            ("GIT_ASKPASS", DISABLED_PROGRAM),
+            ("SSH_ASKPASS", DISABLED_PROGRAM),
             ("SSH_ASKPASS_REQUIRE", "never"),
             (
                 "GIT_SSH_COMMAND",
                 "ssh -oBatchMode=yes -oStrictHostKeyChecking=yes",
             ),
-            ("GIT_EDITOR", "/usr/bin/false"),
-            ("GIT_SEQUENCE_EDITOR", "/usr/bin/false"),
+            ("GIT_EDITOR", DISABLED_PROGRAM),
+            ("GIT_SEQUENCE_EDITOR", DISABLED_PROGRAM),
             ("GIT_MERGE_AUTOEDIT", "no"),
             ("GIT_NO_REPLACE_OBJECTS", "1"),
-            ("GIT_GRAFT_FILE", "/dev/null"),
+            ("GIT_GRAFT_FILE", NULL_DEVICE),
         ]
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))
@@ -216,6 +216,8 @@ fn call(
         "advice.graftFileDeprecated=false",
     ]);
     all.extend(a);
+    let mut environment = environment();
+    finish_command(&mut all, &mut environment);
     let mut line = Vec::new();
     let result = fastra_process::run_with_stderr(
         &r.git.executable,
@@ -223,7 +225,7 @@ fn call(
         &all,
         b.policy()?,
         c,
-        &environment(),
+        &environment,
         fastra_process::ParentLoss::Terminate,
         &mut |bytes| {
             for byte in bytes {
@@ -260,7 +262,7 @@ impl Budget {
             repo,
             all,
             cancel,
-            &[("GIT_GRAFT_FILE".into(), "/dev/null".into())],
+            &[("GIT_GRAFT_FILE".into(), NULL_DEVICE.into())],
         )
     }
 }
@@ -313,7 +315,7 @@ impl Repository {
             return Err(Error::InvalidInput("choose a configured remote"));
         }
         let mut a = args(&["remote", "get-url", "--all", "--"]);
-        a.push(OsString::from_vec(remote.to_vec()));
+        a.push(git_arg(remote.to_vec())?);
         let address = line(&b.pull_command(self, a, c)?.stdout)?;
         if address.starts_with(b"-") || address.windows(2).any(|v| v == b"::") {
             return Err(Error::InvalidInput("unsupported fetch address"));
@@ -446,7 +448,7 @@ impl Repository {
         let mut full = b"refs/heads/".to_vec();
         full.extend(&branch);
         let mut a = args(&["check-ref-format"]);
-        a.push(OsString::from_vec(full.clone()));
+        a.push(git_arg(full.clone())?);
         b.pull_command(self, a, c)?;
         self.pull_history_ready(&mut b, c)?;
         let address = self.pull_address(&remote, &mut b, c)?;
@@ -471,7 +473,7 @@ impl Repository {
             "--progress",
             "--",
         ]);
-        a.extend([OsString::from_vec(remote.clone()), OsString::from_vec(full)]);
+        a.extend([git_arg(remote.clone())?, git_arg(full)?]);
         call(self, a, &mut b, c, observer)?;
         let source = self.pull_state(&mut b, c)?;
         if source.files.staged != before.files.staged
@@ -504,8 +506,8 @@ impl Repository {
         let mut a = args(&["diff"]);
         a.extend(patch.clone());
         a.extend([
-            OsString::from_vec(head.clone()),
-            OsString::from_vec(target.clone()),
+            git_arg(head.clone())?,
+            git_arg(target.clone())?,
             "--".into(),
         ]);
         let delta = b.pull_command(self, a, c)?;
@@ -521,17 +523,24 @@ impl Repository {
                 "--diff-merges=separate",
             ]);
             a.extend(patch.clone());
-            a.push(OsString::from_vec([left, b"..", right].concat()));
+            a.push(git_arg([left, b"..", right].concat())?);
             a.push("--".into());
             b.pull_command(self, a, c)
         };
         let incoming = commits(head, target, &mut b)?;
         let local = commits(target, head, &mut b)?;
-        let untracked_directories = source.files.status.value.changes.iter()
+        let untracked_directories = source
+            .files
+            .status
+            .value
+            .changes
+            .iter()
             .filter(|change| matches!(change.kind, ChangeKind::UntrackedDirectory))
             .map(|change| change.path.clone())
             .collect::<Vec<_>>();
-        let directories = untracked_directories.iter().map(RepoPath::bytes)
+        let directories = untracked_directories
+            .iter()
+            .map(RepoPath::bytes)
             .collect::<std::collections::HashSet<_>>();
         let mut paths = Vec::new();
         let mut unique_paths = std::collections::HashSet::<Vec<u8>>::new();
@@ -550,7 +559,7 @@ impl Repository {
                 ]),
                 Some(oid) => {
                     let mut a = args(&["ls-tree", "-r", "--name-only", "-z"]);
-                    a.push(OsString::from_vec(oid.clone()));
+                    a.push(git_arg(oid.clone())?);
                     a
                 }
             };
@@ -563,7 +572,10 @@ impl Repository {
                 if c.is_cancelled() {
                     return Err(Error::Cancelled(GitOutput::empty()));
                 }
-                if tree.is_none() && p.strip_suffix(b"/").is_some_and(|p| directories.contains(p)) {
+                if tree.is_none()
+                    && p.strip_suffix(b"/")
+                        .is_some_and(|p| directories.contains(p))
+                {
                     continue;
                 }
                 if unique_paths.contains(p) {
@@ -595,7 +607,8 @@ impl Repository {
                 "pull source collides with ignored local files; move them before preview",
             ));
         }
-        let bindings = mutation::SwitchBindings::capture_pull(self, paths, untracked_directories, c)?;
+        let bindings =
+            mutation::SwitchBindings::capture_pull(self, paths, untracked_directories, c)?;
         let refs = b
             .pull_command(self, args(&["show-ref", "--head"]), c)?
             .stdout;
@@ -706,10 +719,8 @@ impl PullPreview {
                     PullStrategy::Rebase => args(&["--rebase"]),
                 });
                 a.push("--".into());
-                a.push(OsString::from_vec(self.remote.clone()));
-                a.push(OsString::from_vec(
-                    [b"refs/heads/".as_slice(), &self.branch].concat(),
-                ));
+                a.push(git_arg(self.remote.clone())?);
+                a.push(git_arg([b"refs/heads/".as_slice(), &self.branch].concat())?);
                 started = true;
                 call(r, a, &mut b, c, observer)
             })(),
@@ -736,7 +747,7 @@ impl PullPreview {
                 .as_ref()
                 .ok_or(Error::MalformedOutput("post-pull FETCH_HEAD is missing"))?;
             let mut a = args(&["merge-base", "--is-ancestor"]);
-            a.push(OsString::from_vec(oid.clone()));
+            a.push(git_arg(oid.clone())?);
             a.push("HEAD".into());
             match b.pull_command(r, a, &scan) {
                 Ok(_) => Ok(true),
@@ -767,8 +778,8 @@ impl PullPreview {
                 "--submodule=short",
             ]);
             a.extend([
-                OsString::from_vec(original.clone()),
-                OsString::from_vec(actual.clone()),
+                git_arg(original.clone())?,
+                git_arg(actual.clone())?,
                 "--".into(),
             ]);
             b.pull_command(r, a, &scan)

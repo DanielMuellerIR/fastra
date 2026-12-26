@@ -45,6 +45,7 @@ struct Asset {
     claim: Option<OsString>,
     snapshot: Snapshot,
 }
+#[cfg(target_os = "linux")]
 fn exists(directory: &Directory, entry: &OsStr) -> Result<bool> {
     let entry = name(entry)?;
     let mut info: libc::stat = unsafe { std::mem::zeroed() };
@@ -66,6 +67,7 @@ fn exists(directory: &Directory, entry: &OsStr) -> Result<bool> {
         Err(error.into())
     }
 }
+#[cfg(target_os = "linux")]
 fn rename(directory: &Directory, from: &OsStr, to: &OsStr) -> Result<()> {
     let (from, to) = (name(from)?, name(to)?);
     syscall(unsafe {
@@ -79,6 +81,39 @@ fn rename(directory: &Directory, from: &OsStr, to: &OsStr) -> Result<()> {
     })?;
     Ok(())
 }
+#[cfg(windows)]
+fn exists(directory: &Directory, entry: &OsStr) -> Result<bool> {
+    directory.exists(entry)
+}
+
+#[cfg(windows)]
+fn remove_temporary(directory: &Directory, entry: &OsStr, file: &File) -> Result<()> {
+    if directory.exists(entry)? {
+        directory.verify_name(entry, fs::identity(file)?)?;
+        fs::delete(file)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn create_images(parent: &Arc<Directory>) -> Result<Arc<Directory>> {
+    parent.bound()?;
+    let temporary = random_name(".fastra-image-directory-")?;
+    let file = parent.create_directory(&temporary, std::ptr::null_mut())?;
+    let id = fs::identity(&file)?;
+    let name = OsStr::new("images");
+    if let Err(error) = fs::rename(&file, parent, name) {
+        fs::delete(&file).map_err(|_| Error::RecoveryRequired(parent.path.join(temporary)))?;
+        return Err(error);
+    }
+    drop(file);
+    let images = parent.subdir(name).map_err(|_| Error::RecoveryRequired(parent.path.join(name)))?;
+    if images.identity != id {
+        return Err(Error::RecoveryRequired(parent.path.join(name)));
+    }
+    Ok(Arc::new(images))
+}
+
 fn short_name(mut value: usize) -> String {
     let mut output = Vec::new();
     while value > 0 {
@@ -87,6 +122,7 @@ fn short_name(mut value: usize) -> String {
     }
     output.iter().rev().collect()
 }
+#[cfg(target_os = "linux")]
 pub(super) fn remove_temporary(directory: &Directory, entry: &OsStr, file: &File) -> Result<()> {
     if !exists(directory, entry)? {
         return Ok(());
@@ -105,6 +141,7 @@ pub(super) fn remove_temporary(directory: &Directory, entry: &OsStr, file: &File
     }
     directory.remove(&claim, false)
 }
+#[cfg(target_os = "linux")]
 fn create_images(parent: &Arc<Directory>) -> Result<Arc<Directory>> {
     parent.bound()?;
     let temporary = random_name(".fastra-image-directory-")?;
@@ -139,21 +176,31 @@ fn create_images(parent: &Arc<Directory>) -> Result<Arc<Directory>> {
     }
     result
 }
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 type RaceHook = Box<dyn FnMut(&str, &Path)>;
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 thread_local! { static RACE:std::cell::RefCell<Option<RaceHook>> = const{std::cell::RefCell::new(None)}; }
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 thread_local! {static FAIL_IDENTITY:std::cell::Cell<bool>=const{std::cell::Cell::new(false)}; static FAIL_UNDO_SYNC:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
 fn sync_undo(directory: &Directory) -> Result<()> {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     if FAIL_UNDO_SYNC.with(|flag| flag.replace(false)) {
         return Err(std::io::Error::from_raw_os_error(libc::EIO).into());
     }
+    confirm_publication(directory)
+}
+#[cfg(target_os = "linux")]
+fn confirm_publication(directory: &Directory) -> Result<()> {
     directory.sync()
 }
+
+#[cfg(windows)]
+fn confirm_publication(directory: &Directory) -> Result<()> {
+    directory.bound()
+}
+
 fn checkpoint(phase: &str, path: &Path) {
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     RACE.with(|hook| {
         let callback = hook.borrow_mut().take();
         if let Some(mut callback) = callback {
@@ -161,9 +208,19 @@ fn checkpoint(phase: &str, path: &Path) {
             *hook.borrow_mut() = Some(callback);
         }
     });
-    #[cfg(not(test))]
+    #[cfg(not(all(test, target_os = "linux")))]
     let _ = (phase, path);
 }
+#[cfg(target_os = "linux")]
+fn volume(directory: &Directory) -> u64 {
+    directory.identity[0]
+}
+
+#[cfg(windows)]
+fn volume(directory: &Directory) -> u64 {
+    directory.identity.device
+}
+
 impl Plan {
     pub fn prepare(
         document: &Path,
@@ -208,7 +265,7 @@ impl Plan {
         parent.supported()?;
         let images = if exists(&parent, OsStr::new("images"))? {
             let directory = Arc::new(Directory::open(&parent.path.join("images"))?);
-            if directory.identity[0] != parent.identity[0] {
+            if volume(&directory) != volume(&parent) {
                 return Err(Error::UnsupportedFilesystem);
             }
             Some(directory)
@@ -317,29 +374,46 @@ impl Receipt {
             images.bound()?;
             let temporary = random_name(".fastra-image-")?;
             let target = entry.relative.file_name().ok_or(Error::InvalidPath)?;
+            #[cfg(target_os = "linux")]
             let mut file = images.create(&temporary, 0o600)?;
+            #[cfg(windows)]
+            let file = images.create(&temporary, 0o600)?;
             let result = (|| {
-                for chunk in input.bytes.chunks(65536) {
-                    cancel.check()?;
-                    file.write_all(chunk)?;
+                #[cfg(target_os = "linux")]
+                {
+                    for chunk in input.bytes.chunks(65536) {
+                        cancel.check()?;
+                        file.write_all(chunk)?;
+                    }
+                    file.sync_all()?;
+                    checkpoint("before-temp-hash", &images.path.join(&temporary));
+                    use std::io::{Seek, SeekFrom};
+                    file.seek(SeekFrom::Start(0))?;
                 }
-                file.sync_all()?;
-                checkpoint("before-temp-hash", &images.path.join(&temporary));
-                use std::io::{Seek, SeekFrom};
-                file.seek(SeekFrom::Start(0))?;
+                #[cfg(windows)]
+                fs::write_sync(&file, &input.bytes, cancel)?;
+                #[cfg(target_os = "linux")]
                 let (actual, expected) = read_file(file.try_clone()?, cancel, MAX_FILE_BYTES)?;
+                #[cfg(windows)]
+                let (actual, expected) = read_file(&file, cancel, MAX_FILE_BYTES, true)?;
                 if actual.as_slice() != input.bytes.as_slice()
                     || expected.digest != <[u8; 32]>::from(Sha256::digest(input.bytes.as_slice()))
                 {
                     return Err(Error::RecoveryRequired(images.path.join(&temporary)));
                 }
+                #[cfg(windows)]
+                images.verify_name(&temporary, expected.stamp.identity)?;
+                #[cfg(target_os = "linux")]
                 if fingerprint(&images, &temporary, cancel)? != expected {
                     return Err(Error::RecoveryRequired(images.path.join(&temporary)));
                 }
                 images.bound()?;
                 checkpoint("before-publish", &images.path.join(target));
                 cancel.check()?;
+                #[cfg(target_os = "linux")]
                 rename(&images, &temporary, target)?;
+                #[cfg(windows)]
+                fs::rename(&file, &images, target)?;
                 let snapshot = Snapshot {
                     parent: images.binding(),
                     name: target.to_owned(),
@@ -352,9 +426,18 @@ impl Receipt {
                     claim: None,
                     snapshot,
                 });
-                images.sync()?;
+                confirm_publication(&images)?;
                 images.bound()?;
-                self.entries.last().unwrap().snapshot.verify(cancel)
+                #[cfg(target_os = "linux")]
+                return self.entries.last().unwrap().snapshot.verify(cancel);
+                #[cfg(windows)]
+                {
+                    images.verify_name(target, self.entries.last().unwrap().snapshot.fingerprint.stamp.identity)?;
+                    if read_file(&file, cancel, MAX_FILE_BYTES, true)?.1 != self.entries.last().unwrap().snapshot.fingerprint {
+                        return Err(Error::RecoveryRequired(images.path.clone()));
+                    }
+                    Ok(())
+                }
             })();
             if matches!(result, Err(Error::RecoveryRequired(_))) {
                 return result;
@@ -367,24 +450,44 @@ impl Receipt {
         Ok(())
     }
     fn identity(&self, index: usize) -> Result<()> {
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         if FAIL_IDENTITY.with(|flag| flag.replace(false)) {
             return Err(std::io::Error::from_raw_os_error(libc::EIO).into());
         }
         let snapshot = &self.entries[index].snapshot;
         let images = self.images.as_ref().ok_or(Error::Stale)?;
+        #[cfg(windows)]
+        return images.verify_name(&snapshot.name, snapshot.fingerprint.stamp.identity)
+            .map_err(|_| Error::RecoveryRequired(snapshot.path()));
+        #[cfg(target_os = "linux")]
         let info = images.regular(&snapshot.name)?.metadata()?;
+        #[cfg(target_os = "linux")]
         if (info.dev(), info.ino()) != (snapshot.fingerprint.device, snapshot.fingerprint.inode) {
             return Err(Error::RecoveryRequired(snapshot.path()));
         }
+        #[cfg(target_os = "linux")]
         Ok(())
     }
-    fn relocate(&mut self, index: usize, destination: &OsStr) -> Result<()> {
+    fn relocate(&mut self, index: usize, destination: &OsStr, verify_bytes: bool) -> Result<()> {
         checkpoint("before-relocate", &self.entries[index].snapshot.path());
         self.identity(index)?;
         let snapshot = &mut self.entries[index].snapshot;
         let images = self.images.as_ref().ok_or(Error::Stale)?;
-        rename(images, &snapshot.name, destination)?;
+        #[cfg(target_os = "linux")]
+        {
+            let _ = verify_bytes;
+            rename(images, &snapshot.name, destination)?;
+        }
+        #[cfg(windows)]
+        {
+            let file = images.lock_move(&snapshot.name)?;
+            if fs::identity(&file)? != snapshot.fingerprint.stamp.identity
+                || verify_bytes && read_file(&file, &Cancellation::default(), MAX_FILE_BYTES, true)?.1 != snapshot.fingerprint
+            {
+                return Err(Error::RecoveryRequired(snapshot.path()));
+            }
+            fs::rename(&file, images, destination)?;
+        }
         // Der Ledger folgt jedem erfolgreichen Rename vor dem nächsten falliblen Schritt.
         snapshot.name = destination.to_owned();
         self.identity(index)
@@ -434,7 +537,7 @@ impl Receipt {
                 if verify_bytes {
                     self.entries[index].snapshot.verify(cancel)?;
                 }
-                self.relocate(index, target)?;
+                self.relocate(index, target, verify_bytes)?;
                 if retained {
                     self.entries[index].claim = Some(target.clone());
                 }
@@ -463,14 +566,14 @@ impl Receipt {
             if retained {
                 sync_undo(&images)
             } else {
-                images.sync()
+                confirm_publication(&images)
             }
         })();
         if let Err(error) = result {
             let mut recovered = true;
             for (index, previous) in original.iter().enumerate().rev() {
                 if self.entries[index].snapshot.name != *previous {
-                    recovered &= self.relocate(index, previous).is_ok();
+                    recovered &= self.relocate(index, previous, false).is_ok();
                 }
             }
             self.recovery_required = !recovered;
@@ -531,6 +634,6 @@ impl Receipt {
             .collect()
     }
 }
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "markdown_assets/tests.rs"]
 mod tests;

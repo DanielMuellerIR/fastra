@@ -11,7 +11,7 @@ impl Selection {
         }
         let mut normalized = Vec::new();
         for path in paths {
-            if path.as_os_str().is_empty() || path.as_os_str().as_bytes().len() > 4096 {
+            if path.as_os_str().is_empty() || path.as_os_str().as_encoded_bytes().len() > 4096 {
                 return Err(Error::InvalidRoots);
             }
             let mut result = PathBuf::new();
@@ -28,11 +28,19 @@ impl Selection {
         }
         Ok(Self(Some(normalized)))
     }
-    pub fn visit(&self, relative: &Path, directory: bool) -> bool {
+    pub fn visit(&self, _root: &Path, relative: &Path, directory: bool) -> bool {
         self.0.as_ref().is_none_or(|paths| {
-            paths
-                .iter()
-                .any(|path| relative.starts_with(path) || directory && path.starts_with(relative))
+            paths.iter().any(|path| {
+                #[cfg(unix)]
+                {
+                    relative.starts_with(path) || directory && path.starts_with(relative)
+                }
+                #[cfg(windows)]
+                {
+                    windows::selected_prefix(_root, relative, path, directory)
+                        || directory && windows::selected_prefix(_root, path, relative, true)
+                }
+            })
         })
     }
 }
@@ -51,7 +59,11 @@ mod tests {
             ("one.txt.bak", false, false),
             ("other", true, false),
         ] {
-            assert_eq!(selected.visit(Path::new(path), dir), yes, "{path}");
+            assert_eq!(
+                selected.visit(Path::new("."), Path::new(path), dir),
+                yes,
+                "{path}"
+            );
         }
         for paths in [
             vec![],
@@ -63,11 +75,15 @@ mod tests {
             assert!(Selection::new(Some(&paths), 1).is_err());
         }
         assert!(Selection::new(Some(&[".".into()]), 2).is_err());
-        assert!(Selection::new(Some(&[".".into()]), 1)
-            .unwrap()
-            .visit(Path::new("anywhere"), false));
-        assert!(Selection::new(None, 2)
-            .unwrap()
-            .visit(Path::new("anywhere"), false));
+        assert!(Selection::new(Some(&[".".into()]), 1).unwrap().visit(
+            Path::new("."),
+            Path::new("anywhere"),
+            false
+        ));
+        assert!(Selection::new(None, 2).unwrap().visit(
+            Path::new("."),
+            Path::new("anywhere"),
+            false
+        ));
     }
 }

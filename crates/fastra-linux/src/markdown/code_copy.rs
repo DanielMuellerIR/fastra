@@ -99,13 +99,11 @@ impl State {
         self.last_request.set(0);
     }
 }
-pub(super) fn connect(manager: &webkit6::UserContentManager, preview: &Rc<MarkdownView>) {
-    manager.register_script_message_handler("markdownCodeCopy", None);
+pub(super) fn connect(preview: &Rc<MarkdownView>) {
     let weak = Rc::downgrade(preview);
-    manager.connect_script_message_received(Some("markdownCodeCopy"), move |_, value| {
+    preview.view.connect_message(Channel::CodeCopy, move |raw| {
         if let Some(preview) = weak.upgrade() {
-            let raw = value.to_json(0).filter(|raw| raw.len() <= 512);
-            handle(&preview, raw.as_deref());
+            handle(&preview, raw);
         }
     });
 }
@@ -172,9 +170,7 @@ fn handle(preview: &MarkdownView, raw: Option<&str>) {
         request.request,
         success
     );
-    preview
-        .view
-        .evaluate_javascript(&script, None, None, None::<&gio::Cancellable>, |_| {});
+    preview.view.evaluate(&script);
 }
 
 #[cfg(test)]
@@ -222,11 +218,23 @@ mod tests {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(crate) fn selftest(ui: Rc<Ui>) {
-    if std::env::var_os("FASTRA_HTML_WHITELIST_SELFTEST").is_some() { super::html_gui_test::start(ui); return; }
-    if std::env::var_os("FASTRA_MATH_STATIC_SELFTEST").is_some() { super::math_gui_test::start(ui); return; }
+    if std::env::var_os("FASTRA_HTML_WHITELIST_SELFTEST").is_some() {
+        super::html_gui_test::start(ui);
+        return;
+    }
+    if std::env::var_os("FASTRA_MATH_STATIC_SELFTEST").is_some() {
+        super::math_gui_test::start(ui);
+        return;
+    }
     gui_test::start(ui);
+}
+
+#[cfg(all(debug_assertions, windows))]
+pub(crate) fn selftest(_ui: Rc<Ui>) {
+    eprintln!("SKIP: This Markdown GUI self-test requires X11 input.");
+    std::process::exit(2);
 }

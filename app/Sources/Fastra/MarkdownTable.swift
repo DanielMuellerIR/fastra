@@ -81,7 +81,7 @@ struct MarkdownTableBar: View {
                 .toggleStyle(.button)
                 .disabled(table.context == nil)
                 .help("In Tabellen Werkzeuge für Zeilen und Spalten anzeigen")
-                .background(SelfTestMarker(id: "markdownTableToggle").frame(width: 0, height: 0))
+                .background(SelfTestMarker(id: "markdownTableToggle"))
             if toolsEnabled, let context = table.context {
                 HStack(spacing: 6) {
                     Menu("Zeile") {

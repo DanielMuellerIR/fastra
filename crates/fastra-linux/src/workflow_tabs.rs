@@ -1117,10 +1117,10 @@ pub(super) fn open(ui: &Rc<Ui>, definition: Workflow) -> Rc<State> {
     state
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 #[path = "workflow_tabs/gui_test.rs"]
 mod gui_test;
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, unix))]
 pub(super) fn selftest(ui: Rc<Ui>) {
     gui_test::run(ui);
 }

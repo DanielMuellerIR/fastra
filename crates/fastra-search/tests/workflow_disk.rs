@@ -1,3 +1,4 @@
+#![cfg(target_os = "linux")]
 use fastra_core::{text_operations::TitlecaseLocale, Cancellation};
 use fastra_search::{preview_workflow, WorkflowRequest};
 use fastra_workflow::{Step, Workflow};

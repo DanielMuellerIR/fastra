@@ -9,8 +9,8 @@
 #   2. `-ApplePersistenceIgnoreState YES` unterdrückt den Restore-Dialog.
 #   3. Bei gesperrtem Bildschirm nur ausdrücklich fensterlose Tests ausführen;
 #      Skips erzwingen Exit 2 statt eines unvollständigen PASS.
-#   4. cmdw, completion4d und softwrapindent benötigen externe Aktivierung
-#      über LaunchServices/System Events. newwindow, projectinput und help
+#   4. FOCUS_REQUIRED_TESTS (u. a. cmdw und gitstagefolder) benötigen externe
+#      Aktivierung über LaunchServices/System Events. newwindow, projectinput und help
 #      laufen ohne globale Aktivierung. Fremder Fokus ist ein Umgebungsfehler.
 #
 # Exit-Codes:
@@ -78,7 +78,7 @@ case "${FASTRA_SELFTEST_LANGUAGE:-}" in
     *) echo "Selbsttest-Sprache muss de oder en sein." >&2; exit 2 ;;
 esac
 
-ALL_TESTS=(bracketselection newwindow finderreopen windowchrome welcomenew sessionrestore coldopen coldopenoff multisearch bgscroll findbar fields searchoptions searchlayout searchapproval searchapprovalclose searchfocus dialoglayout projectinput tabswitch tabcommitfocus tabclosehit tabvisibility tabcompare softwrapprofiles softwrapmodes softwrapindent softwrapindentcore softwrapanchor selectionscroll selshort dragscroll dragnoscroll rightedge searchundo dirtyundo emojisplit emojipaste emojipreview tabscroll tabsearchmemory typescroll comment4d sighelp4d highlight highlight4d completion4d previewrender print xpath markdown markdownblanklines markdownjump markdownappearance mdvisual mdoutline codeoutline sourcesplit snippets mdvisualfind mdtable mdtableinteraction mdcomfort mdblocks mdsearchnavigation mdimagewatch mdindent mddropcursor pasteindent jump ghosttext wordclick hscroll replaceall pilldrop navmatch textop saveexisting markdownfirstsave textworkflow textworkflowmulti textworkflowonesided joinundo colsel colselwrap colpaste gutterdim codefolding gitremotedialogs sidebarheader editoroptions footerfit windowheight mdformat sidebarfilter sidebarstate sidebartoggle tabflood githistory filediff filedifftransfer foldercompare mdreferences externaldiff macro4d macro4dengine tool4dhint tool4dlsp gototarget gototargetwin searchmark help mdassist mdimagequit search project localization updates git gitactions gitstagefolder gitpushbutton gitchangesdualstatus gitmultidiscard gitstickyheader diffwide diffnowrap diffsplit diffselection markdownimport markdownimportui filemodes selsearch wildcard openscope loadperf contrast cmdw)
+ALL_TESTS=(bracketselection newwindow finderreopen windowchrome welcomenew sessionrestore coldopen coldopenoff multisearch bgscroll findbar fields searchoptions searchlayout searchapproval searchapprovalclose searchfocus dialoglayout projectinput tabswitch tabcommitfocus tabclosehit tabvisibility tabcompare softwrapprofiles softwrapmodes softwrapindent softwrapindentcore softwrapanchor selectionscroll selshort dragscroll dragnoscroll rightedge searchundo dirtyundo emojisplit emojipaste emojipreview tabscroll tabsearchmemory typescroll comment4d sighelp4d highlight highlight4d completion4d previewrender print xpath markdown markdownblanklines markdownjump markdownappearance mdvisual mdoutline codeoutline sourcesplit snippets mdvisualfind mdtable mdtablenarrow mdtableinteraction mdcomfort mdblocks mdsearchnavigation mdimagewatch mdindent mddropcursor pasteindent jump ghosttext wordclick hscroll replaceall pilldrop navmatch textop saveexisting markdownfirstsave textworkflow textworkflowmulti textworkflowonesided joinundo colsel colselwrap colpaste gutterdim codefolding gitremotedialogs sidebarheader editoroptions footerfit windowheight mdformat sidebarfilter sidebarstate sidebartoggle tabflood githistory filediff filedifftransfer foldercompare mdreferences externaldiff macro4d macro4dengine tool4dhint tool4dlsp gototarget gototargetwin searchmark help mdassist mdimagequit search project localization updates git gitactions gitstagefolder gitpushbutton gitchangesdualstatus gitmultidiscard gitstickyheader diffwide diffnowrap diffsplit diffselection markdownimport markdownimportui filemodes selsearch wildcard openscope loadperf contrast cmdw)
 # `windows` bleibt als gezielter Diagnosemodus verfügbar, prüft aber keine
 # Produktfunktion und startet deshalb nicht mehr in jedem Standardlauf.
 # Fensterlose Tests — laufen auch bei gesperrtem Bildschirm aussagekräftig.
@@ -86,7 +86,7 @@ WINDOWLESS_TESTS=(search searchperf project projectperf localization markdownimp
 # Nur diese Tests brauchen echten Vordergrundfokus. `newwindow`,
 # `projectinput` und `help` bedienen ihre Fenster dagegen direkt im
 # Testprozess und laufen wie `welcomenew` im Hintergrund.
-FOCUS_REQUIRED_TESTS=(bracketselection saveexisting mdtableinteraction sidebarheader snippetfiles mdreferences foldercompare filedifftransfer searchapprovalclose searchapproval textworkflow textworkflowmulti textworkflowonesided mdvisual mdoutline codeoutline sourcesplit snippets mdvisualfind mdtable mdtableinput mdcomfort mdblocks searchundo editoroptions cmdw completion4d softwrapindent diffselection gitremotedialogs)
+FOCUS_REQUIRED_TESTS=(gitstagefolder bracketselection saveexisting mdtableinteraction sidebarheader snippetfiles mdreferences foldercompare filedifftransfer searchapprovalclose searchapproval textworkflow textworkflowmulti textworkflowonesided mdvisual mdoutline codeoutline sourcesplit snippets mdvisualfind mdtable mdtableinput mdcomfort mdblocks searchundo editoroptions cmdw completion4d softwrapindent diffselection gitremotedialogs)
 # Der externe Diff-Export-Treiber kann den macOS-Speicherdialog nur am aktiven
 # Prozess bedienen. Ohne Treiber bleibt der direkte Start für die ENV-Diagnose.
 if [[ -n "${FASTRA_DIFFEXPORT_INPUT_DIR:-}" ]]; then
@@ -1627,12 +1627,11 @@ for t in "${TESTS[@]}"; do
         # daher Fokus → via `open` starten und von außen aktivieren. Der
         # gemeinsame Aufräumpfad `kill_leftovers` beendet die Test-App nach
         # Ergebnis und Timeout sofort, damit kein Fenster sichtbar bleibt.
-        # starten (LaunchServices) und von außen aktivieren.
         # Ein leeres Aufnahmeziel muss fehlen: Die App interpretiert schon
         # die Anwesenheit der Variable als Auftrag, PNGs dort zu speichern.
         review_environment=()
         for review_key in FASTRA_SELFTEST_MENU_ROOT_DIR FASTRA_JSONSTRESS_DIR FASTRA_BRACKET_SELECTION_DIR FASTRA_COLLECTION_REVIEW_DIR FASTRA_POORMANS_TEXT FASTRA_SAVEEXISTING_DIR FASTRA_MD_VISUAL_DIR FASTRA_MD_OUTLINE_DIR FASTRA_MD_VISUAL_FIND_DIR \
-            FASTRA_MD_TABLE_DIR FASTRA_MD_TABLE_REPRO_FILE FASTRA_MD_COMFORT_DIR FASTRA_TEXT_WORKFLOW_DIR \
+            FASTRA_GIT_COMMIT_DIR FASTRA_MD_TABLE_DIR FASTRA_MD_TABLE_REPRO_FILE FASTRA_MD_COMFORT_DIR FASTRA_TEXT_WORKFLOW_DIR \
             FASTRA_DIFFSELECTION_DIR FASTRA_DIFFEXPORT_INPUT_DIR FASTRA_DIFFEXPORT_DIR FASTRA_REMOTE_DIALOG_DIR \
             FASTRA_EDITOR_OPTIONS_DIR FASTRA_SOFTWRAPINDENT_DIR \
             FASTRA_SOFTWRAPINDENT_REVIEW_DIR FASTRA_SOFTWRAPINDENT_REVIEW_WIDTH; do

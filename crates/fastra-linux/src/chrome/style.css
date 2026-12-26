@@ -1,11 +1,11 @@
 .fastra-shell, .fastra-search { background: @fastra_surface; color: @fastra_text; font-family: "Geist", "Noto Sans", sans-serif; font-size: 12px; border: 0; padding: 0; margin: 0; box-shadow: none; }
 .fastra-shell decoration, .fastra-shell.csd { border: 0; padding: 0; margin: 0; box-shadow: none; }
 .window-chrome { background: @fastra_surface; padding: 0 6px 0 0; min-height: 36px; }
-.chrome-leading { background: @fastra_base; padding: 0 6px; padding-left: 0; }
+.chrome-leading { background: @fastra_base; padding: 0; }
 .chrome-icon, .window-chrome menubutton > button { min-width: 24px; min-height: 22px; padding: 0 2px; margin: 0 1px; border: 0; box-shadow: none; border-radius: 8px; background: transparent; color: @fastra_muted; }
 .chrome-icon:hover, .window-chrome menubutton > button:hover { background: @fastra_control; }
 .chrome-icon image { -gtk-icon-size: 13px; }
-.window-chrome .fastra-app-menu > button { padding: 0 6px; color: @fastra_text; }
+.window-chrome .fastra-app-menu > button { padding: 0 2px; color: @fastra_text; }
 .chrome-tabs { padding: 4px 10px; }
 .tab-insertion-mark { background: @fastra_accent; border-radius: 1px; min-width: 3px; min-height: 23px; }
 .tab-pill { background: transparent; border: 1px solid transparent; border-radius: 9px; padding: 0 7px; min-height: 26px; }
@@ -13,7 +13,7 @@
 .tab-pill label { font-size: 12px; }
 .tab-pill button { min-height: 18px; min-width: 16px; padding: 0; border: 0; background: transparent; box-shadow: none; color: @fastra_muted; }
 .tab-pill image { min-height: 14px; min-width: 14px; -gtk-icon-size: 12px; }
-.tab-count { margin: 0 8px; color: @fastra_text; }
+.tab-count { margin: 0 3px; color: @fastra_text; }
 .project-sidebar { background: @fastra_base; border-right: 1px solid @fastra_line; }
 .project-sidebar list, .project-sidebar row { background: transparent; }
 .project-sidebar row { padding: 0; }

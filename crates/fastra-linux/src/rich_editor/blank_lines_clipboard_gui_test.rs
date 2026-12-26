@@ -33,7 +33,7 @@ fn literal_code(source: &str) -> Vec<String> {
     }
     result
 }
-fn read_clipboard(view: &webkit6::WebView, reply: &Rc<RefCell<Option<Value>>>, markdown: bool) {
+fn read_clipboard(view: &crate::web::View, reply: &Rc<RefCell<Option<Value>>>, markdown: bool) {
     let clipboard = view.clipboard();
     let result = reply.clone();
     reply.borrow_mut().take();

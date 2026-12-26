@@ -27,15 +27,19 @@ fn main() {
     );
     let flags = output(Command::new("pkg-config").args(["--cflags", "icu-i18n", "icu-uc"]));
     let libs = output(Command::new("pkg-config").args(["--libs", "icu-i18n", "icu-uc"]));
+    let target_os = env::var("CARGO_CFG_TARGET_OS");
+    let windows = target_os.as_deref() == Ok("windows");
+    let gnullvm = windows && env::var("CARGO_CFG_TARGET_ABI").as_deref() == Ok("llvm");
+    let pic = (!windows).then_some("-fPIC");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let object = out.join("icu.o");
     let mut cc = Command::new(env::var_os("CC").unwrap_or_else(|| "cc".into()));
+    cc.args(pic);
     cc.args([
         "-std=c11",
         "-Wall",
         "-Wextra",
         "-Werror",
-        "-fPIC",
         "-O2",
         "-c",
         "native/icu.c",
@@ -52,13 +56,13 @@ fn main() {
     );
     println!("cargo:rerun-if-changed=native/four_d_macros.cpp");
     let macro_object = out.join("four_d_macros.o");
-    let mut cpp = Command::new("c++");
+    let mut cpp = Command::new(env::var_os("CXX").unwrap_or_else(|| "c++".into()));
+    cpp.args(pic);
     cpp.args([
         "-std=c++17",
         "-Wall",
         "-Wextra",
         "-Werror",
-        "-fPIC",
         "-O2",
         "-c",
         "native/four_d_macros.cpp",
@@ -92,11 +96,11 @@ fn main() {
         println!("cargo:rerun-if-changed={source}");
         let object = out.join(format!("{name}.o"));
         let mut cc = Command::new(env::var_os("CC").unwrap_or_else(|| "cc".into()));
+        cc.args(pic);
         cc.args([
             "-std=c11",
             "-D_DEFAULT_SOURCE",
             "-D_DARWIN_C_SOURCE",
-            "-fPIC",
             "-fvisibility=hidden",
             "-O2",
             "-c",
@@ -117,10 +121,10 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=native/regex-syntax");
     #[cfg(feature = "syntax-folding")]
-    folding::build(&out);
+    folding::build(&out, pic);
     println!(
         "cargo:rustc-link-lib={}",
-        if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        if target_os.as_deref() == Ok("macos") || gnullvm {
             "c++"
         } else {
             "stdc++"

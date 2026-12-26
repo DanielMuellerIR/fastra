@@ -1,6 +1,5 @@
 //! Lokale Branches an einer bestätigten Commit-ID erstellen; kein Checkout.
 use crate::*;
-use std::os::unix::fs::PermissionsExt;
 
 #[derive(Debug, Clone)]
 pub struct LocalBranches {
@@ -81,7 +80,7 @@ impl Repository {
                 "--no-notes".into(),
                 "--no-show-signature".into(),
                 "--format=%H%x00%s%x00".into(),
-                OsString::from_vec(oid.to_vec()),
+                git_arg(oid.to_vec())?,
                 "--".into(),
             ],
             policy,
@@ -108,8 +107,8 @@ impl Repository {
             cancellation,
         )?;
         let path = output_path(&output.stdout)?;
-        match fs::metadata(path) {
-            Ok(metadata) if metadata.permissions().mode() & 0o111 != 0 => Err(Error::InvalidInput(
+        match hook_exists(&path) {
+            Ok(true) => Err(Error::InvalidInput(
                 "reference-transaction hook requires the Git CLI",
             )),
             Ok(_) => Ok(()),
@@ -134,7 +133,7 @@ impl Repository {
             &[
                 "check-ref-format".into(),
                 "--branch".into(),
-                OsString::from_vec(name.clone()),
+                git_arg(name.clone())?,
             ],
             policy,
             cancellation,
@@ -191,8 +190,8 @@ impl Repository {
                 "branch".into(),
                 "--no-track".into(),
                 "--".into(),
-                OsString::from_vec(preview.name),
-                OsString::from_vec(preview.commit),
+                git_arg(preview.name)?,
+                git_arg(preview.commit)?,
             ],
             policy,
             cancellation,
@@ -200,5 +199,5 @@ impl Repository {
         )
     }
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

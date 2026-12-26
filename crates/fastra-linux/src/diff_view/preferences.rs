@@ -17,9 +17,7 @@ struct Queue {
 }
 thread_local! {static QUEUE:Rc<Queue>=Rc::new(Queue::default());}
 fn config_root() -> Result<PathBuf, String> {
-    let root = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    let root = crate::platform::base("XDG_CONFIG_HOME", ".config")
         .ok_or("No configuration directory available")?;
     if !root.is_absolute() {
         return Err("Configuration directory must be absolute".into());

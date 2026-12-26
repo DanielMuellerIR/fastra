@@ -273,12 +273,9 @@ impl State {
             .journals
             .borrow()
             .iter()
-            .map(|path| {
-                use std::os::unix::ffi::OsStrExt;
-                path.as_os_str().as_bytes().to_vec()
-            })
+            .map(|path| crate::platform::raw(path))
             .collect();
-        let width = stamp.width.clamp(760, 4000);
+        let width = stamp.width.clamp(crate::MIN_WINDOW_WIDTH, 4000);
         let height = stamp.height.clamp(700, 2400);
         let state = self.clone();
         let current = self.clone();

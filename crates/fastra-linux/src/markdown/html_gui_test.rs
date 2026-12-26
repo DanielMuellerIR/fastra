@@ -61,10 +61,7 @@ pub(super) fn start(ui: Rc<Ui>) {
                         eprintln!("NATIVE HTML DOM {value}");
                         assert!(value["center"].as_str().unwrap().contains("Centered © 🙂"));
                         assert_eq!(value["local"], 1);
-                        assert!(value["src"]
-                            .as_str()
-                            .unwrap()
-                            .starts_with("fastra-preview://image/"));
+                        assert!(value["src"].as_str().unwrap().starts_with(IMAGES));
                         assert_eq!(value["details"], true);
                         for key in ["script", "bad", "remote", "forged"] {
                             assert_eq!(value[key], false, "{key}");
@@ -121,7 +118,7 @@ pub(super) fn start(ui: Rc<Ui>) {
                         "real XTest Space toggles native details"
                     );
                     assert_eq!(value["blocked"], true);
-                    assert_eq!(value["uri"], BASE);
+                    assert!(preview.view.is_current_document());
                     assert_eq!(value["injected"], false);
                     assert_eq!(buffer_text(&doc.buffer), source);
                     assert_eq!(doc.revision.get(), revision.get());

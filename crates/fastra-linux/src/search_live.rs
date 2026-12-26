@@ -1,9 +1,9 @@
 //! Live-Auslöser bleiben von der Invalidierung innerhalb eines Suchlaufs getrennt.
 use super::*;
 #[cfg(debug_assertions)]
-pub(super) mod selftest;
-#[cfg(debug_assertions)]
 pub(super) mod detail_test;
+#[cfg(all(debug_assertions, unix))]
+pub(super) mod selftest;
 fn visible(ui: &Ui) -> bool {
     matches!(ui.scope.selected(), 0 | 4)
         && ui.window.is_visible()
@@ -29,10 +29,9 @@ pub(super) fn schedule(ui: &Rc<Ui>) {
         }) else {
             return;
         };
-        if ui
-            .active()
-            .is_some_and(|doc| doc.has_source_text() && !doc.is_rich_active() && !doc.close_pending.get())
-        {
+        if ui.active().is_some_and(|doc| {
+            doc.has_source_text() && !doc.is_rich_active() && !doc.close_pending.get()
+        }) {
             ui.search();
         }
     });
