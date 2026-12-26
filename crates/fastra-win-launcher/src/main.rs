@@ -1,9 +1,11 @@
 #![windows_subsystem = "windows"]
 
+mod runtime;
+
 use std::{
     env,
     ffi::{c_void, OsStr},
-    fs::{self, File},
+    fs::File,
     io::{self, Read},
     mem::{size_of, size_of_val, zeroed},
     os::windows::{
@@ -154,27 +156,6 @@ fn command_for(app: &Path) -> Vec<u16> {
     }
 }
 
-fn configure_runtime(directory: &Path, portable: bool) -> io::Result<()> {
-    env::set_var("XDG_DATA_DIRS", directory.join("share"));
-    env::set_var(
-        "GSETTINGS_SCHEMA_DIR",
-        directory.join("share/glib-2.0/schemas"),
-    );
-    let pixbuf = directory.join("lib/gdk-pixbuf-2.0");
-    for abi in fs::read_dir(pixbuf)? {
-        let cache = abi?.path().join("loaders.cache");
-        if cache.is_file() {
-            env::set_var("GDK_PIXBUF_MODULE_FILE", cache);
-            break;
-        }
-    }
-    if portable {
-        env::set_var("FASTRA_PORTABLE", "1");
-        env::set_var("FASTRA_DISABLE_UPDATES", "1");
-    }
-    Ok(())
-}
-
 struct HandleList {
     pointer: *mut c_void,
     _storage: Vec<usize>,
@@ -260,7 +241,7 @@ fn launch(version_query: bool) -> Result<u32, String> {
     if !app.is_file() {
         return Err(format!("{} fehlt / is missing", app.display()));
     }
-    configure_runtime(&directory, directory == root).map_err(|error| error.to_string())?;
+    runtime::configure_runtime(&directory, directory == root).map_err(|error| error.to_string())?;
 
     let application = wide(&app);
     let mut command = command_for(&app);

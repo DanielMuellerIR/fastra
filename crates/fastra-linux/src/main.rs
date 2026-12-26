@@ -3031,6 +3031,25 @@ fn build_window(app: &gtk::Application, initial: Option<desktop_open::InitialDoc
 }
 const MIN_WINDOW_WIDTH: i32 = 380;
 
+#[cfg(windows)]
+#[path = "../../fastra-win-launcher/src/runtime.rs"]
+mod windows_runtime;
+
+#[cfg(windows)]
+fn configure_windows_bundle() -> std::io::Result<()> {
+    let executable = std::env::current_exe()?;
+    // Quellbuilds benutzen die Umgebung des SDK. Nur das paketierte
+    // Programm trägt den Namen fastra-app.exe.
+    if executable
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("fastra-app.exe"))
+    {
+        let directory = executable.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+        windows_runtime::configure_runtime(directory, directory.join(".portable").is_file())?;
+    }
+    Ok(())
+}
+
 fn main() {
     #[cfg(windows)]
     if let Some(code) = viewer::worker_entry() {
@@ -3077,6 +3096,12 @@ fn main() {
     {
         println!("Fastra {}", env!("FASTRA_PRODUCT_VERSION"));
         return;
+    }
+    #[cfg(windows)]
+    if let Err(error) = configure_windows_bundle() {
+        windows_native::attach_parent_console();
+        eprintln!("Fastra: Windows-Laufzeit nicht verfügbar / Windows runtime unavailable: {error}");
+        std::process::exit(2);
     }
     #[cfg(windows)]
     match application_lifecycle::windows_instance() {
