@@ -17209,13 +17209,18 @@ enum SelfTest {
                 // den neuen Tab. Vor dem einzigen echten Klick die sichtbare
                 // Beschriftung des Ergebnistabs in den Ausschnitt holen.
                 try await wait("Zieltab sichtbar") {
+                    // Der Auswahlmarker ist nur ein Punkt. Für den sichtbaren
+                    // Ausschnitt zählt die ganze Tabfläche ohne Schließknopf.
                     guard scrollTabIntoView(id: id, in: root),
-                          let marker = ["current", "comparison", "idle"].compactMap({
-                              markerView(id: "documentTab-" + $0 + "-" + id.uuidString, in: root)
-                          }).first, let clip = marker.enclosingScrollView?.contentView else { return false }
+                          let marker = markerView(id: "documentTabFrame-" + id.uuidString, in: root),
+                          let close = markerView(id: "tabClose-" + id.uuidString, in: root),
+                          let clip = marker.enclosingScrollView?.contentView else { return false }
                     let bounds = marker.convert(marker.bounds, to: nil)
                     let strip = clip.convert(clip.bounds, to: nil)
-                    let visible = bounds.intersection(strip)
+                    let label = CGRect(x: bounds.minX, y: bounds.minY,
+                                       width: max(0, close.convert(close.bounds, to: nil).minX - bounds.minX),
+                                       height: bounds.height)
+                    let visible = label.intersection(strip)
                     guard visible.width >= 8, visible.height > 0 else { return false }
                     return sendMouseClick(at: NSPoint(x: visible.midX, y: visible.midY),
                                           in: window, modifiers: [])
