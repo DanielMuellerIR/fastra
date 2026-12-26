@@ -17205,16 +17205,21 @@ enum SelfTest {
             }
             @MainActor func selectTab(_ id: UUID) async throws {
                 let root = try value(window.contentView, "Fensterinhalt fehlt")
-                scrollTabIntoView(id: id, in: root)
-                let marker = try value(["current", "comparison", "idle"].compactMap {
-                    markerView(id: "documentTab-" + $0 + "-" + id.uuidString, in: root)
-                }.first, "Tabmarker fehlt")
-                // Ein langer Tab kann breiter als der sichtbare Streifen
-                // sein. Dann ist nur ein Teil seiner Beschriftung anklickbar.
-                let visible = marker.visibleRect.intersection(marker.bounds)
-                try require(!visible.isEmpty, "Zieltab nach Scrollen nicht sichtbar")
-                let point = marker.convert(NSPoint(x: visible.midX, y: visible.midY), to: nil)
-                try require(sendMouseClick(at: point, in: window, modifiers: []), "Tabklick fehlgeschlagen")
+                // Nach dem Öffnen des Paares zentriert SwiftUI zunächst
+                // den neuen Tab. Vor dem einzigen echten Klick die sichtbare
+                // Beschriftung des Ergebnistabs in den Ausschnitt holen.
+                try await wait("Zieltab sichtbar") {
+                    guard scrollTabIntoView(id: id, in: root),
+                          let marker = ["current", "comparison", "idle"].compactMap({
+                              markerView(id: "documentTab-" + $0 + "-" + id.uuidString, in: root)
+                          }).first, let clip = marker.enclosingScrollView?.contentView else { return false }
+                    let bounds = marker.convert(marker.bounds, to: nil)
+                    let strip = clip.convert(clip.bounds, to: nil)
+                    let visible = bounds.intersection(strip)
+                    guard visible.width >= 8, visible.height > 0 else { return false }
+                    return sendMouseClick(at: NSPoint(x: visible.midX, y: visible.midY),
+                                          in: window, modifiers: [])
+                }
                 try await wait("Tab montiert") {
                     workspace.activeTabID == id && window.contentView.flatMap { markerView(id: "folderComparisonFinished", in: $0) } != nil
                 }
@@ -21183,9 +21188,10 @@ enum SelfTest {
                             stage = "\(mode) \(dark ? "dunkel" : "hell") \(wide ? "breit" : "Minimum")"
                             // Im Quelltextmodus muss auch die Vorschau Platz
                             // haben. Bei 380 pt wird sie absichtlich ausgehängt.
-                            let minimum = visual ? MainWindowSizing.minimumWidth
-                                : SidebarVisibility.minimumEditorWidth + ResizableDivider.thickness
-                                + SidebarVisibility.minimumPreviewWidth
+                            let splitWidth = CGFloat(SidebarLayout.minimumSidebarWidth)
+                                + 2 * ResizableDivider.thickness + SidebarVisibility.minimumEditorWidth
+                                + 320 // eingestellte Breite der schmalen Vorschau
+                            let minimum = visual ? MainWindowSizing.minimumWidth : splitWidth
                             window.setContentSize(NSSize(width: wide ? 1200 : minimum, height: 800))
                             ws.markdownPreviewWidth = wide ? 820 : 320
                             try await ready(web)
