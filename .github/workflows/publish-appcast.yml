@@ -229,12 +229,14 @@ jobs:
 
           xmllint --noout site/appcast.xml
 
-          if [[ -n "${LINUX_UPDATE_PACKAGE:-}" ]]; then
+          if [[ -n "${LINUX_UPDATE_PACKAGE:-}" || -n "${WINDOWS_UPDATE_DIR:-}" ]]; then
             export PATH="$(brew --prefix openssl@3)/bin:$PATH"
             if [[ "$(openssl version)" != "OpenSSL 3."* ]]; then
-              echo "FEHLER: Für die Linux-Feed-Prüfung ist OpenSSL 3 erforderlich." >&2
+              echo "FEHLER: Für die Feed-Prüfung ist OpenSSL 3 erforderlich." >&2
               exit 1
             fi
+          fi
+          if [[ -n "${LINUX_UPDATE_PACKAGE:-}" ]]; then
             printf '%s' "$SPARKLE_PRIVATE_KEY" | python3 -B tools/linux-package/feed.py \
               "$LINUX_UPDATE_PACKAGE" "${RELEASE_TAG#v}" site/linux-feed.json \
               --signer "$(dirname "$tool")/sign_update" --key-stdin

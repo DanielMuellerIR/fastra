@@ -117,7 +117,15 @@ impl Drop for DirectoryStream {
     }
 }
 pub(super) fn names(directory: &File, limit: usize) -> Result<Vec<PathBuf>, Error> {
-    let fd = unsafe { libc::fcntl(directory.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    // Ein duplizierter Deskriptor teilt die Leseposition mit dem Original.
+    // Jede Prüfung muss wieder beim ersten Verzeichniseintrag beginnen.
+    let fd = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            c".".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
     if fd < 0 {
         return Err(io(std::io::Error::last_os_error()));
     }

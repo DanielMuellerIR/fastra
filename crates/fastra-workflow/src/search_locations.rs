@@ -501,6 +501,7 @@ impl Store {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStringExt;
     #[test]
     fn roots_flags_file_sets_and_fresh_writers_survive_reopen() {
         let dir = tempfile::tempdir().unwrap();

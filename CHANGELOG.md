@@ -12,6 +12,7 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 ### Behoben
 
 - **Textdateien öffnen.** Fastra öffnet Dateien mit der Endung `.txt` und Dateien ohne Endung direkt, ohne auf das Importwerkzeug zu warten. Unter Windows und Linux zeigt das Startfenster bei einer einzelnen solchen Datei gleich das Dokument. Damit entfällt der Wechsel vom leeren Starttab, der unter Windows mit aktiven Bedienungshilfen zum Absturz führen konnte.
+- **Linux-Import.** Bei wiederholter Prüfung eines Importordners zählt Fastra alle Einträge erneut. So gilt die Obergrenze auch nach einem vorherigen Durchlauf.
 
 ## [v1.244.5] — 2026-12-26
 

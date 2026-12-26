@@ -457,7 +457,7 @@ mod tests {
         put(&foreign, "secret", b"foreign");
         std::os::unix::fs::symlink(&foreign, a.join("dir")).unwrap();
         put(&b, "dir/secret", b"other");
-        let fifo = cpath(&a.join("fifo")).unwrap();
+        let fifo = CString::new(a.join("fifo").as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         let result =
             compare_folders(&a, &b, FolderLimits::default(), &Cancellation::default()).unwrap();

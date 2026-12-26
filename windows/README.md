@@ -129,6 +129,13 @@ für Fastra, `fastra-control` und `fastra-diff` setzen. Der Wert darf 1 bis
 .\windows\test-smoke.ps1 -Bundle "$env:LOCALAPPDATA/Fastra" -Arch x64
 ```
 
+In einer normalen interaktiven Windows-Sitzung prüft
+`windows/test-file-start.ps1 -Bundle windows/out/smoke/portable` zusätzlich
+den ersten sichtbaren Tab über Windows UI Automation. Der Test startet
+Launcher und Editor jeweils mit einer eigenen Textdatei und getrennten
+Einstellungen. Auch mit installiertem Poor Man’s Text muss der Dateiname
+direkt erscheinen.
+
 Das Smoke-Skript prüft die PE-Maschine, den Importgraphen samt Delay-Imports
 und startet App und Launcher mit bereinigtem PATH für `--version`. Der
 Bundle-Collector ist auch separat nutzbar. `collect-runtime.py --help` listet

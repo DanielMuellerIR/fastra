@@ -188,10 +188,11 @@ fn state(ui: &Rc<Ui>) -> Rc<State> {
 pub(super) fn open_files(ui: &Rc<Ui>, files: &[gio::File]) {
     state(ui).request(files);
 }
-pub(crate) type InitialDocument = (PathBuf, Result<crate::viewer::Loaded, crate::viewer::Error>);
+pub(crate) type InitialDocument = (PathBuf, crate::viewer::Loaded);
 
 pub(super) fn open_after_restore(
     files: Vec<gio::File>,
+    during_start: bool,
     startup: Rc<StartupLoads>,
     current: impl Fn() -> bool + 'static,
     create: impl FnOnce(Option<InitialDocument>) -> Rc<Ui> + 'static,
@@ -212,7 +213,7 @@ pub(super) fn open_after_restore(
             let mut target = None;
             // Bei einer gemeinsamen Ordner-/Dateiauswahl gehören die Tabs in
             // das neue Projektfenster.
-            if items.project.is_none() {
+            if during_start && items.project.is_none() {
                 startup.active();
                 let windows = super::application_lifecycle::ordinary_windows().unwrap_or_default();
                 items.files.retain(|path| {
@@ -257,8 +258,18 @@ pub(super) fn open_after_restore(
                     move |result| {
                         if current() {
                             match result {
-                                Ok(document) => {
-                                    create(Some(document));
+                                Ok((path, Ok(loaded))) => {
+                                    create(Some((path, loaded)));
+                                }
+                                Ok((path, Err(error))) => {
+                                    // Erst das Fenster samt Statusanzeige einrichten.
+                                    let ui = create(None);
+                                    ui.status.set_text(&format!(
+                                        "{}: {}: {}",
+                                        ui.lang.text("Datei nicht geöffnet", "File not opened"),
+                                        crate::project_view::display(&path),
+                                        error.message(ui.lang.0)
+                                    ));
                                 }
                                 Err(error) => create(None).status.set_text(&error),
                             }

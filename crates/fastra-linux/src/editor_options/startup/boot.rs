@@ -105,8 +105,12 @@ fn begin(state: &Rc<State>, app: &gtk::Application) {
         let request = state.boot.requests.borrow_mut().pop_front();
         let Some(request) = request else { break };
         if let Request::Open { files, during_start } = request {
-            if during_start {
-                open_after_restore(state, app, files);
+            // Auch bei einer zweiten Übergabe ein neues Textfenster
+            // bereits mit Dokument zeigen. Nur beim Start deduplizieren.
+            let single_text = files.len() == 1
+                && files[0].path().as_deref().is_some_and(crate::import_view::plain_text);
+            if during_start || single_text {
+                open_after_restore(state, app, files, during_start);
                 return;
             }
             let ui = create(state, app, None);
@@ -116,7 +120,12 @@ fn begin(state: &Rc<State>, app: &gtk::Application) {
         create(state, app, None);
     }
 }
-fn open_after_restore(state: &Rc<State>, app: &gtk::Application, files: Vec<gio::File>) {
+fn open_after_restore(
+    state: &Rc<State>,
+    app: &gtk::Application,
+    files: Vec<gio::File>,
+    during_start: bool,
+) {
     state.boot.routing_open.set(true);
     let generation = state.boot.generation.get();
     let current = state.clone();
@@ -127,6 +136,7 @@ fn open_after_restore(state: &Rc<State>, app: &gtk::Application, files: Vec<gio:
     let hold = app.hold();
     crate::desktop_open::open_after_restore(
         files,
+        during_start,
         state.boot.startup_loads.clone(),
         move || current.boot.generation.get() == generation,
         move |initial| create(&owner, &window_app, initial),

@@ -2527,19 +2527,10 @@ fn build_window(app: &gtk::Application, initial: Option<desktop_open::InitialDoc
         }
     });
 
-    match initial {
-        Some((path, Ok(loaded))) => {
-            ui.display_loaded_path(path, loaded, None);
-        }
-        Some((_, Err(error))) => {
-            ui.add_welcome();
-            ui.status.set_text(&format!(
-                "{}: {}",
-                ui.lang.text("Datei nicht geöffnet", "File not opened"),
-                error.message(ui.lang.0)
-            ));
-        }
-        None => ui.add_welcome(),
+    if let Some((path, loaded)) = initial {
+        ui.display_loaded_path(path, loaded, None);
+    } else {
+        ui.add_welcome();
     }
     ui.invalidate();
     chrome::mount(&ui, &toolbar, &document_search, &form, &search);

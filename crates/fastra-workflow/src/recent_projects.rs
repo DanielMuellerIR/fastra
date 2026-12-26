@@ -110,6 +110,7 @@ impl Store {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::{symlink, PermissionsExt};
     fn remember(store: &Store, path: &str) {
         store.apply(&Change::Remember(path.into())).unwrap();

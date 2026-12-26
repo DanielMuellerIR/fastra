@@ -67,9 +67,9 @@ def main():
     if not args.signer or not args.output:
         parser.error("--signer und --output gehören zusammen")
     raw = message.read_bytes()
+    if raw != prepare(args.directory, args.version):
+        raise ValueError("Das Windows-Manifest stimmt nicht mit den Paketen überein.")
     data = json.loads(raw)
-    if data["version"] != args.version:
-        raise ValueError("Falsche Feed-Version.")
     try:
         result = subprocess.run([str(args.signer), "--ed-key-file", "-", "-p", str(message)],
                                 check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

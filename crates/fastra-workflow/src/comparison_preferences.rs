@@ -130,6 +130,7 @@ impl Store {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStringExt;
     #[test]
     fn concurrent_fields_and_recent_paths_are_merged_after_cas_retry() {
         let root = tempfile::tempdir().unwrap();
