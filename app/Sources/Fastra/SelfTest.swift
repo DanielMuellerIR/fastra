@@ -715,6 +715,18 @@ enum SelfTest {
                     finish(false, "kein sichtbares Hauptfenster — \(book.summary) — \(windowsSummary())")
                 },
                 then: {
+                    // Diese Proben bedienen sichtbare Seitenleisten, eine
+                    // geteilte Vorschau oder beide Vergleichsspalten. Ein
+                    // geerbtes schmales Fenster blendet diese Bereiche aus.
+                    switch requestedTest {
+                    case "mdassist", "gitstagefolder", "gitpushbutton", "gitchangesdualstatus",
+                         "gitmultidiscard", "diffnowrap", "diffsplit":
+                        if let window = mainWindowForAXChecks(), let screen = window.screen {
+                            window.setFrame(MainWindowSizing.newWindowFrame(inVisibleScreen: screen.visibleFrame),
+                                            display: true)
+                        }
+                    default: break
+                    }
                     // Einmalige Settle-Pause, bewusst keine Warteschleife.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { body() }
                 })
@@ -17197,7 +17209,12 @@ enum SelfTest {
                 let marker = try value(["current", "comparison", "idle"].compactMap {
                     markerView(id: "documentTab-" + $0 + "-" + id.uuidString, in: root)
                 }.first, "Tabmarker fehlt")
-                try require(sendTabClick(on: marker, in: window, modifiers: []) == nil, "Tabklick fehlgeschlagen")
+                // Ein langer Tab kann breiter als der sichtbare Streifen
+                // sein. Dann ist nur ein Teil seiner Beschriftung anklickbar.
+                let visible = marker.visibleRect.intersection(marker.bounds)
+                try require(!visible.isEmpty, "Zieltab nach Scrollen nicht sichtbar")
+                let point = marker.convert(NSPoint(x: visible.midX, y: visible.midY), to: nil)
+                try require(sendMouseClick(at: point, in: window, modifiers: []), "Tabklick fehlgeschlagen")
                 try await wait("Tab montiert") {
                     workspace.activeTabID == id && window.contentView.flatMap { markerView(id: "folderComparisonFinished", in: $0) } != nil
                 }
@@ -21164,7 +21181,12 @@ enum SelfTest {
                         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                         for wide in [false, true] {
                             stage = "\(mode) \(dark ? "dunkel" : "hell") \(wide ? "breit" : "Minimum")"
-                            window.setContentSize(NSSize(width: wide ? 1200 : MainWindowSizing.minimumWidth, height: 800))
+                            // Im Quelltextmodus muss auch die Vorschau Platz
+                            // haben. Bei 380 pt wird sie absichtlich ausgehängt.
+                            let minimum = visual ? MainWindowSizing.minimumWidth
+                                : SidebarVisibility.minimumEditorWidth + ResizableDivider.thickness
+                                + SidebarVisibility.minimumPreviewWidth
+                            window.setContentSize(NSSize(width: wide ? 1200 : minimum, height: 800))
                             ws.markdownPreviewWidth = wide ? 820 : 320
                             try await ready(web)
                             _ = try await web.evaluateJavaScript("window.scrollTo(0,0);window.fastraMarkdownPresentation.update();")
