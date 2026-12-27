@@ -1,14 +1,13 @@
 # Third-Party Notices
 
-Fastra bündelt und linkt die unten aufgeführte Drittsoftware. Für jede Komponente
-sind Lizenz und der vollständige Lizenztext bzw. Copyright-Vermerk wiedergegeben,
-wie es die jeweiligen Lizenzen (MIT, BSD, Apache-2.0, SIL OFL) verlangen. Wo
-eine Komponente mehrere externe Lizenztexte zusammenfasst, liegt ihre vollständige
-Upstream-Lizenzdatei zusätzlich im ausgelieferten App-Bundle bei.
-
 Fastra selbst steht unter der MIT-Lizenz, © 2026 Daniel Müller (siehe `LICENSE`).
+Welche Komponenten mitgeliefert werden, hängt von der Plattform und der Version ab.
+Die Übersicht nennt zentrale Bestandteile. Die Lizenztexte der jeweiligen Pakete
+findest du an folgenden Stellen.
 
-Stand: 2026-11-26.
+- **macOS** — Im App-Paket unter `Contents/Resources/` liegen `Third-Party-Notices.md` und `Sparkle-LICENSE.txt`. Siehe [Buildskript](app/build.sh).
+- **Linux** — Unter `share/licenses/fastra/` liegen die beim Paketbau erzeugte Liste `THIRD-PARTY-NOTICES.txt`, die Einzeltexte für Rust- und JavaScript-Abhängigkeiten, ICU, Schriften und Grammatiken sowie diese Datei als `THIRD-PARTY-NOTICES-upstream.md`. Siehe [Paketbau](tools/linux-package/stage.py) und [Quellen der JavaScript-Lizenzen](tools/linux-package/licenses/SOURCES.md).
+- **Windows 11** — `THIRD-PARTY-NOTICES.md` im Paket ergänzt diese Datei um die tatsächlich verwendeten MSYS2-Pakete samt Versionen. Die zugehörigen Lizenztexte stehen unter `licenses/`. Siehe [Paketbau](tools/windows-native/collect-runtime.py) und [Windows-Komponenten](#windows-11-laufzeitkomponenten-x64--arm64).
 
 ## Übersicht
 
@@ -1593,7 +1592,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 Die Windows-Pakete (`Fastra-*-windows-{arm64,x64}-{portable,setup}.zip`) bündeln neben dem Fastra-Code und den oben genannten Bibliotheken folgende Windows-spezifische Laufzeitkomponenten. Die vollständigen Einzel-Lizenztexte aller tatsächlich gebündelten MSYS2-Pakete sowie von WebView2 werden beim Paketbau automatisch unter `licenses/` im jeweiligen Windows-Paket mitgeliefert.
 
-- **Microsoft Edge WebView2 Loader (`WebView2Loader.dll`) & Runtime** — Microsoft Software License Terms (`licenses/WebView2-SDK.txt`, <https://developer.microsoft.com/microsoft-edge/webview2/>).
+- **Microsoft Edge WebView2 Loader (`WebView2Loader.dll`)** — Microsoft Software License Terms (`licenses/WebView2-SDK.txt`, <https://developer.microsoft.com/microsoft-edge/webview2/>). Die WebView2-Laufzeit selbst ist nicht im Paket enthalten. Sie muss auf dem Zielsystem vorhanden sein.
 - **AccessKit C API (`libaccesskit-c-0.18.dll`)** — Apache-2.0 / MIT (`licenses/mingw-w64-clang-*-accesskit-c/`), eingebunden in die selbstgebaute `libgtk-4-1.dll` für Windows UI Automation und Narrator.
 - **GTK 4 (`libgtk-4-1.dll`), GtkSourceView 5, Pango (`libpango-1.0-0.dll`, inkl. Fastra-Soft-Wrap-Patch), GLib/GIO/GdkPixbuf/Cairo/HarfBuzz/Graphene** — LGPL-2.1-or-later / MIT / BSD (Quell- und Paketlizenztexte unter `licenses/` im Paket).
 - **ICU 78.3 (`libicudt78.dll`, `libicuuc78.dll`, `libicuin78.dll`)** — Unicode-3.0-Lizenz (`licenses/mingw-w64-clang-*-icu/`).

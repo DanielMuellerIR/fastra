@@ -35,6 +35,13 @@ if [[ ! -x "$APP_BIN" || ! -d "$BUILD_RESOURCE_DIR" ]]; then
     exit 1
 fi
 
+BUNDLED_LICENSE="$APP/Contents/Resources/LICENSE"
+if [[ -L "$BUNDLED_LICENSE" || ! -s "$BUNDLED_LICENSE" ]] \
+    || ! cmp -s "$SCRIPT_DIR/../LICENSE" "$BUNDLED_LICENSE"; then
+    echo "Portabilitätsprüfung: Projektlizenz fehlt oder weicht ab." >&2
+    exit 1
+fi
+
 if [[ ! -x "$APP/Contents/Helpers/fastra-diff" ]] \
    || ! "$APP/Contents/Helpers/fastra-diff" --capabilities --json > /dev/null; then
     echo "Portabilitätsprüfung: fastra-diff fehlt oder funktioniert nicht." >&2

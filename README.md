@@ -6,8 +6,7 @@
 
 **🌐 Sprache / Language:** [English](README.md) · [Deutsch](README.de.md)
 
-Fastra is an open-source text editor for macOS and Linux for editing
-Markdown and source code and reviewing changes in Git projects.
+Fastra is an open-source editor for Markdown and source code on macOS, Linux and Windows 11.
 
 Edit Markdown in its formatted view or in source with a preview. Open folders
 as projects, compare file versions side by side, and use your installed Git
@@ -22,24 +21,18 @@ complete preview before Fastra writes.
 
 ## Download and installation
 
-Ready-made builds are available as DMGs on the
-[releases page](https://github.com/DanielMuellerIR/fastra/releases):
-download the DMG, open it, and drag Fastra into your Applications folder.
-The DMG is signed with a Developer ID and notarized by Apple, so Gatekeeper
-opens it without warnings. Fastra must first be installed from a DMG; signed
-in-app updates are available from version 1.19.1 onward under **Fastra → Check
-for Updates…**. Requires macOS 14+ (Apple Silicon).
+Choose a package on the [releases page](https://github.com/DanielMuellerIR/fastra/releases).
 
-For Linux x86-64, get the DEB or a portable archive from the same releases page. The [Linux packaging guide (German)](docs/linux-port/F16-PACKAGING.md) lists the requirements.
+- **macOS 14 or later, Apple silicon.** Open the signed and notarized DMG and drag Fastra to Applications. From version 1.19.1, choose **Fastra → Check for Updates…** to install signed updates after confirmation.
+- **[Linux x86-64](#linux).** Choose the DEB package or a portable archive. Check the [required system libraries](docs/linux-port/F16-PACKAGING.md) first.
+- **[Windows 11](#windows-11-x64-and-arm64).** Choose x64 or ARM64, then download the setup ZIP for your account or the portable ZIP. Markdown preview and visual editing require the WebView2 Runtime on your PC.
 
 ## Features
 
 - **Text snippets:** Manage local named templates with fillable placeholders, preview the complete result, and insert into source or formatted Markdown with one Undo step. Bounded JSON import and export preserve existing snippets.
 - **Split source editor:** Edit two independent views of the same text with a shared document undo history.
-- **Local snapshot control**: The bundled [`fastra-control` helper](docs/LOCAL-CONTROL.en.md)
-  opens bounded read-only text in a separate session and reports confirmed
-  content and selection through jobs. AppleScript uses the same controller. Handoffs with
-  provenance adopt an owned session copy and show the archive chain and binding limits.
+- [`fastra-control`](docs/LOCAL-CONTROL.en.md) opens a read-only copy of a text file in a separate session. Scripts can check which text and selection Fastra displays. On macOS, AppleScript uses the same interface. For text from an archive, Fastra can also show the file name and the chain of nested archives it came from.
+
 - **Diff report**: Export finished file and Git comparisons as a UTF-8 differences list.
 - **Drag tabs to reorder them or move them between windows.** Drag a saved file to another app to share its last saved version.
 - **Saved code explanations**: Replay prepared explanations alongside syntax-coloured
@@ -89,15 +82,12 @@ For Linux x86-64, get the DEB or a portable archive from the same releases page.
 - **Printing (⌘P)**: source text with line numbers, header/footer and page
   numbers — or, for Markdown, the rendered preview with tables, formulas and
   diagrams. Hex dumps, images and PDFs print as well.
-- **Light & dark mode** in both native apps. The Mac app uses SwiftUI/AppKit,
-  and the Linux app uses GTK 4.
-- **Local & private**: No accounts, telemetry, document uploads, or subscription.
-  macOS and Linux check their own signed Fastra update feeds. The Mac update
-  check sends no hardware or system profile.
+- **Light and dark modes.** The Mac app uses SwiftUI and AppKit. Linux and Windows use GTK 4.
+- **Privacy.** Fastra requires no account or subscription and sends no telemetry or document contents. Update checks contact the release servers. The Mac updater sends no hardware or system profile.
 
 ## Projects and Git, in the editor
 
-With Git installed, both apps can show, stage, and commit changes. The Linux
+With Git installed, you can view, stage and commit changes on macOS and Linux. The Linux
 history view lets you explore commits, parents, and file diffs. The text
 search in Git history (`git log -S`) and the graph and remote details below
 describe the Mac app.
@@ -112,9 +102,8 @@ a text editor first, not a replacement for a full Git client.
   commit from the sidebar. During merge, rebase, cherry-pick and revert
   conflicts, a compact bar in the normal editor navigates conflict blocks,
   accepts either or both sides with native Undo, and marks only the verified,
-  saved file version as resolved. Binary files, including text-decodable files
-  that Git classifies as binary through attributes, and partially loaded files
-  get an honest limitation instead of a text-only resolver.
+  saved file version as resolved. The text conflict editor is unavailable for binary files,
+  files marked as binary by Git attributes and files loaded only in part.
 - The **Graph** view renders branches and merges as a native multi-lane history,
   with branch and tag labels. Expand a commit to see its files; double-click a
   commit or file to open its diff in an editor tab. Text patches can use a
@@ -204,7 +193,7 @@ failing silently.
   XML. Text-menu transformations can strip token suffixes from canonical 4D
   exports or add command tokens again.
 
-On both platforms, Fastra can run supported text macros from existing 4D
+On macOS and Linux, Fastra can run supported text macros from existing 4D
 Macros v2 files in user and component locations. Simple text macros insert
 directly on macOS and show a diff before adoption on Linux. Supported
 method-completion macros require `tool4d` and a compatible MacroRun project,
@@ -357,10 +346,6 @@ editors. The more advanced ones:
 - Large and binary files have guarded views, including a read-only hex view
   with an explicit edit mode.
 
-Fastra deliberately stays approachable: There are editors with even more
-machinery, and a matching learning curve to go with it. Fastra covers the
-everyday cases without a manual.
-
 By default, Fastra reopens the last project windows and saved documents on
 the next launch. You can turn this off under **Settings → Startup**. Contents
 of unsaved or untitled documents are deliberately never stored or restored. If
@@ -441,21 +426,15 @@ Linux user installations include **Updates …**: automatic daily GitHub checks 
 
 ## Windows 11 (x64 and ARM64)
 
-Portable ZIP archives and per-user installers (`%LOCALAPPDATA%\Fastra`) are available for Windows 11 on both **x64** and **ARM64**. The Windows build shares the Rust core and GTK4/GtkSourceView5 interface with Linux, pairs it with an embedded **WebView2** surface (strictly locked to local virtual origins with zero outbound network traffic) for Markdown preview, WYSIWYG editing, and PDF/system printing, bundles private fonts (`Sora`, `Geist`, `Geist Mono`), pinned ICU 78.3, patched Pango soft-wrap, and AccessKit-enabled GTK4 for Windows UI Automation and Narrator.
+Setup installs Fastra in `%LOCALAPPDATA%\Fastra` for your account. For portable use, extract the ZIP to a folder you can write to.
 
-- **Local helpers:** Integrates with locally installed `md-clip.exe` (Smart Paste HTML/RTF → Markdown with atomic Undo) and `poormans-text.exe` (document and collection import with progress, cooperative cancel, and `App Paths\Fastra.exe` round-trip) without duplicating converter logic.
+The Windows app shares its Rust core and GTK 4 interface with Linux. It uses WebView2 for local Markdown preview, visual editing and printing. The package includes the WebView2 loader. Windows supplies the runtime, which can also be installed separately. The package includes Sora, Geist and Geist Mono fonts, ICU 78.3 and a patched version of Pango for soft wrapping. AccessKit connects the interface to Windows UI Automation and Narrator.
+
+- **Local tools.** Install `md-clip.exe` to paste HTML or RTF as Markdown. Install `poormans-text.exe` to import documents or collections. You can follow the progress and cancel an import.
 - **Updates:** Per-user installations support Ed25519-signed side-by-side updates (`Updates …`) only after explicit confirmation, keeping active sessions and unsaved tabs open until the next regular restart. Portable and source builds do not initiate update network requests.
 - **Build & package from source:** See [windows/README.md](windows/README.md) (`tools/windows-native/build-runtime.py`, `windows/build.ps1`, `windows/package.ps1`, `windows/test-smoke.ps1`, and `windows/test-hardware-x64.ps1`).
 
-## Requirements & installation
-
-- macOS 14+ (Apple Silicon)
-- Download the DMG from [Releases](../../releases), drag Fastra into
-  `/Applications`, done.
-- Starting with 1.19.1, future signed releases are available through
-  **Fastra → Check for Updates…** and are installed only after confirmation.
-
-### Build from source
+## Build from source on macOS
 
 ```bash
 cd app
@@ -473,7 +452,4 @@ Details (German): [Build and test](docs/BUILD-AND-TEST.md) ·
 
 [MIT](LICENSE), © 2026 Daniel Müller
 
-Fastra bundles and links third-party software (Sparkle, ripgrep, PCRE2, the CodeEdit and
-tree-sitter components, cmark-gfm, and the Markdown-preview assets). Their
-licenses and copyright notices are collected in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+See the [third-party notices](THIRD-PARTY-NOTICES.md) for the software, fonts and data used by Fastra. Each platform ships additional license files.

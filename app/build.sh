@@ -2187,6 +2187,7 @@ ditto "$SPARKLE_SOURCE" "$SPARKLE_FRAMEWORK"
 rm -rf "$SPARKLE_FRAMEWORK/Versions/B/XPCServices" "$SPARKLE_FRAMEWORK/XPCServices"
 
 # Lizenzhinweise gehören in die verteilte App, nicht nur ins Quell-Repository.
+cp ../LICENSE "$APP/Contents/Resources/LICENSE"
 cp ../THIRD-PARTY-NOTICES.md "$APP/Contents/Resources/Third-Party-Notices.md"
 SPARKLE_LICENSE="$(find .build/artifacts/sparkle -type f -name LICENSE -print -quit 2>/dev/null || true)"
 if [ -z "$SPARKLE_LICENSE" ]; then
