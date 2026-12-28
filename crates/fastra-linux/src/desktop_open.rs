@@ -189,6 +189,7 @@ pub(super) fn open_files(ui: &Rc<Ui>, files: &[gio::File]) {
     state(ui).request(files);
 }
 pub(crate) type InitialDocument = (PathBuf, crate::viewer::Loaded);
+type LoadedPath = (PathBuf, Result<crate::viewer::Loaded, crate::viewer::Error>);
 
 pub(super) fn open_after_restore(
     files: Vec<gio::File>,
@@ -202,7 +203,7 @@ pub(super) fn open_after_restore(
     let paths: Option<Vec<_>> = files.iter().map(gio::File::path).collect();
     git_view::background(
         move || inspect(paths.unwrap_or_default()),
-        after_quit(current.clone(), move |result| {
+        after_quit::<Items>(current.clone(), move |result| {
             let Ok(mut items) = result else {
                 open_files(&create(None), &files);
                 done();
@@ -255,7 +256,7 @@ pub(super) fn open_after_restore(
                         crate::application_lifecycle::hold_worker("single-open");
                         Ok((path, loaded))
                     },
-                    after_quit(current, move |result| {
+                    after_quit::<LoadedPath>(current, move |result| {
                         match result {
                             Ok((path, Ok(loaded))) => {
                                 create(Some((path, loaded)));
@@ -293,8 +294,8 @@ pub(super) fn open_after_restore(
 }
 fn after_quit<T: 'static>(
     current: Rc<impl Fn() -> bool + 'static>,
-    deliver: impl FnOnce(T) + 'static,
-) -> impl FnOnce(T) {
+    deliver: impl FnOnce(Result<T, String>) + 'static,
+) -> impl FnOnce(Result<T, String>) {
     move |result| {
         // Alte Worker aus einem abgeschlossenen Beenden dürfen keinen noch
         // gültigen Auftrag verdrängen, wenn inzwischen wieder beendet wird.
