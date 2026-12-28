@@ -198,13 +198,11 @@ pub(super) fn open_after_restore(
     create: impl FnOnce(Option<InitialDocument>) -> Rc<Ui> + 'static,
     done: impl FnOnce() + 'static,
 ) {
+    let current = Rc::new(current);
     let paths: Option<Vec<_>> = files.iter().map(gio::File::path).collect();
     git_view::background(
         move || inspect(paths.unwrap_or_default()),
-        move |result| {
-            if !current() {
-                return;
-            }
+        after_quit(current.clone(), move |result| {
             let Ok(mut items) = result else {
                 open_files(&create(None), &files);
                 done();
@@ -253,47 +251,59 @@ pub(super) fn open_after_restore(
                 git_view::background(
                     move || {
                         let loaded = crate::viewer::load(&path, None, &Default::default());
+                        #[cfg(all(debug_assertions, unix))]
+                        crate::application_lifecycle::hold_worker("single-open");
                         Ok((path, loaded))
                     },
-                    move |result| {
-                        if current() {
-                            match result {
-                                Ok((path, Ok(loaded))) => {
-                                    create(Some((path, loaded)));
-                                }
-                                Ok((path, Err(error))) => {
-                                    // Erst das Fenster samt Statusanzeige einrichten.
-                                    let ui = create(None);
-                                    ui.status.set_text(&format!(
-                                        "{}: {}: {}",
-                                        ui.lang.text("Datei nicht geöffnet", "File not opened"),
-                                        crate::project_view::display(&path),
-                                        error.message(ui.lang.0)
-                                    ));
-                                }
-                                Err(error) => create(None).status.set_text(&error),
+                    after_quit(current, move |result| {
+                        match result {
+                            Ok((path, Ok(loaded))) => {
+                                create(Some((path, loaded)));
                             }
+                            Ok((path, Err(error))) => {
+                                // Erst das Fenster samt Statusanzeige einrichten.
+                                let ui = create(None);
+                                ui.status.set_text(&format!(
+                                    "{}: {}: {}",
+                                    ui.lang.text("Datei nicht geöffnet", "File not opened"),
+                                    crate::project_view::display(&path),
+                                    error.message(ui.lang.0)
+                                ));
+                            }
+                            Err(error) => create(None).status.set_text(&error),
                         }
                         done();
-                    },
+                    }),
                 );
                 return;
             } else {
                 let ui = create(None);
                 let owner = state(&ui);
                 let generation = owner.generation.get();
-                let current = Rc::new(current);
                 open_items(
                     &ui,
                     items,
                     move || current() && owner.generation.get() == generation,
-                    Some(&startup),
+                    during_start.then_some(startup.as_ref()),
                 );
             }
             done();
-        },
+        }),
     );
 }
+fn after_quit<T: 'static>(
+    current: Rc<impl Fn() -> bool + 'static>,
+    deliver: impl FnOnce(T) + 'static,
+) -> impl FnOnce(T) {
+    move |result| {
+        // Alte Worker aus einem abgeschlossenen Beenden dürfen keinen noch
+        // gültigen Auftrag verdrängen, wenn inzwischen wieder beendet wird.
+        if current() {
+            super::application_lifecycle::finish_open(move || deliver(result));
+        }
+    }
+}
+
 pub(super) fn install(ui: &Rc<Ui>) {
     let state = state(ui);
     let target = gtk::DropTarget::new(

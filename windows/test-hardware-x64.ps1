@@ -161,16 +161,21 @@ try {
         }
         $setupDir = Join-Path $work 'setup'
         Expand-Archive -LiteralPath $SetupZip -DestinationPath $setupDir -Force
-        $installScript = Join-Path $setupDir 'install.ps1'
+        # Die CMD-Einstiege gehören zum Paket. Der direkte PS1-Aufruf würde
+        # den Wechsel von PowerShell 7 zu Windows PowerShell nicht prüfen.
+        $installScript = Join-Path $setupDir 'install.cmd'
         if (!(Test-Path -LiteralPath $installScript)) {
-            throw "install.ps1 fehlt im Setup-ZIP: $SetupZip"
+            throw "install.cmd fehlt im Setup-ZIP: $SetupZip"
         }
-        & $installScript
+        # Eine leere Eingabe beendet auch das pause im Fehlerfall.
+        '' | & $installScript
+        if ($LASTEXITCODE -ne 0) { throw "install.cmd meldete Exitcode $LASTEXITCODE." }
         $appPaths = Get-ItemProperty -LiteralPath $existingAppPaths -ErrorAction Stop
         $installedExe = $appPaths.'(default)'
         $instVer = Invoke-CleanPath $installedExe '--version'
-        $uninstallScript = Join-Path (Split-Path -Parent $installedExe) 'uninstall.ps1'
-        & $uninstallScript
+        $uninstallScript = Join-Path (Split-Path -Parent $installedExe) 'uninstall.cmd'
+        '' | & $uninstallScript
+        if ($LASTEXITCODE -ne 0) { throw "uninstall.cmd meldete Exitcode $LASTEXITCODE." }
         $stillPresent = Test-Path -LiteralPath $existingAppPaths
         $report.checks.installerLifecycle = [ordered]@{
             appPathsRegistered = [bool]$installedExe

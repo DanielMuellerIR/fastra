@@ -2,6 +2,24 @@
 use super::*;
 use std::{os::unix::ffi::OsStrExt, path::PathBuf, time::Duration};
 
+// Nur Worker der isolierten Startprobe warten. So kann die Probe gezielt
+// weitere Dateiübergaben zwischen Lesen, Fensteraufbau und Beenden schicken.
+pub(crate) fn hold_worker(name: &str) {
+    if std::env::var("FASTRA_STARTUP_SELFTEST").as_deref() != Ok("open") {
+        return;
+    }
+    assert_eq!(std::env::var("FASTRA_ISOLATED_DISPLAY").as_deref(), Ok("1"));
+    let root = PathBuf::from(std::env::var_os("FASTRA_UI_TEST_ROOT").unwrap());
+    let hold = root.join(format!("hold-{name}"));
+    if hold.exists() {
+        std::fs::write(root.join(format!("ready-{name}")), []).unwrap();
+        let start = std::time::Instant::now();
+        while hold.exists() && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 pub(super) fn install(
     app: &gtk::Application,
     windows: &Rc<RefCell<Vec<Rc<Ui>>>>,
@@ -36,7 +54,7 @@ pub(super) fn install(
             }).collect();
             serde_json::json!({"xid":super::quit_observe::xid(ui.window.upcast_ref()),"visible": ui.window.is_visible(), "width":ui.window.width(),"height":ui.window.height(),"maximized":ui.window.is_maximized(),"position":crate::editor_options::startup::observed_position(&ui.window),"project":crate::project_view::requested_path(ui).map(|path|path.as_os_str().as_bytes().to_vec()), "documents": documents,"status":ui.status.text().as_str(),"closeActive":crate::close_protocol::active(ui),"sessionEnabled":ui.session.borrow().as_ref().is_some_and(|state|state.is_enabled()),"session":ui.session.borrow().as_ref().map(|state|state.close_observation())})
         }).collect();
-        let state = serde_json::json!({"printing":crate::editor_options::printing::observation(),"startup":crate::editor_options::startup::observation(),"held": held.borrow().is_some(), "windows": windows,"native":super::quit_observe::windows(),"pendingAssetIO":crate::asset_io::pending_count()});
+        let state = serde_json::json!({"quitting":super::quit::in_progress(),"openDeferred":super::quit::open_deferred(),"printing":crate::editor_options::printing::observation(),"startup":crate::editor_options::startup::observation(),"held": held.borrow().is_some(), "windows": windows,"native":super::quit_observe::windows(),"pendingAssetIO":crate::asset_io::pending_count()});
         std::fs::write(root.join("state.tmp"), serde_json::to_vec(&state).unwrap()).unwrap();
         std::fs::rename(root.join("state.tmp"), root.join("state.json")).unwrap();
         if root.join("quit").exists() {

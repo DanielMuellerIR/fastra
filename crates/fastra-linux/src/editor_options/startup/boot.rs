@@ -3,15 +3,24 @@ use std::collections::VecDeque;
 
 pub(super) enum Request {
     Activate,
-    Open { files: Vec<gio::File>, during_start: bool },
+    Open {
+        files: Vec<gio::File>,
+        during_start: bool,
+    },
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenPhase {
+    Startup,
+    Running,
+}
+
 #[derive(Default)]
 pub(super) struct Boot {
     pub factory: RefCell<Option<WindowFactory>>,
     loaded: Cell<bool>,
     started: Cell<bool>,
     restoring: Cell<bool>,
-    routing_open: Cell<bool>,
+    routing_open: Cell<Option<OpenPhase>>,
     startup_loads: Rc<crate::desktop_open::StartupLoads>,
     generation: Cell<u64>,
     requests: RefCell<VecDeque<Request>>,
@@ -21,14 +30,35 @@ pub(super) struct Boot {
     active_ui: RefCell<Weak<Ui>>,
     hold: RefCell<Option<gio::ApplicationHoldGuard>>,
 }
+impl Boot {
+    fn during_start(&self) -> bool {
+        !self.started.get()
+            || self.restoring.get()
+            || self.routing_open.get() == Some(OpenPhase::Startup)
+            || self.startup_loads.active()
+    }
+
+    pub(super) fn pending_open(&self) -> bool {
+        self.restoring.get()
+            || self.routing_open.get().is_some()
+            || !self.requests.borrow().is_empty()
+    }
+
+    fn finish_open(&self, generation: u64) -> bool {
+        // Nach einem abgebrochenen Beenden kann bereits ein neuer Auftrag laufen.
+        self.generation.get() == generation && self.routing_open.take().is_some()
+    }
+}
+
 pub(super) fn open(state: &Rc<State>, app: &gtk::Application, files: Vec<gio::File>) {
-    request(state, app, Request::Open {
-        files,
-        during_start: !state.boot.started.get()
-            || state.boot.restoring.get()
-            || state.boot.routing_open.get()
-            || state.boot.startup_loads.active(),
-    });
+    request(
+        state,
+        app,
+        Request::Open {
+            files,
+            during_start: state.boot.during_start(),
+        },
+    );
 }
 pub(super) fn request(state: &Rc<State>, app: &gtk::Application, request: Request) {
     crate::application_lifecycle::abort_quit();
@@ -64,7 +94,8 @@ fn create(
     ui
 }
 fn begin(state: &Rc<State>, app: &gtk::Application) {
-    if state.boot.restoring.get() || state.boot.routing_open.get()
+    if state.boot.restoring.get()
+        || state.boot.routing_open.get().is_some()
         || state.boot.requests.borrow().is_empty()
     {
         return;
@@ -104,11 +135,18 @@ fn begin(state: &Rc<State>, app: &gtk::Application) {
     loop {
         let request = state.boot.requests.borrow_mut().pop_front();
         let Some(request) = request else { break };
-        if let Request::Open { files, during_start } = request {
+        if let Request::Open {
+            files,
+            during_start,
+        } = request
+        {
             // Auch bei einer zweiten Übergabe ein neues Textfenster
             // bereits mit Dokument zeigen. Nur beim Start deduplizieren.
             let single_text = files.len() == 1
-                && files[0].path().as_deref().is_some_and(crate::import_view::plain_text);
+                && files[0]
+                    .path()
+                    .as_deref()
+                    .is_some_and(crate::import_view::plain_text);
             if during_start || single_text {
                 open_after_restore(state, app, files, during_start);
                 return;
@@ -126,7 +164,11 @@ fn open_after_restore(
     files: Vec<gio::File>,
     during_start: bool,
 ) {
-    state.boot.routing_open.set(true);
+    state.boot.routing_open.set(Some(if during_start {
+        OpenPhase::Startup
+    } else {
+        OpenPhase::Running
+    }));
     let generation = state.boot.generation.get();
     let current = state.clone();
     let owner = state.clone();
@@ -141,8 +183,9 @@ fn open_after_restore(
         move || current.boot.generation.get() == generation,
         move |initial| create(&owner, &window_app, initial),
         move || {
-            state.boot.routing_open.set(false);
-            begin(&state, &app);
+            if state.boot.finish_open(generation) {
+                begin(&state, &app);
+            }
             drop(hold);
         },
     );
@@ -153,7 +196,7 @@ pub(super) fn cancel(state: &Rc<State>) {
         .generation
         .set(state.boot.generation.get().wrapping_add(1));
     state.boot.restoring.set(false);
-    state.boot.routing_open.set(false);
+    state.boot.routing_open.set(None);
     state.boot.startup_loads.clear();
     state.boot.started.set(true);
     state.boot.requests.borrow_mut().clear();
@@ -422,4 +465,40 @@ impl Job {
 #[cfg(debug_assertions)]
 pub(super) fn observation(state: &State) -> serde_json::Value {
     serde_json::json!({"loaded":state.loaded.get(),"busy":state.busy.get(),"restore":state.restore.get(),"restoring":state.boot.restoring.get(),"queued":state.boot.requests.borrow().len(),"error":state.error.borrow().as_deref()})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_open_survives_cleanup_and_stale_completion() {
+        let boot = Boot::default();
+        boot.started.set(true);
+        assert!(!boot.pending_open());
+        boot.requests.borrow_mut().push_back(Request::Activate);
+        assert!(boot.pending_open());
+        boot.requests.borrow_mut().pop_front();
+        boot.generation.set(1);
+        boot.routing_open.set(Some(OpenPhase::Running));
+        assert!(boot.pending_open());
+        assert!(!boot.during_start());
+        assert!(!boot.finish_open(0));
+        assert!(boot.pending_open());
+        assert!(boot.finish_open(1));
+        assert!(!boot.pending_open());
+    }
+
+    #[test]
+    fn deduplicate_only_while_starting() {
+        let boot = Boot::default();
+        assert!(boot.during_start());
+        boot.started.set(true);
+        boot.routing_open.set(Some(OpenPhase::Startup));
+        assert!(boot.during_start());
+        assert!(boot.finish_open(0));
+        assert!(!boot.during_start());
+        boot.routing_open.set(Some(OpenPhase::Running));
+        assert!(!boot.during_start());
+    }
 }

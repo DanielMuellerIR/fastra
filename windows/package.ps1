@@ -10,6 +10,9 @@ param(
     [switch]$OfflineTest,
     [string]$Output = 'windows/out/release',
     [string]$LicenseOverrides,
+    [string]$SourceCache,
+    [string]$MsysSourceLock,
+    [string]$WebView2Package,
     [string]$SigningKey,
     [string]$OpenSSL = 'openssl'
 )
@@ -24,6 +27,9 @@ try {
     if ($OfflineTest) { $arguments += '--offline-test' }
     foreach ($target in $Arch) { $arguments += @('--arch', $target) }
     if ($LicenseOverrides) { $arguments += @('--license-overrides', $LicenseOverrides) }
+    if ($SourceCache) { $arguments += @('--source-cache', $SourceCache) }
+    if ($MsysSourceLock) { $arguments += @('--msys-source-lock', $MsysSourceLock) }
+    if ($WebView2Package) { $arguments += @('--webview2-package', $WebView2Package) }
     if ($SigningKey) { $arguments += @('--signing-key', $SigningKey, '--openssl', $OpenSSL) }
     Invoke-Native $python $arguments
 } finally {

@@ -17,6 +17,7 @@ struct Attempt {
     startup_recorded: Cell<bool>,
     failure: Cell<Option<(usize, Abort)>>,
     hold: RefCell<Option<gio::ApplicationHoldGuard>>,
+    deferred_open: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 impl Attempt {
     fn current(&self) -> bool {
@@ -52,10 +53,14 @@ impl Attempt {
             }
         }
         self.permits.borrow_mut().clear();
-        self.hold.borrow_mut().take();
         if let Some(owner) = self.owner.upgrade() {
             owner.attempt.borrow_mut().take();
         }
+        let resume = self.deferred_open.borrow_mut().take();
+        if let Some(resume) = resume {
+            resume();
+        }
+        self.hold.borrow_mut().take();
     }
     fn prepare(self: &Rc<Self>, index: usize) {
         if !self.current() {
@@ -170,7 +175,25 @@ impl Attempt {
             self.abort();
             return;
         }
+        // Erst nach dem letzten tatsächlich geschlossenen Fenster verwerfen.
+        // Ein blockiertes oder abgebrochenes Beenden behält Dateiübergaben.
+        crate::editor_options::startup::cancel_restoration();
         self.live.set(false);
+        self.deferred_open.borrow_mut().take();
+        #[cfg(all(debug_assertions, unix))]
+        if std::env::var("FASTRA_STARTUP_SELFTEST").as_deref() == Ok("open") {
+            // Die Probe verzögert die Bereinigung auch ohne aktivierte
+            // Sitzungssicherung, wenn alle Fenster bereits geschlossen sind.
+            let this = self.clone();
+            crate::git_view::background(
+                || {
+                    super::hold_worker("cleanup");
+                    Ok(())
+                },
+                move |_| this.cleanup(0, app),
+            );
+            return;
+        }
         self.cleanup(0, app);
     }
     fn cleanup(self: &Rc<Self>, index: usize, app: gtk::Application) {
@@ -180,7 +203,7 @@ impl Attempt {
             if let Some(owner) = self.owner.upgrade() {
                 owner.attempt.borrow_mut().take();
                 // Open/Activate nach dem abgeschlossenen Close darf nicht verschluckt werden.
-                if owner.windows.borrow().is_empty() {
+                if owner.windows.borrow().is_empty() && !crate::editor_options::startup::pending_open() {
                     app.quit();
                 }
             }
@@ -192,7 +215,6 @@ impl Attempt {
 }
 impl Coordinator {
     fn request(self: &Rc<Self>) {
-        crate::editor_options::startup::cancel_restoration();
         if self.attempt.borrow().is_some() {
             return;
         }
@@ -200,6 +222,16 @@ impl Coordinator {
             return;
         };
         let windows = self.windows.borrow().clone();
+        #[cfg(windows)]
+        if crate::updates::installation_pending() {
+            for ui in &windows {
+                ui.status.set_text(ui.lang.text(
+                    "Bitte vor dem Beenden das laufende Update abwarten.",
+                    "Wait for the current update to finish before quitting.",
+                ));
+            }
+            return;
+        }
         let mut profiles_ready = true;
         for ui in &windows {
             let ready = crate::editor_options::profiles_can_close(ui);
@@ -232,6 +264,7 @@ impl Coordinator {
             startup_recorded: Cell::new(false),
             failure: Cell::new(None),
             hold: RefCell::new(Some(app.hold())),
+            deferred_open: RefCell::new(None),
         });
         *self.attempt.borrow_mut() = Some(attempt.clone());
         attempt.prepare(0);
@@ -239,6 +272,32 @@ impl Coordinator {
 }
 /// Verborgene Fenster bleiben bis zum tatsächlichen window-removed im Inventar.
 pub(crate) fn ordinary_windows()->Option<Vec<Rc<Ui>>> {COORDINATOR.with_borrow(|owner|owner.upgrade().and_then(|owner|owner.windows.try_borrow().ok().map(|windows|windows.clone())))}
+#[cfg(all(debug_assertions, unix))]
+pub(super) fn in_progress() -> bool {
+    COORDINATOR.with_borrow(|owner| owner.upgrade().is_some_and(|owner| owner.attempt.borrow().is_some()))
+}
+fn live_attempt() -> Option<Rc<Attempt>> {
+    COORDINATOR.with_borrow(|slot| {
+        let owner = slot.upgrade()?;
+        let attempt = owner.attempt.borrow().clone();
+        attempt.filter(|attempt| attempt.live.get())
+    })
+}
+
+pub(crate) fn finish_open(deliver: impl FnOnce() + 'static) {
+    if let Some(attempt) = live_attempt() {
+        // Boot schickt immer nur einen Auftrag zur Prüfung bzw. zum Lesen.
+        *attempt.deferred_open.borrow_mut() = Some(Box::new(deliver));
+    } else {
+        deliver();
+    }
+}
+
+#[cfg(all(debug_assertions, unix))]
+pub(super) fn open_deferred() -> bool {
+    live_attempt().is_some_and(|attempt| attempt.deferred_open.borrow().is_some())
+}
+
 pub(crate) fn prompt_active() -> bool {
     COORDINATOR.with_borrow(|owner| {
         owner.upgrade().is_some_and(|owner| {

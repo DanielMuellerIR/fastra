@@ -18,7 +18,7 @@ pub(crate) fn plain_text(path: &std::path::Path) -> bool {
 
 fn inspect(
     path: &std::path::Path,
-    tool: Option<PathBuf>,
+    discover: impl FnOnce() -> Option<PathBuf>,
     lang: Language,
     cancel: &fastra_import::Cancellation,
 ) -> Result<Choice, String> {
@@ -40,6 +40,7 @@ fn inspect(
             problem: None,
         });
     }
+    let tool = discover();
     let importer = match importer(tool.clone()) {
         Ok(Some(importer)) => importer,
         Ok(None) => {
@@ -156,7 +157,7 @@ pub(crate) fn route_open_completed(
         gtk::glib::ControlFlow::Continue
     });
     support::background(
-        move || inspect(&worker_path, discover_tool(), lang, &worker_cancel),
+        move || inspect(&worker_path, discover_tool, lang, &worker_cancel),
         move |result| {
             complete.set(true);
             let Some(ui) = weak
@@ -308,13 +309,18 @@ mod tests {
         for name in ["Grüße 1.TXT", "notes.txt", "README", "letter.rtf"] {
             let path = dir.path().join(name);
             std::fs::write(&path, "Grüße").unwrap();
+            let mut searches = 0;
             let choice = inspect(
                 &path,
-                Some(missing.clone()),
+                || {
+                    searches += 1;
+                    Some(missing.clone())
+                },
                 Language(false),
                 &Default::default(),
             )
             .unwrap();
+            assert_eq!(searches, usize::from(name == "letter.rtf"), "{name}");
             assert_eq!(choice.problem.is_some(), name == "letter.rtf", "{name}");
         }
     }
@@ -335,7 +341,7 @@ mod tests {
             (package.as_path(), true),
             (dir.path(), true),
         ] {
-            let choice = inspect(path, None, Language(false), &Default::default()).unwrap();
+            let choice = inspect(path, || None, Language(false), &Default::default()).unwrap();
             assert_eq!(choice.directory, directory);
             assert!(choice.format.is_none());
         }

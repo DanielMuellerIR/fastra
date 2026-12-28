@@ -12,7 +12,7 @@ thread_local! {
 }
 mod quit;
 pub(super) use quit::{
-    abort as abort_quit, ordinary_windows, prompt_active as quit_prompt_active,
+    abort as abort_quit, finish_open, ordinary_windows, prompt_active as quit_prompt_active,
     request as request_quit, shortcut as quit_shortcut,
 };
 
@@ -263,6 +263,8 @@ pub(super) fn install(app: &gtk::Application) {
 mod quit_observe;
 #[cfg(all(debug_assertions, unix))]
 mod selftest;
+#[cfg(all(debug_assertions, unix))]
+pub(crate) use selftest::hold_worker;
 
 
 #[cfg(test)]

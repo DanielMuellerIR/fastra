@@ -44,7 +44,12 @@ MSYS2-Paketstand für Wiederholungsbuilds festhalten.
 
 Eine vorhandene GTK-DLL lässt sich über `--reuse-gtk-dll` übernehmen, wenn sie
 dieselben Eingabepatches enthält. Der Build prüft Maschinenkennung,
-AccessKit-Import, GTK-Version und die Eingabeschnittstellen. In diesem Fall kommen GTK-Header
+AccessKit-Import, GTK-Version, die Eingabeschnittstellen und Wiederholen nach
+einer leeren Benutzeraktion. Der SDK-Cache prüft auch Paketbeschreibungen,
+Importbibliotheken, zentrale Header und die Schemas für Sprachen und Stile.
+GtkSourceView 5.22.1 bindet die Sprachen und Farbschemata selbst in die DLL
+ein. Die externen Schemas stammen aus demselben SDK. Bei Wiederverwendung
+der DLL kommen GTK-Header
 und Importbibliotheken aus dem MSYS2-GTK-SDK in Version 4.24.2. Die DLL wird
 mit ihrer eigenen Prüfsumme im Runtime-Manifest erfasst.
 
@@ -100,8 +105,20 @@ Das portable ZIP vollständig entpacken und `Fastra.exe` starten. `.portable`
 markiert das Bundle. Der Launcher übergibt zusätzlich `FASTRA_PORTABLE=1`
 und `FASTRA_DISABLE_UPDATES=1` an den App-Prozess.
 
+Nach einem In-App-Update von 1.244.7 oder älter Fastra vor der
+Deinstallation einmal starten. Der alte Updater übernimmt nur die
+Programmdateien. Beim ersten Start prüft der neue Editor den aktiven
+Installationspfad und die bisherigen Prüfsummen und erneuert die Skripte
+aus den eingebetteten Vorlagen. Das funktioniert offline. Bis dahin kann
+der alte Deinstaller bei laufendem Sitzungsbus die Installation nur
+teilweise entfernen. Das vollständige Setup aktualisiert die unveränderten
+Skripte direkt. Lokal geänderte Skripte bleiben in beiden Fällen erhalten.
+
 Für eine Installation das Setup-ZIP vollständig entpacken und `install.cmd`
-öffnen. Dasselbe Setup-Verfahren installiert ein Update in ein neues
+öffnen. Auch beim Aufruf aus PowerShell 7 verwenden `install.cmd` und
+`uninstall.cmd` Windows PowerShell 5.1 mit deren eigenen Systemmodulen.
+Die Modulpfade der aufrufenden Sitzung bleiben unverändert.
+Dasselbe Setup-Verfahren installiert ein Update in ein neues
 `versions/<version>` und aktiviert es erst mit dem atomaren Austausch von
 `current-version.txt`. Laufende App-Sitzungen behalten ihre Version. Der
 stabile Launcher ist im Startmenü und über HKCU App Paths erreichbar.
@@ -129,31 +146,119 @@ für Fastra, `fastra-control` und `fastra-diff` setzen. Der Wert darf 1 bis
 .\windows\test-smoke.ps1 -Bundle "$env:LOCALAPPDATA/Fastra" -Arch x64
 ```
 
+Mit zwei entpackten Setup-Archiven prüft der folgende Test den Wechsel
+von einer älteren Installation. Während ein GDBus-Monitor läuft, muss die
+Deinstallation vor dem Entfernen des Editors abbrechen. Nach Ende des
+Monitors muss sich die isolierte Installation entfernen lassen.
+Mit `-LegacyUpdate` stellt der Test den Zustand nach einem alten In-App-Update
+mit den bisherigen Skripten her und startet in einer interaktiven Sitzung
+den neuen Editor, um die Reparatur beim ersten Start zu prüfen.
+
+```powershell
+.\windows\test-setup-upgrade.ps1 -PreviousSetup .\old -NewSetup .\new
+.\windows\test-setup-upgrade.ps1 -PreviousSetup .\old -NewSetup .\new -LegacyUpdate
+```
+
 In einer normalen interaktiven Windows-Sitzung prüft
 `windows/test-file-start.ps1 -Bundle windows/out/smoke/portable` zusätzlich
-den ersten sichtbaren Tab über Windows UI Automation. Der Test startet
+beim ersten Einblenden den aktiven Tab. Das Fenster meldet den erwarteten
+Dateinamen über ein eigenes Ereignis im Testnamensraum. Zusätzlich prüft
+der Test den sichtbaren Namen über Windows UI Automation. Der Test startet
 Launcher und Editor jeweils mit einer eigenen Textdatei und getrennten
 Einstellungen. Auch mit installiertem Poor Man’s Text muss der Dateiname
 direkt erscheinen.
+
+Für den Test der Bedienungshilfen die aktuelle installierte Version starten
+und **Menü → Updates …** öffnen. Der folgende PowerShell-Aufruf erwartet
+genau einen laufenden Editor in derselben Sitzung.
+
+```powershell
+.\windows\test-update-status.ps1 -EditorProcessId (Get-Process fastra-app).Id
+```
+
+Der Test liest den Dialog vor dem ersten Klick über Windows UI Automation,
+wählt **Jetzt prüfen** und erwartet die Meldung für eine aktuelle Version.
+Er benötigt den erreichbaren Update-Kanal und installiert nichts.
 
 Das Smoke-Skript prüft die PE-Maschine, den Importgraphen samt Delay-Imports
 und startet App und Launcher mit bereinigtem PATH für `--version`. Der
 Bundle-Collector ist auch separat nutzbar. `collect-runtime.py --help` listet
 die Quellen und `--verify-only --arch <arch> --output <bundle>` prüft ein
-vorhandenes Bundle ohne Zugriff auf MSYS2.
+vorhandenes Bundle ohne Zugriff auf MSYS2. Die Prüfung erwartet das
+Runtime-Manifest und dessen DLL-Prüfsummen.
 
 Der Windows-Updater in `crates/fastra-linux/src/updates/windows.rs` prüft den
 signierten `windows-feed.json` (Ed25519) und den SHA-256-Hash des Setup-ZIPs
-und installiert das Update nach expliziter Nutzerfreigabe über dasselbe
+sowie Version, Datum und Architektur in `bundle.json`. Bei einem Setup-ZIP
+prüft er die bisherigen Hashes von `install-common.ps1`, `uninstall.ps1` und
+`uninstall.cmd` gegen den Installationsnachweis, bevor er sie ersetzt.
+Fehlende oder lokal geänderte Skripte verhindern die Aktivierung.
+Nach expliziter Nutzerfreigabe installiert er das Update über dasselbe
 atomare `versions/<version>`- und `current-version.txt`-Verfahren. Im
 portablen Modus (`FASTRA_DISABLE_UPDATES=1`) bleiben Updates deaktiviert.
 
 ## Stabile Updates veröffentlichen
 
-Zum Versionsrelease gehören die vier ZIPs und `SHA256SUMS.txt` mit deren
-Prüfsummen. Der Appcast-Workflow prüft beide Setup-Archive samt eingebettetem
-Installationsmanifest und signiert das daraus erzeugte Windows-Manifest.
+Zum Versionsrelease gehören die Portable-, Setup- und Quell-ZIPs beider
+Architekturen samt gemeinsamem `SHA256SUMS.txt`. Der Appcast-Workflow prüft
+beide Setup-Archive samt Installationsskripten und eingebettetem
+Installationsmanifest, die Metadaten in `version/bundle.json` und die Hashes
+der veröffentlichten Portable-ZIPs. Er vergleicht das Runtime-Manifest im
+Quellarchiv mit dem Setup und prüft die zugehörigen Quellen und Baurezepte. Danach
+signiert er das daraus erzeugte Windows-Manifest. Die lokale Prüfung per
+`sign-feed.py sign` verwendet beide Setup-ZIPs neben dem Feed.
+`python windows/test_setup_archive.py` prüft auch den Fall eines veralteten
+inneren Pakets mit korrekten äußeren Prüfsummen.
 Die signierte Datei liegt anschließend neben dem Appcast auf GitHub Pages.
-Erst nach Prüfung von Signatur, Version und beiden Paket-Hashes die Datei
-als `windows-feed.json` im Kanal-Release `windows-stable` bereitstellen.
+Vor der Bereitstellung im Kanal-Release `windows-stable` Signatur,
+Version und beide Paket-Hashes prüfen. Die bisherige Adresse
+`windows-feed.json` bleibt auch für ältere Updater gültig. Im Releasehinweis
+auf den notwendigen ersten Start vor der Deinstallation hinweisen.
 Das Versionsrelease bleibt dabei als neueste Version markiert.
+
+### Quellarchive erstellen
+
+Der Paketbau legt die geprüften Herkunftsdaten in `runtime-manifest.json`
+im Programmverzeichnis ab. Im zusätzlichen Quellarchiv stehen die
+Quellpakete, Lizenzen und Bauanleitungen für dieselbe Version und Architektur.
+[Archivinhalt und Nachbau](SOURCES.md)
+
+Für den Release-Bau die drei vom Runtime-Build geprüften GNOME-Tarballs
+im Quellen-Cache bereithalten. Für jedes im Bundle verwendete MSYS2-Paket
+einschließlich Schriften, Icons und Daten das Quellpaket des exakten
+Paketstands bereitstellen. Die Liste steht in
+`runtime-manifest.json` unter `msys2_packages`, sobald ein lokales
+Paket erstellt wurde. Dafür ein eigenes `-Output windows/out/inspection`
+verwenden. Je Quellpaket den zugehörigen MSYS2-Commit bestimmen,
+dessen `PKGBUILD` samt Patches auschecken und ein vollständiges Quellpaket mit
+`makepkg-mingw --allsource` erstellen. Bei MSYS2-Basispaketen `makepkg --allsource`
+verwenden. Als Archivendung `.src.tar.gz` oder `.src.tar.xz` einstellen.
+Vor Übernahme Herkunft und Paketversion mit dem installierten Binärpaket
+abgleichen. Die vier Felder für jedes Quellarchiv als Eintrag in einem
+gemeinsamen JSON-Array speichern.
+
+| Feld | Inhalt |
+|---|---|
+| `file` | Dateiname des Quellarchivs im Cache |
+| `sha256` | SHA-256 des nach dem Herkunftsabgleich bereitgestellten Quellarchivs, 64 Kleinbuchstaben/Ziffern |
+| `recipe` | GitHub-URL zum MSYS2-PKGBUILD mit vollständiger Commit-ID |
+| `packages` | Objekt aus MSYS2-Binärpaketnamen und den exakten Versionsangaben aus dem Bundle, einschließlich Paket-Release und ggf. Epoch |
+
+Ein MSYS2-Split-Paket kann mehrere Binärpakete im selben Eintrag abdecken.
+Das Paketieren prüft je Architektur die vollständige Zuordnung. Der
+Cache kann dieselbe Quellliste für beide Architekturen enthalten.
+Zusätzlich das originale `Microsoft.Web.WebView2`-NuGet-Paket angeben.
+Der Paketbau gleicht daraus Version, Loader je Architektur und Lizenz
+mit den verwendeten Dateien ab.
+Falls der bisherige Runtime-Build eine GTK-DLL übernommen hat, die Runtime
+vorher ohne `--reuse-gtk-dll` und `--skip-if-valid` neu bauen.
+
+```powershell
+.\windows\package.ps1 -WebView2Root inputs/webview2/runtimes `
+    -WebView2License inputs/webview2/LICENSE.txt `
+    -WebView2Package inputs/webview2.nupkg `
+    -SourceCache windows/out/sources -MsysSourceLock inputs/msys2-sources.json `
+    -BaseUrl https://example.org/fastra/releases/1.244.8
+```
+
+Ein lokaler Paketbau ohne Quellarchiv ist weiterhin möglich.

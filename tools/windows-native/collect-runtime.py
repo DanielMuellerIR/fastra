@@ -11,10 +11,11 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 from common import (
-    ACCESSKIT, ENVIRONMENTS, EXECUTABLES, GTK, ICU, LAUNCHER, PANGO, RUNTIME_PATCHES,
+    ACCESSKIT, ENVIRONMENTS, EXECUTABLES, GTK, ICU, LAUNCHER, PANGO, SOURCE_DATA, sdk_hashes,
     POPPLER, SOURCEVIEW, ROOT, WEBVIEW, metadata, msys_environment, output, run_cli, sha256, write_json,
 )
 from pe import inspect, system_dll
+from runtime_provenance import public_manifest, runtime_dlls, verify_public_dlls, verify_runtime_inputs
 
 MSYS_PATH = re.compile(r"(?i)(?:[a-z][:|]/+|/)[^\r\n<>\x00]*?msys64/")
 # Der PDF-Viewer lädt Poppler dynamisch. Die Importtabelle der App nennt es daher nicht.
@@ -87,13 +88,17 @@ def has_msys_path(content, msys_root, prefix):
                for path in paths if path)
 
 
-def verify_runtime_patches(inputs):
-    patches = {path.name: sha256(path) for path in RUNTIME_PATCHES}
-    if inputs.get("patches") != patches:
-        raise ValueError("Runtime-Patch-SHA-256 stimmt nicht mit dem Checkout überein.")
-
-
 def verify_bundle(bundle, arch, msys_root, prefix):
+    # Dieses Prüfwerkzeug gehört zum Paketformat mit Herkunftsnachweis.
+    # Für ältere Pakete gilt der Prüfer ihres ursprünglichen Release-Stands.
+    runtime_manifest = bundle / "runtime-manifest.json"
+    if not runtime_manifest.is_file():
+        raise ValueError("Runtime-Manifest fehlt: runtime-manifest.json")
+    provenance = json.loads(runtime_manifest.read_text(encoding="utf-8"))
+    stamp = json.loads((bundle / "bundle.json").read_text(encoding="utf-8"))
+    if any(provenance.get(key) != stamp.get(key) for key in ("version", "date")):
+        raise ValueError("Runtime-Manifest und Paketversion stimmen nicht überein.")
+    verify_public_dlls(provenance, bundle, arch)
     for name in (*EXECUTABLES, "gdbus.exe", *RUNTIME_DLLS):
         if not (bundle / name).is_file():
             raise ValueError(f"Datei fehlt im Bundle: {name}")
@@ -117,9 +122,11 @@ def verify_bundle(bundle, arch, msys_root, prefix):
     ):
         if not (bundle / path).is_file():
             raise ValueError(f"Runtime-Datei fehlt: {path}")
-    for path in ("share/gtksourceview-5/language-specs", "share/gtksourceview-5/styles", "licenses"):
-        if not files(bundle / path):
-            raise ValueError(f"Runtime-Verzeichnis ist leer: {path}")
+    for path in SOURCE_DATA:
+        if not (bundle / path).is_file() or not (bundle / path).stat().st_size:
+            raise ValueError(f"GtkSourceView-Datei fehlt oder ist leer: {path}")
+    if not files(bundle / "licenses"):
+        raise ValueError("Runtime-Verzeichnis ist leer: licenses")
     if not files(bundle / "share/icu/78.3"):
         raise ValueError("ICU-78.3-Daten fehlen.")
     caches = sorted(bundle.glob("lib/gdk-pixbuf-2.0/*/loaders.cache"))
@@ -163,10 +170,10 @@ class PackageInventory:
 
     def export(self, licenses, overrides):
         for package in sorted(self.used):
-            owned = [path for path in self.licenses[package] if path.is_file()]
+            owned = [path for path in self.licenses[package] if path.is_file() and path.stat().st_size]
             if not owned and package.endswith("-icu"):
                 icu_license = self.prefix / "share/icu/78.3/LICENSE"
-                if icu_license.is_file():
+                if icu_license.is_file() and icu_license.stat().st_size:
                     owned = [icu_license]
             supplied = None
             if overrides:
@@ -185,7 +192,7 @@ class PackageInventory:
             else:
                 raise ValueError(f"Lizenztexte für {package} {self.versions[package]} fehlen. "
                                  f"Upstream-Texte unter --license-overrides/{package} bereitstellen.")
-            if not files(licenses / package):
+            if not any(path.stat().st_size for path in files(licenses / package)):
                 raise ValueError(f"Leeres Lizenzverzeichnis für {package}")
         return {package: self.versions[package] for package in sorted(self.used)}
 
@@ -195,19 +202,17 @@ def collect(args, bundle):
     runtime = args.runtime.resolve()
     sdk = runtime / "sdk"
     manifest = json.loads((runtime / "runtime-manifest.json").read_text(encoding="utf-8"))
-    if manifest["inputs"]["arch"] != args.arch:
-        raise ValueError("Runtime-Manifest und Zielarchitektur stimmen nicht überein.")
-    verify_runtime_patches(manifest["inputs"])
+    verify_runtime_inputs(manifest["inputs"], args.arch)
+    if manifest.get("sdk") != sdk_hashes(sdk, manifest["inputs"]["gtk_reuse_sha256"]):
+        raise ValueError("SDK-Dateien stimmen nicht mit dem Runtime-Manifest überein.")
     inventory = PackageInventory(prefix, env)
     expected_packages = dict(line.split(maxsplit=1) for line in manifest["inputs"]["packages"])
     changes = [name for name, version in expected_packages.items() if inventory.versions.get(name) != version]
     if changes:
         raise ValueError(f"MSYS2-Paketstand seit dem Runtime-Build geändert: {', '.join(changes)}")
-    sdk_dlls = {name.lower(): sdk / "bin" / name for name in manifest["dlls"]}
-    for required in (GTK, SOURCEVIEW, PANGO):
-        if required.lower() not in sdk_dlls:
-            raise ValueError(f"Gepatchte Bibliothek fehlt im Runtime-Manifest: {required}")
-    for name, digest in manifest["dlls"].items():
+    dlls = runtime_dlls(manifest)
+    sdk_dlls = {name.lower(): sdk / "bin" / name for name in dlls}
+    for name, digest in dlls.items():
         if digest != sha256(sdk / "bin" / name):
             raise ValueError(f"Runtime-SHA-256 stimmt nicht: {name}")
     msys_dlls = {path.name.lower(): path for path in (prefix / "bin").glob("*.dll")}
@@ -264,15 +269,21 @@ def collect(args, bundle):
     cache.write_text(relocate_cache(reported, relative, names), encoding="utf-8", newline="\n")
 
     schemas = Path("share/glib-2.0/schemas")
+    selected_schemas = {}
     for base in (prefix, sdk):
         for schema in sorted((base / schemas).glob("*")):
             if schema.is_file() and schema.name.endswith((".gschema.xml", ".gschema.override")):
-                copy(schema, schemas / schema.name)
+                selected_schemas[schema.name] = schema
+    for name, schema in sorted(selected_schemas.items()):
+        copy(schema, schemas / name)
     subprocess.run([str(prefix / "bin/glib-compile-schemas.exe"), "--strict", str(bundle / schemas)],
                    env=env, check=True)
 
-    for entry in ("share/gtksourceview-5/language-specs", "share/gtksourceview-5/styles",
-                  "share/icons/Adwaita", "share/icons/hicolor", "share/icu/78.3"):
+    # GtkSourceView 5.22 bindet Sprachen und Stile in die DLL ein. Die
+    # externen Schemas müssen aus genau demselben Build stammen.
+    for entry in SOURCE_DATA:
+        copy(sdk / entry, entry)
+    for entry in ("share/icons/Adwaita", "share/icons/hicolor", "share/icu/78.3"):
         directory = prefix / entry
         for path in files(directory):
             if path.name == "icon-theme.cache":
@@ -282,6 +293,11 @@ def collect(args, bundle):
             copy(path, path.relative_to(prefix))
 
     licenses = bundle / "licenses"
+    for name in ("gtk", "gtksourceview", "pango"):
+        if not (sdk / "licenses" / name / "COPYING").stat().st_size:
+            raise ValueError(f"Lizenztext im Runtime-SDK fehlt: {name}")
+    if not args.webview2_license.stat().st_size:
+        raise ValueError("WebView2-SDK-Lizenztext ist leer.")
     shutil.copytree(sdk / "licenses", licenses)
     shutil.copyfile(args.webview2_license, licenses / "WebView2-SDK.txt")
     shutil.copyfile(ROOT / "LICENSE", bundle / "LICENSE")
@@ -291,7 +307,9 @@ def collect(args, bundle):
     additions = (
         "\n\n## Windows runtime\n\n"
         "Patched GTK 4.24.2, GtkSourceView 5.22.1 and Pango 1.59.0 are distributed under their respective "
-        "upstream licenses in `licenses/`. The patches are in the Fastra source tree.\n\n"
+        "upstream licenses in `licenses/`. See `runtime-manifest.json` for "
+        "source versions and checksums. The versioned Windows source archive "
+        "contains the corresponding sources and build recipes.\n\n"
         f"MSYS2 packages present in this bundle:\n\n{rows}\n\n"
         f"`WebView2Loader.dll` is redistributed under the Microsoft WebView2 SDK terms "
         f"in `licenses/WebView2-SDK.txt`. The app uses the WebView2 Runtime "
@@ -300,6 +318,9 @@ def collect(args, bundle):
     (bundle / "THIRD-PARTY-NOTICES.md").write_text(notices + additions, encoding="utf-8", newline="\n")
     version, version_date = metadata()
     write_json(bundle / "bundle.json", {"arch": args.arch, "version": version, "date": version_date})
+    write_json(bundle / "runtime-manifest.json", public_manifest(
+        manifest, packages, bundle, args.arch, version, version_date,
+    ))
     verify_bundle(bundle, args.arch, prefix.parent, prefix)
 
 

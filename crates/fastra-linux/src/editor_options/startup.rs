@@ -234,6 +234,9 @@ pub(crate) fn interrupt(ui: &Ui) {
         .set(ui.startup_restore_epoch.get().wrapping_add(1));
     boot::interrupt(&state(), ui);
 }
+pub(crate) fn pending_open() -> bool {
+    state().boot.pending_open()
+}
 pub(crate) fn cancel_restoration() {
     boot::cancel(&state());
 }

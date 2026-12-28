@@ -7,6 +7,29 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.244.9] — 2026-12-28
+
+### Behoben
+
+- **Dateiübergaben beim Beenden unter Linux und Windows.** Ein fertiger Lesevorgang wartet auf die Schließentscheidung. Nach Abbrechen öffnet Fastra die bereits angenommenen Dateien in ihrer Reihenfolge. Nach erfolgreichem Beenden verwirft Fastra diese Aufträge.
+- **Windows-Start.** Eine zweite Instanz kann Dateien unverzüglich an den geöffneten Editor übergeben. Bei laufender Installation verschiebt der Editor die Erneuerung älterer Deinstallationsskripte in den Hintergrund.
+- **Windows-Paketprüfung.** Die Feed-Werkzeuge prüfen die benötigten Setup-Skripte, Paketnamen, Größen und Archivstruktur. Der Appcast-Abgleich erfasst die veröffentlichten Portable-ZIPs und prüft das Quellarchiv gegen die Runtime-Herkunftsdaten aus dem Setup.
+
+## [v1.244.8] — 2026-12-27
+
+### Behoben
+
+- **Dateien öffnen unter Linux und Windows.** Fastra verarbeitet Dateiübergaben auch dann in der richtigen Reihenfolge, wenn ein älterer Lesevorgang nach einem abgebrochenen Beenden fertig wird. Eine beim Schließen des letzten Fensters angenommene Datei öffnet sich anschließend. Nach dem Start enthält eine gemeinsame Auswahl auch bereits geöffnete Dateien. Für reine Textdateien entfällt die Suche nach dem Importwerkzeug.
+- **Windows-Updates.** Fastra vergleicht Version, Datum und Architektur des enthaltenen Programms mit dem signierten Update und erneuert die verwalteten Deinstallationsskripte nach Prüfung ihrer bisherigen Prüfsummen. Nach einem Update von 1.244.7 oder älter erneuert Fastra diese Skripte beim ersten Start. Bis dahin bleibt die alte Deinstallation bei laufendem Sitzungsbus anfällig.
+- **Windows-Pakete.** Der Build prüft die Wiederholen-Funktion von GTK und die benötigten SDK-Dateien. Die mitgelieferten GtkSourceView-Schemadateien stammen aus demselben Build wie die Bibliothek.
+
+## [v1.244.7] — 2026-12-26
+
+### Behoben
+
+- **Windows-Setup.** Installation und Deinstallation finden auch beim Aufruf aus PowerShell 7 die benötigten Module von Windows PowerShell. Nach erfolgreicher Deinstallation meldet `uninstall.cmd` keinen falschen Pfadfehler mehr.
+- **Windows-Bedienungshilfen.** Der Update-Dialog übermittelt Änderungen der Statuszeile an Windows UI Automation.
+
 ## [v1.244.6] — 2026-12-26
 
 ### Behoben

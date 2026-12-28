@@ -569,9 +569,6 @@ fn prepare_inner(
     });
     *ui.close_ticket.borrow_mut() = Some(Rc::downgrade(&ticket));
     crate::editor_options::startup::interrupt(ui);
-    if crate::application_lifecycle::ordinary_windows().is_none_or(|windows| windows.len() <= 1) {
-        crate::editor_options::startup::cancel_restoration();
-    }
     ui.window_close_dialog.set(true);
     let state = Rc::new(Preparation {
         ui: ui.clone(),

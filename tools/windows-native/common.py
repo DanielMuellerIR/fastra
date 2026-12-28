@@ -33,6 +33,12 @@ PANGO_PATCHES = (
     ROOT / "tools/windows-native/pango-capability-1.59.patch",
 )
 RUNTIME_PATCHES = PANGO_PATCHES + GTK_PATCHES + SOURCEVIEW_PATCHES
+RUNTIME_SOURCES = {
+    "pango": ("1.59.0", "83e24a8cb7fa42c7a679789bd9793179c9f1777524f25e301b77efd7d1f2bbc0"),
+    "gtksourceview": ("5.22.1", "b06b636c44e6bd6381ba7f9f737953492b1ef493ab2b18985426192001bcc2b3"),
+    "gtk": ("4.24.2", "05561abc25d1b1400136bf79ab68830cb4b053d1922ae97e551b3f19755bf3cb"),
+}
+RUNTIME_RECIPE = ("build-runtime.py", "common.py", "pe.py", "probe-runtime.c")
 POPPLER = "libpoppler-glib-8.dll"
 ACCESSKIT = "libaccesskit-c-0.18.dll"
 WEBVIEW = "WebView2Loader.dll"
@@ -43,6 +49,47 @@ VERSION = r"[0-9]+\.[0-9]+\.[0-9]+"
 def sha256(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def runtime_source(name):
+    version, digest = RUNTIME_SOURCES[name]
+    filename = f"{name}-{version}.tar.xz"
+    branch = version.rsplit(".", 1)[0]
+    return {
+        "version": version, "sha256": digest, "file": filename,
+        "url": f"https://download.gnome.org/sources/{name}/{branch}/{filename}",
+    }
+
+
+SOURCE_DATA = (
+    "share/gtksourceview-5/language-specs/language.dtd",
+    "share/gtksourceview-5/language-specs/language.rng",
+    "share/gtksourceview-5/language-specs/language2.rng",
+    "share/gtksourceview-5/styles/styles.rng",
+)
+
+
+def sdk_hashes(sdk, reuse):
+    # Nur bei explizit übernommener GTK-DLL liefert MSYS2 das GTK-SDK.
+    packages = ["pango", "pangocairo", "pangoft2", "pangofc", "pangowin32", "gtksourceview-5"]
+    libraries = ["pango-1.0", "pangocairo-1.0", "pangoft2-1.0", "pangowin32-1.0", "gtksourceview-5"]
+    paths = ["include/pango-1.0/pango/pango.h", "include/gtksourceview-5/gtksourceview/gtksource.h"]
+    if not reuse:
+        packages.extend(("gtk4", "gtk4-win32", "gtk4-accesskit"))
+        libraries.append("gtk-4")
+        paths.append("include/gtk-4.0/gtk/gtk.h")
+    paths.extend(f"lib/pkgconfig/{name}.pc" for name in packages)
+    paths.extend(f"lib/lib{name}.dll.a" for name in libraries)
+    paths.extend(SOURCE_DATA)
+    # Der Collector überlagert die MSYS2-Schemas mit diesen SDK-Dateien.
+    # Bei GTK-Reuse kann das Verzeichnis vollständig fehlen.
+    schemas = sdk / "share/glib-2.0/schemas"
+    paths.extend(path.relative_to(sdk).as_posix() for path in schemas.glob("*")
+                 if path.name.endswith((".gschema.xml", ".gschema.override")))
+    for name in paths:
+        if not (sdk / name).is_file() or not (sdk / name).stat().st_size:
+            raise ValueError(f"SDK-Datei fehlt oder ist leer: {name}")
+    return {name: sha256(sdk / name) for name in paths}
 
 
 def metadata():

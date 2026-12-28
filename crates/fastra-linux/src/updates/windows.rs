@@ -96,11 +96,19 @@ enum Source {
     Local(PathBuf),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PackageKind {
+    Setup,
+    OfflinePayload,
+}
+
 struct Ticket {
     root: PathBuf,
     version: Version,
+    date: String,
     package: Package,
     source: Source,
+    kind: PackageKind,
 }
 
 fn base64<const N: usize>(text: &str) -> Option<[u8; N]> {
@@ -387,7 +395,7 @@ fn package_source(
     version: &Version,
     arch: &str,
     local: bool,
-) -> Result<Source, String> {
+) -> Result<(Source, PackageKind), String> {
     let invalid = || "Invalid signed Windows update package".to_owned();
     let url = &package.url;
     if !(1..=MAX_ARCHIVE).contains(&package.size)
@@ -403,15 +411,14 @@ fn package_source(
         return Err(invalid());
     }
     let setup = format!("Fastra-{version}-windows-{arch}-setup.zip");
-    let valid_name = |name: &str| name == setup || name == "payload.zip";
     if local {
         let path = local_url(url).ok_or_else(invalid)?;
-        return path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| valid_name(*name))
-            .map(|_| Source::Local(path.clone()))
-            .ok_or_else(invalid);
+        let kind = match path.file_name().and_then(|name| name.to_str()) {
+            Some("payload.zip") => PackageKind::OfflinePayload,
+            Some(name) if name == setup => PackageKind::Setup,
+            _ => return Err(invalid()),
+        };
+        return Ok((Source::Local(path), kind));
     }
     let uri = glib::Uri::parse(url, glib::UriFlags::ENCODED).map_err(|_| invalid())?;
     let path = glib::Uri::unescape_string(&uri.path(), None).ok_or_else(invalid)?;
@@ -420,11 +427,11 @@ fn package_source(
         || uri.userinfo().is_some()
         || !path.starts_with('/')
         || path.chars().any(|c| c.is_ascii_control() || c == '\\')
-        || !path.rsplit('/').next().is_some_and(valid_name)
+        || path.rsplit('/').next() != Some(setup.as_str())
     {
         return Err(invalid());
     }
-    Ok(Source::Https(url.clone()))
+    Ok((Source::Https(url.clone()), PackageKind::Setup))
 }
 
 fn check(automatic: bool, lang: Language) -> Result<Option<Ticket>, String> {
@@ -465,7 +472,7 @@ fn check(automatic: bool, lang: Language) -> Result<Option<Ticket>, String> {
     if candidate <= installation.current || candidate <= version(env!("FASTRA_PRODUCT_VERSION"))? {
         return Ok(None);
     }
-    let (package, source) = if ARCH == "arm64" {
+    let (package, (source, kind)) = if ARCH == "arm64" {
         (feed.packages.arm64, arm64)
     } else {
         (feed.packages.x64, x64)
@@ -473,8 +480,10 @@ fn check(automatic: bool, lang: Language) -> Result<Option<Ticket>, String> {
     Ok(Some(Ticket {
         root: installation.root,
         version: candidate,
+        date: feed.date,
         package,
         source,
+        kind,
     }))
 }
 
@@ -574,7 +583,45 @@ struct VersionMarker {
 
 const VERSION_MARKER: &str = ".fastra-files.json";
 
-fn unpack(archive: File, output: &Path, stage: &Path, digest: String) -> Result<(), String> {
+#[derive(Deserialize)]
+struct Bundle {
+    version: String,
+    date: String,
+    arch: String,
+}
+
+// Auch ältere Updater liefern den Editor aus, lassen aber die Skripte
+// im Installationsordner unverändert. Die Vorlagen reisen deshalb im
+// signierten Programm mit und benötigen beim Start keinen Netzzugriff.
+const EMBEDDED_SCRIPTS: [(&str, &[u8]); 3] = [
+    (
+        "install-common.ps1",
+        include_bytes!("../../../../windows/install-common.ps1"),
+    ),
+    (
+        "uninstall.ps1",
+        include_bytes!("../../../../windows/uninstall.ps1"),
+    ),
+    (
+        "uninstall.cmd",
+        include_bytes!("../../../../windows/uninstall.cmd"),
+    ),
+];
+const MAX_SCRIPT: u64 = 1024 * 1024;
+
+struct Script {
+    name: &'static str,
+    bytes: Vec<u8>,
+}
+
+fn unpack(
+    archive: File,
+    output: &Path,
+    stage: &Path,
+    digest: String,
+    version: &Version,
+    date: &str,
+) -> Result<Vec<Script>, String> {
     let mut zip = checked_archive(archive)?;
     let mut names = std::collections::HashSet::new();
     for index in 0..zip.len() {
@@ -582,7 +629,24 @@ fn unpack(archive: File, output: &Path, stage: &Path, digest: String) -> Result<
         check_entry(&entry, MAX_ARCHIVE, &mut names)?;
     }
     let wrapped = names.contains("payload.zip");
+    let mut scripts = Vec::new();
     let payload_digest = if wrapped {
+        for (name, _) in EMBEDDED_SCRIPTS {
+            let entry = zip.by_name(name).map_err(|error| error.to_string())?;
+            let size = entry.size();
+            if !(1..=MAX_SCRIPT).contains(&size) {
+                return Err(format!("Invalid setup script size: {name}"));
+            }
+            let mut bytes = Vec::new();
+            entry
+                .take(size + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            if bytes.len() as u64 != size {
+                return Err(format!("Incomplete setup script: {name}"));
+            }
+            scripts.push(Script { name, bytes });
+        }
         let mut payload = zip
             .by_name("payload.zip")
             .map_err(|error| error.to_string())?;
@@ -619,8 +683,8 @@ fn unpack(archive: File, output: &Path, stage: &Path, digest: String) -> Result<
         remaining -= entry.size();
         let name = entry.name();
         let relative = if versioned {
-            // Der installierte Launcher und die Installationsskripte bleiben an
-            // ihrem Platz. Die neue Anwendung liegt vollständig unter versions/.
+            // Der Launcher bleibt stabil. Die Skripte aus dem äußeren Archiv
+            // werden erst nach Prüfung des gesamten Pakets übernommen.
             if name == "Fastra.exe" || name == "version/" {
                 continue;
             }
@@ -660,6 +724,12 @@ fn unpack(archive: File, output: &Path, stage: &Path, digest: String) -> Result<
         });
     }
     validate_binary(&output.join("fastra-app.exe"))?;
+    let metadata =
+        read_local(&output.join("bundle.json"), 16384).map_err(|error| error.to_string())?;
+    let bundle: Bundle = serde_json::from_slice(&metadata).map_err(|error| error.to_string())?;
+    if bundle.version != version.to_string() || bundle.date != date || bundle.arch != ARCH {
+        return Err("Windows bundle metadata differs from the signed feed".into());
+    }
     journal.files.sort();
     let mut file = OpenOptions::new()
         .write(true)
@@ -667,7 +737,8 @@ fn unpack(archive: File, output: &Path, stage: &Path, digest: String) -> Result<
         .open(output.join(VERSION_MARKER))
         .map_err(|error| error.to_string())?;
     serde_json::to_writer(&mut file, &journal).map_err(|error| error.to_string())?;
-    file.sync_all().map_err(|error| error.to_string())
+    file.sync_all().map_err(|error| error.to_string())?;
+    Ok(scripts)
 }
 
 fn copy_entry(entry: &mut zip::read::ZipFile<'_, File>, output: &mut File) -> Result<(), String> {
@@ -769,6 +840,10 @@ struct InstallLock(OwnedHandle);
 
 impl InstallLock {
     fn acquire() -> Result<Self, String> {
+        Self::wait(10_000)?.ok_or_else(|| "Another Fastra install or uninstall is running".into())
+    }
+
+    fn wait(timeout_ms: u32) -> Result<Option<Self>, String> {
         use windows_sys::Win32::{
             Foundation::{WAIT_ABANDONED, WAIT_OBJECT_0, WAIT_TIMEOUT},
             System::Threading::{CreateMutexW, WaitForSingleObject},
@@ -780,9 +855,9 @@ impl InstallLock {
             return Err(io::Error::last_os_error().to_string());
         }
         let mutex = unsafe { OwnedHandle::from_raw_handle(mutex) };
-        match unsafe { WaitForSingleObject(mutex.as_raw_handle(), 10_000) } {
-            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Self(mutex)),
-            WAIT_TIMEOUT => Err("Another Fastra install or uninstall is running".into()),
+        match unsafe { WaitForSingleObject(mutex.as_raw_handle(), timeout_ms) } {
+            WAIT_OBJECT_0 | WAIT_ABANDONED => Ok(Some(Self(mutex))),
+            WAIT_TIMEOUT => Ok(None),
             _ => Err(io::Error::last_os_error().to_string()),
         }
     }
@@ -832,6 +907,105 @@ fn write_marker(root: &Path, marker: &Marker) -> Result<(), String> {
     replace(&root.join(".fastra-install.json"), &bytes)
 }
 
+fn script_hash(root: &Path, name: &str) -> Result<String, String> {
+    let bytes = read_local(&root.join(name), MAX_SCRIPT).map_err(|error| error.to_string())?;
+    Ok(format!("{:X}", Sha256::digest(bytes)))
+}
+
+fn prepare_scripts(root: &Path, marker: &mut Marker, scripts: &[Script]) -> Result<(), String> {
+    // Erst alle Ziele prüfen. read_local lehnt auch Verzeichnisse und
+    // Reparse-Points ab. Fehlende Skripte kann das vollständige Setup reparieren.
+    for script in scripts {
+        let old = script_hash(root, script.name)?;
+        let hashes = marker
+            .root_files
+            .get_mut(script.name)
+            .filter(|known| known.contains(&old))
+            .ok_or_else(|| format!("Fastra cannot verify ownership of {}", script.name))?;
+        let new = format!("{:X}", Sha256::digest(&script.bytes));
+        *hashes = if new == old {
+            vec![new]
+        } else {
+            vec![new, old]
+        };
+    }
+    Ok(())
+}
+
+fn update_scripts(root: &Path, marker: &mut Marker, scripts: &[Script]) -> Result<(), String> {
+    // Bei Unterbrechung bleibt für jedes Skript sowohl die alte als auch
+    // die neue Fassung nachweisbar. Der Versionszeiger wechselt erst danach.
+    if scripts
+        .iter()
+        .any(|script| marker.root_files[script.name].len() == 2)
+    {
+        write_marker(root, marker)?;
+        for script in scripts {
+            let hashes = marker.root_files.get_mut(script.name).unwrap();
+            if hashes.len() == 2 {
+                if script_hash(root, script.name)? != hashes[1] {
+                    return Err(format!("Installation file changed: {}", script.name));
+                }
+                replace(&root.join(script.name), &script.bytes)?;
+                hashes.truncate(1);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn scripts_current(marker: &Marker) -> bool {
+    EMBEDDED_SCRIPTS.iter().all(|(name, bytes)| {
+        marker.root_files.get(*name).is_some_and(|hashes| {
+            hashes.len() == 1 && hashes[0] == format!("{:X}", Sha256::digest(bytes))
+        })
+    })
+}
+
+fn repair_scripts(root: &Path, marker: &mut Marker) -> Result<(), String> {
+    if scripts_current(marker) {
+        return Ok(());
+    }
+    let scripts = EMBEDDED_SCRIPTS.map(|(name, bytes)| Script {
+        name,
+        bytes: bytes.to_vec(),
+    });
+    prepare_scripts(root, marker, &scripts)?;
+    update_scripts(root, marker, &scripts)?;
+    write_marker(root, marker)
+}
+
+pub(crate) fn repair_on_start() {
+    let Ok(installed) = install_root() else {
+        return;
+    };
+    if scripts_current(&installed.marker) {
+        return;
+    }
+    match InstallLock::wait(0) {
+        Ok(Some(lock)) => finish_startup_repair(Ok(lock)),
+        Ok(None) => {
+            std::thread::spawn(|| finish_startup_repair(InstallLock::acquire()));
+        }
+        Err(error) => finish_startup_repair(Err(error)),
+    }
+}
+
+fn finish_startup_repair(lock: Result<InstallLock, String>) {
+    let repair = || -> Result<(), String> {
+        let _lock = lock?;
+        // Nach dem Warten den aktiven Pfad, Versionszeiger und Besitznachweis erneut prüfen.
+        let mut active = install_root()?;
+        if active.current == version(env!("FASTRA_PRODUCT_VERSION"))? {
+            repair_scripts(&active.root, &mut active.marker)?;
+        }
+        Ok(())
+    };
+    if let Err(error) = repair() {
+        eprintln!("Fastra: could not refresh uninstall scripts: {error}");
+    }
+}
+
 struct RegistryKey(HKEY);
 
 impl Drop for RegistryKey {
@@ -862,7 +1036,9 @@ impl RegistryKey {
                 .and_then(|value| value.strip_suffix(&[0]))
                 .filter(|value| !value.contains(&0))
                 .map(|value| Some(OsString::from_wide(value)))
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid registry string")),
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "Invalid registry string")
+                }),
             ERROR_SUCCESS => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid registry string length",
@@ -936,7 +1112,9 @@ fn sync_uninstall_version_at(subkey: &str, root: &Path, version: &Version) -> io
         return Ok(());
     };
     if registered_id == installed_id
-        && key.read_string("DisplayName")?.is_none_or(|name| name == "Fastra")
+        && key
+            .read_string("DisplayName")?
+            .is_none_or(|name| name == "Fastra")
         && key
             .read_string("Publisher")?
             .is_none_or(|publisher| publisher == "Fastra" || publisher == "Daniel Mueller")
@@ -1023,7 +1201,18 @@ fn install(ticket: Ticket, lang: Language) -> Result<(), String> {
     archive.rewind().map_err(|error| error.to_string())?;
     let prepared = stage.path().join("release");
     fs::create_dir(&prepared).map_err(|error| error.to_string())?;
-    unpack(archive, &prepared, stage.path(), digest)?;
+    let scripts = unpack(
+        archive,
+        &prepared,
+        stage.path(),
+        digest,
+        &ticket.version,
+        &ticket.date,
+    )?;
+    if scripts.is_empty() && ticket.kind == PackageKind::Setup {
+        return Err("Windows setup archive lacks installation scripts".into());
+    }
+    prepare_scripts(&root, &mut marker, &scripts)?;
     let destination = versions.join(ticket.version.to_string());
     if destination
         .try_exists()
@@ -1040,6 +1229,7 @@ fn install(ticket: Ticket, lang: Language) -> Result<(), String> {
         move_file(&prepared, &destination, MOVEFILE_WRITE_THROUGH)?;
     }
 
+    update_scripts(&root, &mut marker, &scripts)?;
     let current = root.join("current-version.txt");
     let new_pointer = format!("{}\n", ticket.version);
     let new_hash = format!("{:X}", Sha256::digest(new_pointer.as_bytes()));
@@ -1092,6 +1282,24 @@ pub(crate) fn button(ui: &Rc<Ui>) -> gtk::Button {
     button
 }
 
+fn set_status(row: &gtk::Box, text: &str) {
+    // AccessKit liefert bei geänderten GTK-Labels weiter den ersten Text,
+    // selbst mit explizitem zugänglichem Namen. Nur das nicht fokussierbare
+    // Label austauschen. Die Statuszeile und die Bedienelemente bleiben stabil.
+    if let Some(previous) = row.first_child() {
+        row.remove(&previous);
+    }
+    row.append(&git_view::label(text));
+}
+
+thread_local! {
+    static INSTALLING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn installation_pending() -> bool {
+    INSTALLING.get()
+}
+
 fn dialog(ui: &Rc<Ui>, initial: Option<Ticket>) {
     let lang = ui.lang;
     let window = git_view::window(ui, lang.text("Fastra-Updates", "Fastra updates"), true);
@@ -1100,8 +1308,11 @@ fn dialog(ui: &Rc<Ui>, initial: Option<Ticket>) {
         "Fastra {} · Windows {ARCH}",
         env!("FASTRA_PRODUCT_VERSION")
     )));
-    let status = git_view::label("");
-    status.set_wrap(true);
+    let status = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .accessible_role(gtk::AccessibleRole::Status)
+        .build();
+    set_status(&status, "");
     root.append(&status);
     let check_button = gtk::Button::with_label(lang.text("Jetzt prüfen", "Check now"));
     let install_button = gtk::Button::with_label(lang.text(
@@ -1139,16 +1350,15 @@ fn dialog(ui: &Rc<Ui>, initial: Option<Ticket>) {
                         lang.text("Diese Version ist aktuell.", "This version is up to date.")
                             .into()
                     };
-                    status.set_text(&text);
+                    set_status(&status, &text);
                     install.set_sensitive(value.is_some());
                     *ticket.borrow_mut() = value;
                 }
                 Err(error) => {
                     install.set_sensitive(false);
-                    status.set_text(&format!(
-                        "{} {error}",
-                        lang.text("Updateprüfung fehlgeschlagen.", "Update check failed.")
-                    ));
+                    let message =
+                        lang.text("Updateprüfung fehlgeschlagen.", "Update check failed.");
+                    set_status(&status, &format!("{message} {error}"));
                 }
             }
         }
@@ -1167,7 +1377,10 @@ fn dialog(ui: &Rc<Ui>, initial: Option<Ticket>) {
             install.set_sensitive(false);
         }
         if let Some(status) = checking.upgrade() {
-            status.set_text(lang.text("Signierten Feed prüfen …", "Checking signed feed …"));
+            set_status(
+                &status,
+                lang.text("Signierten Feed prüfen …", "Checking signed feed …"),
+            );
         }
         let button = button.downgrade();
         let update = update.clone();
@@ -1184,6 +1397,15 @@ fn dialog(ui: &Rc<Ui>, initial: Option<Ticket>) {
     let weak_status = status.downgrade();
     let weak_check = check_button.downgrade();
     install_button.connect_clicked(move |button| {
+        if installation_pending() {
+            if let Some(status) = weak_status.upgrade() {
+                set_status(
+                    &status,
+                    lang.text("Ein Update läuft bereits.", "An update is already running."),
+                );
+            }
+            return;
+        }
         let Some(ticket) = ticket.borrow_mut().take() else {
             return;
         };
@@ -1194,14 +1416,24 @@ fn dialog(ui: &Rc<Ui>, initial: Option<Ticket>) {
         let status = weak_status.clone();
         let check = weak_check.clone();
         if let Some(status) = status.upgrade() {
-            status.set_text(lang.text(
-                "Update wird geladen und geprüft …",
-                "Downloading and verifying the update …",
-            ));
+            set_status(
+                &status,
+                lang.text(
+                    "Update wird geladen und geprüft …",
+                    "Downloading and verifying the update …",
+                ),
+            );
         }
+        // Auch beim Schließen des letzten Fensters den Worker bis zur
+        // Bereinigung seines temporären Installationsordners laufen lassen.
+        let hold = gtk::gio::Application::default().map(|app| app.hold());
+        INSTALLING.set(true);
+        crate::application_lifecycle::abort_quit();
         git_view::background(
             move || install(ticket, lang),
             move |result| {
+                let _hold = hold;
+                INSTALLING.set(false);
                 if let Some(check) = check.upgrade() {
                     check.set_sensitive(true);
                 }
@@ -1218,7 +1450,7 @@ fn dialog(ui: &Rc<Ui>, initial: Option<Ticket>) {
                             lang.text("Installation fehlgeschlagen.", "Installation failed.")
                         ),
                     };
-                    status.set_text(&message);
+                    set_status(&status, &message);
                 }
             },
         );
@@ -1259,6 +1491,14 @@ mod tests {
         assert_eq!(candidate, Version::new(1, 243, 90));
         assert_eq!(feed.packages.x64.size, 200);
         assert!(package_source(&feed.packages.arm64, &candidate, "arm64", false).is_ok());
+        let mut bare = feed.packages.arm64;
+        bare.url = "https://example.invalid/payload.zip".into();
+        assert!(package_source(&bare, &candidate, "arm64", false).is_err());
+        bare.url = "file:///C:/Test/%70ayload.zip".into();
+        assert_eq!(
+            package_source(&bare, &candidate, "arm64", true).unwrap().1,
+            PackageKind::OfflinePayload
+        );
         let modified = FIXTURE.replace("2026-12-25", "2026-12-26");
         assert!(signed_feed(modified.as_bytes(), FIXTURE_KEY, lang).is_err());
     }
@@ -1373,12 +1613,24 @@ mod tests {
         app[64..68].copy_from_slice(b"PE\0\0");
         let machine = if ARCH == "arm64" { 0xaa64u16 } else { 0x8664 };
         app[68..].copy_from_slice(&machine.to_le_bytes());
+        let release_version = Version::new(1, 244, 8);
+        let date = "2026-12-27";
+        let metadata = serde_json::to_vec(&serde_json::json!({
+            "version": release_version.to_string(), "date": date, "arch": ARCH
+        }))
+        .unwrap();
         let payload = zip_fixture(&[
+            ("version/bundle.json", &metadata),
             ("Fastra.exe", b"launcher"),
             ("version/fastra-app.exe", &app),
         ]);
-        let setup = zip_fixture(&[("payload.zip", &payload), ("setup.json", b"{}")]);
-        let flat = zip_fixture(&[("fastra-app.exe", &app)]);
+        let setup = zip_fixture(&[
+            ("payload.zip", &payload),
+            ("install-common.ps1", b"common"),
+            ("uninstall.ps1", b"remove"),
+            ("uninstall.cmd", b"cmd"),
+        ]);
+        let flat = zip_fixture(&[("fastra-app.exe", &app), ("bundle.json", &metadata)]);
         for (archive, expected) in [(&setup, &payload), (&payload, &payload), (&flat, &flat)] {
             let stage = tempfile::tempdir_in(&root_path).unwrap();
             let input = stage.path().join("package.zip");
@@ -1386,15 +1638,102 @@ mod tests {
             let release = stage.path().join("release");
             fs::create_dir(&release).unwrap();
             let digest = format!("{:x}", Sha256::digest(archive));
-            unpack(File::open(input).unwrap(), &release, stage.path(), digest).unwrap();
+            let scripts = unpack(
+                File::open(input).unwrap(),
+                &release,
+                stage.path(),
+                digest,
+                &release_version,
+                date,
+            )
+            .unwrap();
+            assert_eq!(scripts.len(), if archive == &setup { 3 } else { 0 });
             assert_eq!(fs::read(release.join("fastra-app.exe")).unwrap(), app);
             assert!(!release.join("Fastra.exe").exists());
             let journal: VersionMarker =
                 serde_json::from_slice(&fs::read(release.join(VERSION_MARKER)).unwrap()).unwrap();
             assert_eq!(journal.payload, format!("{:x}", Sha256::digest(expected)));
-            assert_eq!(journal.files.len(), 1);
-            assert_eq!(journal.files[0].path, "fastra-app.exe");
+            assert_eq!(journal.files.len(), 2);
+            assert_eq!(journal.files[1].path, "fastra-app.exe");
+        }
+        for (version, expected_date) in [
+            (Version::new(1, 244, 9), date),
+            (release_version, "2026-12-28"),
+        ] {
+            let stage = tempfile::tempdir_in(&root_path).unwrap();
+            let input = stage.path().join("package.zip");
+            fs::write(&input, &setup).unwrap();
+            let release = stage.path().join("release");
+            fs::create_dir(&release).unwrap();
+            let result = unpack(
+                File::open(input).unwrap(),
+                &release,
+                stage.path(),
+                String::new(),
+                &version,
+                expected_date,
+            );
+            assert!(matches!(result, Err(error) if error.contains("bundle metadata")));
+            assert!(!release.join(VERSION_MARKER).exists());
         }
         assert!(!safe_archive_name("version/../fastra-app.exe"));
+    }
+
+    #[test]
+    fn setup_scripts_require_ownership_and_allow_interrupted_updates() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let root = fastra_io::canonicalize_local(dir.path()).unwrap();
+        let mut marker = Marker {
+            product: "Fastra".into(),
+            arch: ARCH.into(),
+            root_files: BTreeMap::new(),
+        };
+        let scripts = EMBEDDED_SCRIPTS.map(|(name, _)| Script {
+            name,
+            bytes: name.as_bytes().to_vec(),
+        });
+        for (name, _) in EMBEDDED_SCRIPTS {
+            fs::write(root.join(name), b"old").unwrap();
+            marker
+                .root_files
+                .insert(name.into(), vec![script_hash(&root, name).unwrap()]);
+        }
+        fs::write(root.join(scripts[2].name), b"private").unwrap();
+        assert!(repair_scripts(&root, &mut marker).is_err());
+        assert_eq!(fs::read(root.join(scripts[0].name)).unwrap(), b"old");
+        assert_eq!(fs::read(root.join(scripts[2].name)).unwrap(), b"private");
+        fs::write(root.join(scripts[2].name), b"old").unwrap();
+        prepare_scripts(&root, &mut marker, &scripts).unwrap();
+        update_scripts(&root, &mut marker, &scripts).unwrap();
+        // Den Zwischenmarker mit einer noch ausstehenden Ersetzung erneut laden.
+        let mut saved: Marker =
+            serde_json::from_slice(&fs::read(root.join(".fastra-install.json")).unwrap()).unwrap();
+        fs::write(root.join(scripts[1].name), b"old").unwrap();
+        prepare_scripts(&root, &mut saved, &scripts).unwrap();
+        update_scripts(&root, &mut saved, &scripts).unwrap();
+        for script in scripts {
+            assert_eq!(fs::read(root.join(script.name)).unwrap(), script.bytes);
+            assert_eq!(
+                saved.root_files[script.name],
+                vec![script_hash(&root, script.name).unwrap()]
+            );
+        }
+
+        // Wie nach einem Update mit einem alten Editor liegen jetzt noch
+        // frühere, aber nachweislich von Fastra verwaltete Skripte vor.
+        repair_scripts(&root, &mut saved).unwrap();
+        let marker_path = root.join(".fastra-install.json");
+        let mut final_marker: Marker =
+            serde_json::from_slice(&fs::read(&marker_path).unwrap()).unwrap();
+        assert!(scripts_current(&final_marker));
+        for (name, bytes) in EMBEDDED_SCRIPTS {
+            assert_eq!(fs::read(root.join(name)).unwrap(), bytes);
+        }
+        let modified = fs::metadata(&marker_path).unwrap().modified().unwrap();
+        repair_scripts(&root, &mut final_marker).unwrap();
+        assert_eq!(
+            fs::metadata(marker_path).unwrap().modified().unwrap(),
+            modified
+        );
     }
 }

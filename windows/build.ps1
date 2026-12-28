@@ -40,21 +40,27 @@ try {
     $cargo = (Get-Command cargo.exe -CommandType Application | Select-Object -First 1).Source
     $targetPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TargetDir)
     $flags = @('build', '--locked', '--release', '--target', $target, '--target-dir', $targetPath)
+    # Cargo vereinigt Features pro Aufruf. Nur die App braucht die statischen
+    # Grammatiken für die Syntaxfaltung.
+    Invoke-Native $cargo ($flags + @('-p', 'fastra-linux', '--bin', 'fastra-linux'))
     Invoke-Native $cargo ($flags + @(
-        '-p', 'fastra-linux', '-p', 'fastra-control', '-p', 'fastra-diff-helper',
+        '-p', 'fastra-control', '-p', 'fastra-diff-helper',
         '-p', 'fastra-four-d-runtime', '-p', 'fastra-git',
-        '--bin', 'fastra-linux', '--bin', 'fastra-control', '--bin', 'fastra-diff',
+        '--bin', 'fastra-control', '--bin', 'fastra-diff',
         '--bin', 'fastra-4d-worker', '--bin', 'fastra-git-commit-hook'
     ))
-    $previousRustflags = [Environment]::GetEnvironmentVariable('RUSTFLAGS', 'Process')
     $previousEncodedRustflags = [Environment]::GetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', 'Process')
     try {
-        [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', $null, 'Process')
-        [Environment]::SetEnvironmentVariable('RUSTFLAGS', '-C target-feature=+crt-static', 'Process')
+        # Cargo bevorzugt CARGO_ENCODED_RUSTFLAGS auch dann, wenn PowerShell
+        # beim Setzen auf $null eine leere Variable statt keiner Variable hinterlässt.
+        $env:CARGO_ENCODED_RUSTFLAGS = "-C$([char]0x1f)target-feature=+crt-static"
         Invoke-Native $cargo ($flags + @('--manifest-path', 'crates/fastra-win-launcher/Cargo.toml'))
     } finally {
-        [Environment]::SetEnvironmentVariable('RUSTFLAGS', $previousRustflags, 'Process')
-        [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', $previousEncodedRustflags, 'Process')
+        if ($null -eq $previousEncodedRustflags) {
+            Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+        } else {
+            [Environment]::SetEnvironmentVariable('CARGO_ENCODED_RUSTFLAGS', $previousEncodedRustflags, 'Process')
+        }
     }
     $destination = Join-Path $Output $Arch
     New-Item -ItemType Directory -Force -Path $destination | Out-Null

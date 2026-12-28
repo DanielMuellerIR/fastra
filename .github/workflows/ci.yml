@@ -47,6 +47,11 @@ jobs:
           python3 -m unittest discover -s app/Tests/Tooling -p test_swift_lint.py -v
           python3 app/swift-lint.py
 
+      - name: Windows-Paketwerkzeuge offline prüfen
+        run: |
+          python3 -B windows/test_setup_archive.py
+          python3 -B windows/test_source_bundle.py
+
       - name: Lokalisierungswerkzeug installieren
         run: brew install ripgrep
 

@@ -15,16 +15,12 @@ from pathlib import Path
 
 from common import (
     ACCESSKIT, ENVIRONMENTS, GTK, PANGO, PANGO_PATCHES, ROOT, msys_environment, output, run_cli,
-    GTK_PATCHES, SOURCEVIEW, SOURCEVIEW_PATCHES, RUNTIME_PATCHES, sha256, tool, write_json,
+    GTK_PATCHES, SOURCEVIEW, SOURCEVIEW_PATCHES, RUNTIME_PATCHES, RUNTIME_RECIPE,
+    RUNTIME_SOURCES as SOURCES, runtime_source, sdk_hashes, sha256, tool, write_json,
 )
 from pe import inspect
 
 HERE = Path(__file__).parent
-SOURCES = {
-    "pango": ("1.59.0", "83e24a8cb7fa42c7a679789bd9793179c9f1777524f25e301b77efd7d1f2bbc0"),
-    "gtksourceview": ("5.22.1", "b06b636c44e6bd6381ba7f9f737953492b1ef493ab2b18985426192001bcc2b3"),
-    "gtk": ("4.24.2", "05561abc25d1b1400136bf79ab68830cb4b053d1922ae97e551b3f19755bf3cb"),
-}
 GTK_OPTIONS = [
     "-Daccesskit=enabled", "-Dbuild-tests=false", "-Dbuild-examples=false",
     "-Dbuild-testsuite=false", "-Dbuild-demos=false", "-Dmedia-gstreamer=disabled",
@@ -34,15 +30,13 @@ GTK_OPTIONS = [
 
 
 def source(name, cache, work, offline):
-    version, digest = SOURCES[name]
-    release = f"{name}-{version}"
-    filename = f"{release}.tar.xz"
+    details = runtime_source(name)
+    release = f"{name}-{details['version']}"
+    filename, digest, url = (details[key] for key in ("file", "sha256", "url"))
     archive = cache / filename
     if not archive.is_file():
         if offline:
             raise ValueError(f"Archiv fehlt im Offline-Cache: {archive}")
-        branch = version.rsplit(".", 1)[0]
-        url = f"https://download.gnome.org/sources/{name}/{branch}/{filename}"
         with tempfile.TemporaryDirectory(prefix=".download-", dir=cache) as temp:
             partial = Path(temp) / filename
             with urllib.request.urlopen(url, timeout=120) as response, partial.open("wb") as stream:
@@ -191,9 +185,9 @@ def build_and_publish(args, env, inputs, reuse, destination):
             expected = dict(inputs)
             if reuse is None:
                 expected["gtk_reuse_sha256"] = previous.get("inputs", {}).get("gtk_reuse_sha256")
-            if (previous == {"inputs": expected, "dlls": dll_hashes(published, args.arch)}
-                    and all((published / "licenses" / name / "COPYING").is_file() for name in SOURCES)
-                    and (published / "lib/pkgconfig/pango.pc").is_file()):
+            if (previous == {"inputs": expected, "dlls": dll_hashes(published, args.arch),
+                             "sdk": sdk_hashes(published, expected["gtk_reuse_sha256"])}
+                    and all((published / "licenses" / name / "COPYING").is_file() for name in SOURCES)):
                 print(f"Gültiger Runtime-Build vorhanden: {manifest}")
                 return
         except (OSError, ValueError):
@@ -236,6 +230,7 @@ def build_and_publish(args, env, inputs, reuse, destination):
         if count:
             pc.write_text(value, encoding="utf-8", newline="\n")
 
+    inventory = sdk_hashes(sdk, reuse)
     if published.exists():
         if not manifest.is_file():
             raise ValueError(f"SDK ohne Runtime-Manifest: {published}")
@@ -243,7 +238,7 @@ def build_and_publish(args, env, inputs, reuse, destination):
     try:
         sdk.rename(published)
         staged_manifest = work / manifest.name
-        write_json(staged_manifest, {"inputs": inputs, "dlls": hashes})
+        write_json(staged_manifest, {"inputs": inputs, "dlls": hashes, "sdk": inventory})
         staged_manifest.replace(manifest)
     except OSError:
         if published.exists():
@@ -295,8 +290,7 @@ def main():
         "sources": {name: {"version": version, "sha256": digest}
                     for name, (version, digest) in SOURCES.items()},
         "patches": {path.name: sha256(path) for path in RUNTIME_PATCHES},
-        "recipe": {name: sha256(HERE / name) for name in
-                   ("build-runtime.py", "common.py", "pe.py", "probe-runtime.c")},
+        "recipe": {name: sha256(HERE / name) for name in RUNTIME_RECIPE},
         "accesskit_sha256": sha256(prefix / "bin" / ACCESSKIT),
         "gtk_reuse_sha256": sha256(reuse) if reuse else None,
         "packages": packages,

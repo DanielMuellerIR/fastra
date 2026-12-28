@@ -22,11 +22,14 @@ try {
         $info.UseShellExecute = $false
         $info.WorkingDirectory = $work
         $info.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
-        $info.EnvironmentVariables['FASTRA_WINDOWS_TEST_NAMESPACE'] = [guid]::NewGuid().ToString('N')
+        $namespace = [guid]::NewGuid().ToString('N')
+        $info.EnvironmentVariables['FASTRA_WINDOWS_TEST_NAMESPACE'] = $namespace
+        $info.EnvironmentVariables['FASTRA_WINDOWS_TEST_FIRST_TAB'] = $leaf
         foreach ($kind in 'CONFIG', 'DATA', 'CACHE', 'STATE') {
             $info.EnvironmentVariables["XDG_$($kind)_HOME"] = Join-Path $work "$kind-$program"
         }
-        $start = [Diagnostics.Process]::Start($info)
+        $firstTab = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, "Local\FastraFirstTab-$namespace")
+        try { $start = [Diagnostics.Process]::Start($info) } catch { $firstTab.Dispose(); throw }
         $app = $null
         try {
             if ($program -eq 'fastra-app.exe') {
@@ -56,8 +59,10 @@ try {
                 if ($names -contains $leaf) { $seen++ }
             } until ($seen -ge 2 -or [DateTime]::UtcNow -gt $deadline)
             if ($seen -lt 2) { throw "Missing document tab: $leaf" }
+            if (!$firstTab.WaitOne(0)) { throw "Wrong active tab on first display: $program" }
             if ([IO.File]::ReadAllText($file) -cne 'Test tastatur') { throw 'File changed.' }
         } finally {
+            $firstTab.Dispose()
             if ($app -and !$app.HasExited) {
                 if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000)) { throw "Could not close $program" }
             }

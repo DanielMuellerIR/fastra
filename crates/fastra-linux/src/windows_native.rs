@@ -32,6 +32,48 @@ pub(crate) fn hwnd(window: &impl IsA<gtk::Native>) -> Option<HWND> {
     (!hwnd.is_null()).then_some(hwnd)
 }
 
+// Beim ersten Einblenden den wirklich ausgewählten Tab prüfen. Das Ereignis
+// bleibt für den Test auch dann gesetzt, wenn der Launcher erst später endet.
+pub(crate) fn observe_first_tab(ui: &std::rc::Rc<crate::Ui>) {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE},
+    };
+    let Some(expected) = std::env::var_os("FASTRA_WINDOWS_TEST_FIRST_TAB") else {
+        return;
+    };
+    let Ok(suffix) = fastra_core::local_control::windows_pipe_test_suffix() else {
+        return;
+    };
+    if suffix.is_empty() {
+        return;
+    }
+    let owner = std::rc::Rc::downgrade(ui);
+    thread_local! {
+        static OBSERVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    ui.window.connect_map(move |_| {
+        if OBSERVED.replace(true) {
+            return;
+        }
+        let path = owner
+            .upgrade()
+            .and_then(|ui| ui.active())
+            .and_then(|doc| doc.disk_path());
+        if path.as_deref().and_then(std::path::Path::file_name) != Some(expected.as_os_str()) {
+            return;
+        }
+        let name = wide(&format!(r"Local\FastraFirstTab{suffix}"));
+        unsafe {
+            let event = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+            if !event.is_null() {
+                SetEvent(event);
+                CloseHandle(event);
+            }
+        }
+    });
+}
+
 pub(crate) fn attach_parent_console() {
     use windows_sys::Win32::{
         Foundation::INVALID_HANDLE_VALUE,
@@ -235,6 +277,16 @@ pub(crate) fn selftest() -> i32 {
         return 2;
     }
     sourceview5::init();
+    if sourceview5::LanguageManager::default()
+        .language("rust")
+        .is_none()
+        || sourceview5::StyleSchemeManager::default()
+            .scheme("Adwaita")
+            .is_none()
+    {
+        eprintln!("Fastra Windows selftest: missing GtkSourceView language or style");
+        return 2;
+    }
     if !input_selftest() {
         eprintln!("Fastra Windows selftest: input preflight failed");
         return 2;

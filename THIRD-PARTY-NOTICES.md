@@ -7,7 +7,7 @@ findest du an folgenden Stellen.
 
 - **macOS** — Im App-Paket unter `Contents/Resources/` liegen `Third-Party-Notices.md` und `Sparkle-LICENSE.txt`. Siehe [Buildskript](app/build.sh).
 - **Linux** — Unter `share/licenses/fastra/` liegen die beim Paketbau erzeugte Liste `THIRD-PARTY-NOTICES.txt`, die Einzeltexte für Rust- und JavaScript-Abhängigkeiten, ICU, Schriften und Grammatiken sowie diese Datei als `THIRD-PARTY-NOTICES-upstream.md`. Siehe [Paketbau](tools/linux-package/stage.py) und [Quellen der JavaScript-Lizenzen](tools/linux-package/licenses/SOURCES.md).
-- **Windows 11** — `THIRD-PARTY-NOTICES.md` im Paket ergänzt diese Datei um die tatsächlich verwendeten MSYS2-Pakete samt Versionen. Die zugehörigen Lizenztexte stehen unter `licenses/`. Siehe [Paketbau](tools/windows-native/collect-runtime.py) und [Windows-Komponenten](#windows-11-laufzeitkomponenten-x64--arm64).
+- **Windows 11** — `runtime-manifest.json` und `THIRD-PARTY-NOTICES.md` im Paket nennen die tatsächlich verwendeten MSYS2-Pakete samt Versionen. Die zugehörigen Lizenztexte stehen unter `licenses/`. Siehe [Quellarchive zum Windows-Release](windows/SOURCES.md) und [Windows-Komponenten](#windows-11-laufzeitkomponenten-x64--arm64).
 
 ## Übersicht
 

@@ -104,7 +104,16 @@ jobs:
           gh release download "$RELEASE_TAG" --dir "$windows_dir" --pattern SHA256SUMS.txt \
             --pattern "Fastra-${RELEASE_TAG#v}-windows-arm64-setup.zip" \
             --pattern "Fastra-${RELEASE_TAG#v}-windows-x64-setup.zip"
-          python3 -B windows/release-feed.py "$windows_dir" "${RELEASE_TAG#v}"
+          flags=()
+          if [[ -f tools/windows-native/source_bundle.py ]]; then
+            gh release download "$RELEASE_TAG" --dir "$windows_dir" \
+              --pattern "Fastra-${RELEASE_TAG#v}-windows-arm64-portable.zip" \
+              --pattern "Fastra-${RELEASE_TAG#v}-windows-x64-portable.zip" \
+              --pattern "Fastra-${RELEASE_TAG#v}-windows-arm64-sources.zip" \
+              --pattern "Fastra-${RELEASE_TAG#v}-windows-x64-sources.zip"
+            flags+=(--verify-source-archives)
+          fi
+          python3 -B windows/release-feed.py "$windows_dir" "${RELEASE_TAG#v}" "${flags[@]}"
           echo "WINDOWS_UPDATE_DIR=$windows_dir" >> "$GITHUB_ENV"
 
       # Der Sparkle-Schlüssel darf nur ein Release autorisieren, dessen von

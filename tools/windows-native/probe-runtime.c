@@ -58,6 +58,24 @@ int main(void)
         fprintf(stderr, "GTK/GtkSourceView input preflight missing\n");
         return 4;
     }
-    puts("GTK 4.24.2, GtkSourceView input preflight, Pango 1.59.0, wrap capability 0x46570002");
+    /* Der History-Patch hat kein eigenes Signal. Sein Verhalten auch bei
+       einer wiederverwendeten GTK-DLL vor der Freigabe prüfen. */
+    GtkTextBuffer *history = gtk_text_buffer_new(NULL);
+    gtk_text_buffer_set_enable_undo(history, TRUE);
+    gtk_text_buffer_insert_at_cursor(history, "λ", -1);
+    gtk_text_buffer_undo(history);
+    gtk_text_buffer_begin_user_action(history);
+    gtk_text_buffer_end_user_action(history);
+    gboolean redo = gtk_text_buffer_get_char_count(history) == 0 &&
+                    gtk_text_buffer_get_can_redo(history);
+    if (redo)
+        gtk_text_buffer_redo(history);
+    redo = redo && gtk_text_buffer_get_char_count(history) == 1;
+    g_object_unref(history);
+    if (!redo) {
+        fprintf(stderr, "GTK empty user action lost redo\n");
+        return 5;
+    }
+    puts("GTK 4.24.2, history redo, GtkSourceView input preflight, Pango 1.59.0, wrap capability 0x46570002");
     return 0;
 }

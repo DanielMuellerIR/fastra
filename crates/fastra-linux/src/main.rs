@@ -2536,6 +2536,8 @@ fn build_window(app: &gtk::Application, initial: Option<desktop_open::InitialDoc
     chrome::mount(&ui, &toolbar, &document_search, &form, &search);
     go_to_target::install_window(&ui);
     tab_comparison::install_keys(&ui, &ui.window);
+    #[cfg(windows)]
+    windows_native::observe_first_tab(&ui);
     ui.window.present();
     #[cfg(debug_assertions)]
     if std::env::var_os("FASTRA_FOLDING_SELFTEST").is_some() {
@@ -3116,7 +3118,10 @@ fn main() {
         }
     }
     #[cfg(windows)]
-    windows_native::init_dpi();
+    {
+        updates::repair_on_start();
+        windows_native::init_dpi();
+    }
     #[cfg(windows)]
     let app_flags = gio::ApplicationFlags::NON_UNIQUE
         | gio::ApplicationFlags::HANDLES_COMMAND_LINE

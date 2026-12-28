@@ -79,11 +79,11 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.244.6</string>
+	<string>1.244.9</string>
 	<key>CFBundleVersion</key>
-	<string>642</string>
+	<string>645</string>
 	<key>FastraVersionDate</key>
-	<string>2026-12-26</string>
+	<string>2026-12-28</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>

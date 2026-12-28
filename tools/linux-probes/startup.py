@@ -318,6 +318,82 @@ def scenario():
             for actual, record in zip(current["windows"], saved["windows"]): assert paths(actual) == record["documents"]
             assert sum(list(os.fsencode(extra)) in paths(w) for w in current["windows"]) == 1
             assert sum(list(os.fsencode(extra_two)) in paths(w) for w in current["windows"]) == 1
+
+            # Nach dem Start muss eine gemeinsame Auswahl vollständig bleiben,
+            # auch wenn ein anderes Textfenster noch auf seine Daten wartet.
+            single = ROOT / "hold-single-open"
+            loaded = ROOT / "ready-single-open"
+            xid = first_now["xid"]
+            key(xid, "ctrl+t")
+            xdo("type", "--clearmodifiers", "--delay", 2, "QUIT_CANCEL")
+            wait(lambda: any(d["text"] == "QUIT_CANCEL" for d in state()["windows"][0]["documents"]),
+                 "dirty tab for cancelled quit")
+            single.touch()
+            remote(extra)
+            wait(loaded.exists, "ordinary single open held")
+            remote(a, extra_two)
+            wait(lambda: state()["startup"]["queued"] == 1, "selection queued")
+            key(xid, "ctrl+shift+q")
+            reveal(label=L("Abbrechen", "Cancel"))
+            single.unlink()
+            wait(lambda: state()["openDeferred"], "open result held during quit")
+            assert len(state()["windows"]) == 4
+            click(label=L("Abbrechen", "Cancel"))
+            wait(lambda: ready(6) and any(paths(w) == [list(os.fsencode(a)), list(os.fsencode(extra_two))]
+                                         for w in state()["windows"]), "cancel resumes complete selection")
+            assert sum(paths(w) == [list(os.fsencode(extra))] for w in state()["windows"]) == 2
+
+            # Das letzte Fenster ist schon geschlossen, die Sitzungsbereinigung
+            # läuft aber noch. Die bestätigte Übergabe muss sie überleben.
+            loaded.unlink()
+            single.touch()
+            remote(extra)
+            wait(loaded.exists, "single open before accepted quit")
+            cleanup = ROOT / "hold-cleanup"
+            cleanup.touch()
+            key(xid, "ctrl+shift+q")
+            reveal(label=L("Ohne Speichern schließen", "Close without saving"))
+            single.unlink()
+            wait(lambda: state()["openDeferred"], "open result held before discard")
+            assert len(state()["windows"]) == 6
+            click(label=L("Ohne Speichern schließen", "Close without saving"))
+            wait(lambda: (ROOT / "ready-cleanup").exists() and not state()["windows"], "quit cleanup held")
+            loaded.unlink()
+            single.touch()
+            remote(extra_two)
+            wait(loaded.exists, "new open held during cleanup")
+            cleanup.unlink()
+            wait(lambda: not state()["quitting"], "cleanup completed before read")
+            assert process.poll() is None and not state()["windows"]
+            single.unlink()
+            wait(lambda: ready(1) and paths(state()["windows"][0]) == [list(os.fsencode(extra_two))],
+                 "accepted file survives quit cleanup")
+
+            # Mit genau einem Fenster bleiben der fertige und der nächste
+            # wartende Leseauftrag auch über die Schließentscheidung erhalten.
+            lone = state()["windows"][0]["xid"]
+            key(lone, "ctrl+t")
+            xdo("type", "--clearmodifiers", "--delay", 2, "SINGLE_CANCEL")
+            wait(lambda: any(d["text"] == "SINGLE_CANCEL" for d in state()["windows"][0]["documents"]),
+                 "dirty tab in sole window")
+            loaded.unlink()
+            single.touch()
+            remote(extra)
+            wait(loaded.exists, "single open held with one window")
+            remote(a)
+            wait(lambda: state()["startup"]["queued"] == 1, "second file queued with one window")
+            key(lone, "ctrl+shift+q")
+            reveal(label=L("Abbrechen", "Cancel"))
+            single.unlink()
+            wait(lambda: state()["openDeferred"], "one-window quit retains open result")
+            assert len(state()["windows"]) == 1
+            click(label=L("Abbrechen", "Cancel"))
+            wait(lambda: ready(3) and [paths(w) for w in state()["windows"][1:]] == [
+                [list(os.fsencode(extra))], [list(os.fsencode(a))]
+            ], "one-window cancel opens both files in order")
+            key(lone, "ctrl+w")
+            click(label=L("Ohne Speichern schließen", "Close without saving"))
+            wait(lambda: all(not w["closeActive"] for w in state()["windows"]), "scratch discarded")
         else:
             original_text = None
             if MODE == "interrupt-new":

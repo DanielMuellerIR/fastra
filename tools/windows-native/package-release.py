@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Erzeugt portable ZIPs, Installationspakete, Prüfsummen und den Update-Feed."""
+"""Erzeugt Programm- und Quell-ZIPs, Prüfsummen und den Update-Feed."""
 
 import argparse
 import json
@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from common import ENVIRONMENTS, LAUNCHER, ROOT, WEBVIEW, metadata, run_cli, sha256, write_json
+from source_bundle import source_entries
 
 SCRIPTS = ("install.ps1", "install.cmd", "uninstall.ps1", "uninstall.cmd", "install-common.ps1")
 
@@ -73,8 +74,13 @@ def create_packages(args, arch, version, date, temp):
         "payload.zip": payload, "setup.json": manifest,
         **{script: ROOT / "windows" / script for script in SCRIPTS},
     })
+    result = [portable, setup]
+    if args.msys_source_lock:
+        sources = temp / f"{name}-sources.zip"
+        write_zip(sources, date, source_entries(args, bundle, arch, version, date, result, temp))
+        result.append(sources)
     shutil.rmtree(bundle)
-    return portable, setup
+    return result
 
 
 def valid_base_url(value, offline_test):
@@ -98,6 +104,9 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--license-overrides", type=Path)
+    parser.add_argument("--source-cache", type=Path, default=ROOT / "windows/out/sources")
+    parser.add_argument("--msys-source-lock", type=Path)
+    parser.add_argument("--webview2-package", type=Path)
     parser.add_argument("--signing-key", type=Path)
     parser.add_argument("--openssl", default="openssl")
     parser.add_argument("--offline-test", action="store_true", help="Lokale Windows-Dateipfade für Offline-Tests erlauben")
@@ -106,6 +115,8 @@ def main():
         parser.error("--base-url erwartet HTTPS oder mit --offline-test einen lokalen Windows-Laufwerkspfad")
     if args.signing_key and set(args.arch) != set(ENVIRONMENTS):
         parser.error("Zum Signieren müssen beide Architekturen vorliegen.")
+    if bool(args.msys_source_lock) != bool(args.webview2_package):
+        parser.error("--msys-source-lock und --webview2-package gehören zusammen.")
     version, date = metadata()
     if args.output.exists() and (not args.output.is_dir() or any(args.output.iterdir())):
         raise ValueError(f"Release-Ziel muss leer sein: {args.output}")
@@ -117,8 +128,8 @@ def main():
         files = []
         packages = {}
         for arch in sorted(set(args.arch)):
-            portable, setup = create_packages(args, arch, version, date, temp)
-            files.extend([portable, setup])
+            portable, setup, *sources = create_packages(args, arch, version, date, temp)
+            files.extend([portable, setup, *sources])
             packages[arch] = {"url": f"{args.base_url.rstrip('/')}/{setup.name}",
                               "sha256": sha256(setup), "size": setup.stat().st_size}
         # Einzelarchitektur-Builds dienen VM-Checks. Ein Release-Feed enthält beide.
