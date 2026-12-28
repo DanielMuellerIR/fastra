@@ -91,8 +91,10 @@ struct MarkdownVisualWebView: NSViewRepresentable {
         return web
     }
 
-    static func makeWebView(coordinator: MarkdownVisualCoordinator) -> MarkdownVisualWKWebView {
+    static func makeWebView(coordinator: MarkdownVisualCoordinator,
+                            preferences: WKPreferences? = nil) -> MarkdownVisualWKWebView {
         let configuration = WKWebViewConfiguration()
+        if let preferences { configuration.preferences = preferences }
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(coordinator.assets, forURLScheme: MarkdownPreviewAssets.scheme)
         configuration.userContentController.add(coordinator, name: "visualMarkdown")

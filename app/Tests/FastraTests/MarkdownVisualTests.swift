@@ -2715,7 +2715,11 @@ struct MarkdownVisualTests {
         coordinator.workspace = workspace
         coordinator.tabID = tab.id
         workspace.visualMarkdownEditor = coordinator
-        let web = MarkdownVisualWebView.makeWebView(coordinator: coordinator)
+        // Die Testfenster bleiben verdeckt. WebKit soll die JavaScript-Antworten
+        // auch bei einer inaktiven Ansicht wie im sichtbaren Editor zustellen.
+        let preferences = WKPreferences()
+        preferences.inactiveSchedulingPolicy = .none
+        let web = MarkdownVisualWebView.makeWebView(coordinator: coordinator, preferences: preferences)
         web.frame = NSRect(x: 0, y: 0, width: 700, height: 500)
         let window = MarkdownVisualFixtureWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
         window.retainedWorkspace = workspace
@@ -2731,7 +2735,7 @@ struct MarkdownVisualTests {
         }
         coordinator.load(tab.content, documentURL: tab.url, fontName: PreviewFonts.systemName,
                          fontSize: 14, darkMode: darkMode, style: "test")
-        let ready = await waitUntil(timeout: 12) { coordinator.ready || error != nil }
+        let ready = await waitUntil(timeout: visualOperationTimeout) { coordinator.ready || error != nil }
         if let error {
             let roundtrip = try? await web.evaluateJavaScript("window.fastraVisual.markdown()")
             Issue.record(Comment(rawValue: error + " ROUNDTRIP=" + String(describing: roundtrip)))
@@ -3798,7 +3802,8 @@ struct MarkdownVisualTests {
             source: visualPhaseProbe("start"), injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         receiver.load(pasted, documentURL: targetFile, fontName: PreviewFonts.systemName, fontSize: 14, darkMode: false, style: "reload")
         // WebKits erneuter Start braucht dieselbe Frist wie das erste Öffnen.
-        let reloaded = await waitUntil(timeout: 12) { receiver.ready }
+        let reloaded = await waitUntil(timeout: visualOperationTimeout) { receiver.ready || reloadError != nil }
+        try #require(reloadError == nil, Comment(rawValue: reloadError ?? ""))
         if !reloaded {
             print("MARKDOWN_RELOAD_DIAGNOSTIC cut=\(cut) htmlOnly=\(htmlOnly) loading=\(targetWeb.isLoading) progress=\(targetWeb.estimatedProgress) generation=\(receiver.generation) ownerPresent=\(receiver.workspace != nil) activeTabMatches=\(receiver.tabID == target.activeTabID) sourceMatches=\(receiver.markdown == pasted) generationBefore=\(previousGeneration) historyPerforming=\(target.activeTab?.undoHistory.isPerformingAction == true) warning=\(reloadError ?? "none")")
             print("MARKDOWN_RELOAD_PHASE_DIAGNOSTIC before=\(previousDocument) after=\(await visualDiagnostic(targetWeb, script: visualDiagnosticSnapshot))")
@@ -4782,6 +4787,8 @@ struct MarkdownVisualTests {
         _ = try await firstWeb.evaluateJavaScript("const r=document.createRange();r.selectNodeContents(document.querySelector('p'));r.collapse(false);getSelection().removeAllRanges();getSelection().addRange(r);")
         first.insertImages([image])
         try #require(await waitUntil { firstWorkspace.activeTab?.content.contains("images/1.png") == true })
+        let editable = "document.getElementById('fastra-visual').isContentEditable"
+        try #require(await waitForVisualJavaScript(editable, in: firstWeb, timeout: visualOperationTimeout))
         _ = try await firstWeb.evaluateJavaScript("{const r=document.createRange();r.selectNode(document.querySelector('img'));getSelection().removeAllRanges();getSelection().addRange(r);document.getElementById('fastra-visual').dispatchEvent(new Event('cut',{bubbles:true,cancelable:true}));}")
         try #require(await waitUntil { firstWorkspace.activeTab?.content.contains("images/1.png") == false })
         #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent("images/1.png").path))
@@ -4796,8 +4803,13 @@ struct MarkdownVisualTests {
             try #require(await waitUntil { workspace.activeTab?.content.contains("images/1.png") == true })
             #expect(try Data(contentsOf: directory.appendingPathComponent("images/1.png")) == bytes)
         } else {
-            #expect(first.pasteImages())
-            try #require(await waitUntil { firstWorkspace.activeTab?.content.contains("images/2.png") == true })
+            // Der Schnitt ist schon im Modell, bevor WebKit die Bildtransaktion
+            // bestätigt. Erst nach der Freigabe am selben Ziel wieder einfügen.
+            try #require(await waitForVisualJavaScript(editable, in: firstWeb, timeout: visualOperationTimeout))
+            try #require(first.pasteImages())
+            try #require(await waitUntil(timeout: visualOperationTimeout) {
+                firstWorkspace.activeTab?.content.contains("images/2.png") == true
+            })
             #expect(try Data(contentsOf: directory.appendingPathComponent("images/2.png")) == bytes)
         }
     }
