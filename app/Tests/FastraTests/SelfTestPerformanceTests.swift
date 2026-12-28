@@ -2932,10 +2932,16 @@ struct SerialRunnerIntegrationSelfTestPerformanceTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeHelper.path)
         let fakeControl = fakeApp.appendingPathComponent("Contents/Helpers/fastra-control")
         try FileManager.default.copyItem(at: fakeHelper, to: fakeControl)
+        // Die Portabilitätsprüfung vergleicht die Lizenz in der App mit der
+        // Datei im Projektstamm. Beide Testvarianten brauchen dieselben Bytes.
+        let license = originalRunner.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("LICENSE")
+        let bundledLicense = fakeApp.appendingPathComponent("Contents/Resources/LICENSE")
         let fakeDictionary = fakeApp.appendingPathComponent("Contents/Resources/Fastra.sdef")
         try FileManager.default.createDirectory(at: fakeDictionary.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         try "<dictionary/>".write(to: fakeDictionary, atomically: true, encoding: .utf8)
+        try FileManager.default.copyItem(at: license, to: bundledLicense)
         let infoData = try PropertyListSerialization.data(
             fromPropertyList: ["CFBundleIdentifier": "de.dm0.fastra"],
             format: .xml,
@@ -2950,8 +2956,12 @@ struct SerialRunnerIntegrationSelfTestPerformanceTests {
             [.posixPermissions: 0o755], ofItemAtPath: fakeLSRegister.path
         )
         if uncertainTermination {
-            let tools = root.appendingPathComponent("tools")
-            runner = root.appendingPathComponent("verify-portable-app.sh")
+            // Auch für die Runner-Kopie die Struktur LICENSE und app/ nachbilden.
+            let appDirectory = root.appendingPathComponent("app")
+            try FileManager.default.createDirectory(at: appDirectory, withIntermediateDirectories: false)
+            try FileManager.default.copyItem(at: license, to: root.appendingPathComponent("LICENSE"))
+            let tools = appDirectory.appendingPathComponent("tools")
+            runner = appDirectory.appendingPathComponent("verify-portable-app.sh")
             try FileManager.default.copyItem(at: originalRunner, to: runner)
             try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: false)
             try FileManager.default.createSymbolicLink(at: tools.appendingPathComponent("test-sandbox.sh"),
