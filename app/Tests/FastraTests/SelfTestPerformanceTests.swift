@@ -3280,9 +3280,11 @@ struct SerialRunnerIntegrationSelfTestPerformanceTests {
         let directory = testTemporaryDirectory()
             .appendingPathComponent("fastra-gui-lock-test-\(UUID().uuidString)")
         let release = directory.appendingPathExtension("release")
+        let ready = directory.appendingPathExtension("ready")
         let script = performanceToolsDirectory.appendingPathComponent("gui-test-lock.sh")
         defer {
             try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: ready)
             try? FileManager.default.removeItem(at: directory.appendingPathExtension("guard"))
             try? FileManager.default.removeItem(at: release)
         }
@@ -3293,9 +3295,10 @@ struct SerialRunnerIntegrationSelfTestPerformanceTests {
             "-c",
             ". \"$1\"; FASTRA_GUI_LOCK_DIR=\"$2\"; "
                 + "acquire_fastra_gui_test_lock || exit $?; "
+                + ": > \"$4\" || exit 1; "
                 + "while [ ! -e \"$3\" ]; do sleep 0.01; done; "
                 + "release_fastra_gui_test_lock",
-            "lock-holder", script.path, directory.path, release.path,
+            "lock-holder", script.path, directory.path, release.path, ready.path,
         ]
         holder.standardOutput = FileHandle.nullDevice
         holder.standardError = FileHandle.nullDevice
@@ -3308,15 +3311,14 @@ struct SerialRunnerIntegrationSelfTestPerformanceTests {
             }
         }
 
+        // Die PID-Datei entsteht noch innerhalb der kurzzeitigen Sperre
+        // des Hilfsprozesses. Erst nach dessen Rückkehr ist der Besitzer bereit.
         let deadline = Date().addingTimeInterval(10)
-        while !FileManager.default.fileExists(
-            atPath: directory.appendingPathComponent("pid").path
-        ), Date() < deadline {
+        while holder.isRunning, !FileManager.default.fileExists(atPath: ready.path), Date() < deadline {
             Thread.sleep(forTimeInterval: 0.01)
         }
-        #expect(FileManager.default.fileExists(
-            atPath: directory.appendingPathComponent("pid").path
-        ))
+        try #require(holder.isRunning && FileManager.default.fileExists(atPath: ready.path))
+        #expect(FileManager.default.fileExists(atPath: directory.appendingPathComponent("pid").path))
 
         let contender = try runTestProcess(
             "/bin/bash",

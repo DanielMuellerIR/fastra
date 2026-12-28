@@ -307,6 +307,8 @@ struct MarkdownVisualTests {
         let (workspace, coordinator, web, window) = try await editor(source, documentURL: file)
         defer { web.configuration.userContentController.removeAllScriptMessageHandlers(); window.close(); withExtendedLifetime(coordinator) {} }
         workspace.tabs[0].diskSnapshot = try FileSnapshot.readSnapshotOnly(from: file)
+        var saveWarning: String?
+        workspace.saveSafetyWarningHandler = { saveWarning = $0 + ": " + $1 }
         var failure: MarkdownVisualCoordinator.SaveCheck?
         workspace.markdownSaveWarningHandler = { check, _ in
             failure = check
@@ -319,7 +321,11 @@ struct MarkdownVisualTests {
             \(edit)})()
             """)
         workspace.saveActiveTab()
-        try #require(await waitUntil { failure != nil || (workspace.activeTab?.isDirty == false && (try? String(contentsOf: file, encoding: .utf8)) != source) })
+        try #require(await waitUntil(timeout: visualOperationTimeout) {
+            saveWarning != nil || failure != nil
+                || (workspace.activeTab?.isDirty == false && (try? String(contentsOf: file, encoding: .utf8)) != source)
+        })
+        try #require(saveWarning == nil, Comment(rawValue: saveWarning ?? ""))
         try #require(failure == nil, Comment(rawValue: String(describing: failure)))
         let saved = try Data(contentsOf: file)
         if example == "hard-break" {
@@ -328,12 +334,17 @@ struct MarkdownVisualTests {
             #expect(savedText.contains("\r\n  \r\n"), Comment(rawValue: savedText))
         }
         let tabID = try #require(workspace.activeTabID)
+        // Nach dem Schreiben hebt WebKit die Eingabesperre asynchron auf.
+        // Erst dann die nächste Aktion auslösen, wie beim erneuten Tippen.
+        try #require(await waitForVisualJavaScript(
+            "document.getElementById('fastra-visual').isContentEditable", in: web, timeout: visualOperationTimeout))
         var closeConfirmationRequested = false
         workspace.confirmCloseHandler = { _ in closeConfirmationRequested = true; return .cancel }
         workspace.closeTab(id: tabID)
         try #require(await waitUntil(timeout: visualOperationTimeout) {
-            !workspace.tabs.contains { $0.id == tabID } || closeConfirmationRequested || failure != nil
+            !workspace.tabs.contains { $0.id == tabID } || closeConfirmationRequested || failure != nil || saveWarning != nil
         })
+        try #require(saveWarning == nil, Comment(rawValue: saveWarning ?? ""))
         try #require(!closeConfirmationRequested)
         try #require(failure == nil, Comment(rawValue: String(describing: failure)))
         let (_, newCoordinator, freshWeb, freshWindow) = try await reopenEditor(at: file, savedBytes: saved)
@@ -665,8 +676,14 @@ struct MarkdownVisualTests {
         let before = try await renderedFormatState(web)
         var saveError: String?
         workspace.saveSafetyWarningHandler = { saveError = $0 + ": " + $1 }
+        workspace.markdownSaveWarningHandler = { check, _ in
+            saveError = "WYSIWYG-Speicherprüfung: \(check.rawValue)"
+            return false
+        }
         workspace.saveActiveTab()
-        try #require(await waitUntil { saveError != nil || workspace.activeTab?.isDirty == false })
+        try #require(await waitUntil(timeout: visualOperationTimeout) {
+            saveError != nil || workspace.activeTab?.isDirty == false
+        })
         try #require(saveError == nil, Comment(rawValue: saveError ?? ""))
         let savedBytes = try Data(contentsOf: file)
         let saved = try #require(workspace.activeTab?.content)
@@ -2580,17 +2597,26 @@ struct MarkdownVisualTests {
             })()
             """)
         #expect(intercepted as? [String] == [href, href])
+        // Das Menü wird im Test nicht eingeblendet. Die tatsächlich verdrahtete
+        // Aktion über AppKit senden, ohne eine laufende Menüauswahl vorauszusetzen.
+        @MainActor
+        func invoke(_ menu: NSMenu, at index: Int) throws {
+            let item = try #require(menu.item(at: index))
+            let action = try #require(item.action)
+            try #require(item.isEnabled && item.target === coordinator)
+            try #require(NSApplication.shared.sendAction(action, to: item.target, from: item))
+        }
         let webMenu = coordinator.linkMenu(href)
         try #require(webMenu.items.count == 2)
         var opened: URL?
         coordinator.openSystemURL = { opened = $0; return true }
-        webMenu.performActionForItem(at: 0)
+        try invoke(webMenu, at: 0)
         #expect(opened?.absoluteString == href)
         let mail = coordinator.linkMenu("mailto:test@example.org")
         try #require(mail.items.count == 2)
-        mail.performActionForItem(at: 0)
+        try invoke(mail, at: 0)
         #expect(opened?.absoluteString == "mailto:test@example.org")
-        webMenu.performActionForItem(at: 1)
+        try invoke(webMenu, at: 1)
         #expect(coordinator.pasteboard.string(forType: .string) == href)
         for blocked in [
             "javascript:x",
@@ -2606,15 +2632,15 @@ struct MarkdownVisualTests {
         }
         let paddedWeb = coordinator.linkMenu(" https://example.org/doc.md ")
         try #require(paddedWeb.items.count == 2)
-        paddedWeb.performActionForItem(at: 0)
+        try invoke(paddedWeb, at: 0)
         #expect(opened?.absoluteString == "https://example.org/doc.md")
         let paddedMail = coordinator.linkMenu(" mailto:user@domain.md ")
         try #require(paddedMail.items.count == 2)
-        paddedMail.performActionForItem(at: 0)
+        try invoke(paddedMail, at: 0)
         #expect(opened?.absoluteString == "mailto:user@domain.md")
         let local = coordinator.linkMenu("Ziel%201.md#ziel")
         try #require(local.items.count == 2)
-        local.performActionForItem(at: 0)
+        try invoke(local, at: 0)
         try #require(await waitUntil { workspace.activeTab?.url?.canonicalFileURL == target.canonicalFileURL })
         #expect(workspace.tabs.count == 2)
         #expect(workspace.tabs.first?.content == source)
@@ -5184,9 +5210,10 @@ struct MarkdownVisualTests {
 
 
     @MainActor
-    private func waitForVisualJavaScript(_ expression: String, in web: WKWebView) async -> Bool {
+    private func waitForVisualJavaScript(_ expression: String, in web: WKWebView,
+                                         timeout: TimeInterval = 5) async -> Bool {
         var observed = false, reading = false
-        return await waitUntil {
+        return await waitUntil(timeout: timeout) {
             if observed { return true }
             if !reading {
                 reading = true
