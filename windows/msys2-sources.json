@@ -1,0 +1,490 @@
+[
+  {
+    "file": "mingw-w64-accesskit-c-0.18.0-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-accesskit-c": "0.18.0-1",
+      "mingw-w64-clang-x86_64-accesskit-c": "0.18.0-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/a9f1a3cd71d017bb4bc5b16c4d7f0dbd9ad74dd6/mingw-w64-accesskit-c/PKGBUILD",
+    "sha256": "3afc470b328137ee7476d6979f2bfc46b1ccbbb04502971e9d28e4d3cfa4ef25"
+  },
+  {
+    "file": "mingw-w64-adwaita-icon-theme-51.0-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-adwaita-icon-theme": "51.0-1",
+      "mingw-w64-clang-x86_64-adwaita-icon-theme": "51.0-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/09de48e2016eedcab003c5445c5bd5ef3b739698/mingw-w64-adwaita-icon-theme/PKGBUILD",
+    "sha256": "bb89853a10943b96303f6ace1805a0ea6c835f54567f11643c626b0a7d5c8d32"
+  },
+  {
+    "file": "mingw-w64-brotli-1.2.1-2.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-brotli": "1.2.1-2",
+      "mingw-w64-clang-x86_64-brotli": "1.2.1-2"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/3bcbe0a668b7c3545fa7e56c23f08cade88aa048/mingw-w64-brotli/PKGBUILD",
+    "sha256": "96e7476049d836d7edafbffd63f5c70f15cd5b83a021afad35b8b0c425c2a2b8"
+  },
+  {
+    "file": "mingw-w64-bzip2-1.0.8-4.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-bzip2": "1.0.8-4",
+      "mingw-w64-clang-x86_64-bzip2": "1.0.8-4"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/4660b7d07063b222cfe8f7c20d465e6948f1ba41/mingw-w64-bzip2/PKGBUILD",
+    "sha256": "e0e69b3314dc8daa31cc0c8e0930d20787f3371cb413bedcb8b9fb42252678a9"
+  },
+  {
+    "file": "mingw-w64-cairo-1.18.6-2.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-cairo": "1.18.6-2",
+      "mingw-w64-clang-x86_64-cairo": "1.18.6-2"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/cebab3a4f64915b3ab94a593aa8078262d2c98ed/mingw-w64-cairo/PKGBUILD",
+    "sha256": "195ab088603de0d5ce97c27808acfbbee1564c90d80e43746dfb0525ffd84c37"
+  },
+  {
+    "file": "mingw-w64-curl-8.24.0-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-curl": "8.24.0-1",
+      "mingw-w64-clang-x86_64-curl": "8.24.0-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/342b60907e7c186b5872808211a6d66a8707dd64/mingw-w64-curl/PKGBUILD",
+    "sha256": "db368083c052a71a65bbd1ecb8e1868f963f56e4035a48ee03982ee2ae9b9346"
+  },
+  {
+    "file": "mingw-w64-expat-2.11.0-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-expat": "2.11.0-1",
+      "mingw-w64-clang-x86_64-expat": "2.11.0-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/032c7e72a37f45db9a17d7a76fbc9926da13fbdd/mingw-w64-expat/PKGBUILD",
+    "sha256": "5bb836d105ff8e268a58a5a3f04cbabed525467cf3c10a16c4fd3dae2caf93e2"
+  },
+  {
+    "file": "mingw-w64-fontconfig-2.18.4-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-fontconfig": "2.18.4-1",
+      "mingw-w64-clang-x86_64-fontconfig": "2.18.4-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/14fc5258f50fa4ff9841e24694ed7f84b7134147/mingw-w64-fontconfig/PKGBUILD",
+    "sha256": "1a9d1b9c655a7b8b898ba6f443e3e5bbe23b656d72fc711535c599dcd22baaf4"
+  },
+  {
+    "file": "mingw-w64-freetype-2.15.0-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-freetype": "2.15.0-1",
+      "mingw-w64-clang-x86_64-freetype": "2.15.0-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/b6f22c12be0e5586136c0ee86a102cdb7c712751/mingw-w64-freetype/PKGBUILD",
+    "sha256": "7c12fe50dde71154c05c604578c0da0cf845b6c5337fbd5bdad3a36d6b4a0303"
+  },
+  {
+    "file": "mingw-w64-fribidi-1.0.18-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-fribidi": "1.0.18-1",
+      "mingw-w64-clang-x86_64-fribidi": "1.0.18-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/594c8790b1c8ce07adf6fc46c213b48d307c7d28/mingw-w64-fribidi/PKGBUILD",
+    "sha256": "0d7d92eb8e56b3881042c7afc431e3b9a4910e01324e4d00c253393e18b09621"
+  },
+  {
+    "file": "mingw-w64-gdk-pixbuf2-2.44.8-2.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-gdk-pixbuf2": "2.44.8-2",
+      "mingw-w64-clang-x86_64-gdk-pixbuf2": "2.44.8-2"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/852d1877c15b7e83e3e0a3327ae248518998a26f/mingw-w64-gdk-pixbuf2/PKGBUILD",
+    "sha256": "a879fb09eb6f27297405f0c40baa2119c91251a499951baa2239398fe10c8121"
+  },
+  {
+    "file": "mingw-w64-gettext-1.0-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-gettext-runtime": "1.0-1",
+      "mingw-w64-clang-x86_64-gettext-runtime": "1.0-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/efb77424dfbeaaa22d96621274765d7ab5a3344f/mingw-w64-gettext/PKGBUILD",
+    "sha256": "524fc124c385bc6c3448274d31fb574b124ca1702a6d4d5ef7a8958076dfa761"
+  },
+  {
+    "file": "mingw-w64-glib2-2.90.3-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-glib2": "2.90.3-1",
+      "mingw-w64-clang-x86_64-glib2": "2.90.3-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/f570563c8df7e1b09a65b9713e8e0eb7c76e0ef8/mingw-w64-glib2/PKGBUILD",
+    "sha256": "597c939903b3b5fcc6174ba97126e3ddd93daa6dc54008faed33added701becc"
+  },
+  {
+    "file": "mingw-w64-graphene-1.10.8-3.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-graphene": "1.10.8-3",
+      "mingw-w64-clang-x86_64-graphene": "1.10.8-3"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/83eed715521d7d7c292d34fb80c29a720b534769/mingw-w64-graphene/PKGBUILD",
+    "sha256": "d670ac4374a876a20d1ca15a9a2c0a35ec7bf926957324aad7364eb549deaf21"
+  },
+  {
+    "file": "mingw-w64-graphite2-1.3.15-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-graphite2": "1.3.15-1",
+      "mingw-w64-clang-x86_64-graphite2": "1.3.15-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/290de186c366023606c765b657f42b22bc773ee1/mingw-w64-graphite2/PKGBUILD",
+    "sha256": "f5d8ea0522b062ef7c38d2fff21a0e941434283429899c6013807c080ceef0cd"
+  },
+  {
+    "file": "mingw-w64-gtk4-4.24.2-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-gtk4": "4.24.2-1",
+      "mingw-w64-clang-x86_64-gtk4": "4.24.2-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/250d5f562ec1587ec36100cf2c42fa6f1c170c4a/mingw-w64-gtk4/PKGBUILD",
+    "sha256": "34cf0873fbb7c335537d66df68371e654979186096b72a90cb5d2526e72a79b9"
+  },
+  {
+    "file": "mingw-w64-gtksourceview5-5.22.1-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-gtksourceview5": "5.22.1-1",
+      "mingw-w64-clang-x86_64-gtksourceview5": "5.22.1-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/ee42f7a3511d68aad2f470fb64b64946ac78aea0/mingw-w64-gtksourceview5/PKGBUILD",
+    "sha256": "0ecd11bfd57c7b5ec920c24247630e792d4b15b5099c08bec442e9e747a147a6"
+  },
+  {
+    "file": "mingw-w64-harfbuzz-15.2.0-3.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-harfbuzz": "15.2.0-3",
+      "mingw-w64-clang-x86_64-harfbuzz": "15.2.0-3"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/edeb2328922741bc674dee6739c4143f6c396af5/mingw-w64-harfbuzz/PKGBUILD",
+    "sha256": "fc8a2b12cd1d976008474e3000b16a74fd1bb78c81d0508a3f85e5b691660fd7"
+  },
+  {
+    "file": "mingw-w64-hicolor-icon-theme-0.18-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-hicolor-icon-theme": "0.18-1",
+      "mingw-w64-clang-x86_64-hicolor-icon-theme": "0.18-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/735d5e1694a48fcb3bd3c9aafdfff700f1c9d3b9/mingw-w64-hicolor-icon-theme/PKGBUILD",
+    "sha256": "01d079612b6affc79c6623355b94f57463f3d01a1fa67beed492904ef5f6427d"
+  },
+  {
+    "file": "mingw-w64-icu-78.3-4.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-icu": "78.3-4",
+      "mingw-w64-clang-x86_64-icu": "78.3-4"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/107d46979abb4ebb4dd635d5ac2c24a738fbcea8/mingw-w64-icu/PKGBUILD",
+    "sha256": "2467d36b9a847be7852c63fff235f6a238104a82c23bd3ccd0853cd59f8a1593"
+  },
+  {
+    "file": "mingw-w64-jbigkit-2.2-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-jbigkit": "2.2-1",
+      "mingw-w64-clang-x86_64-jbigkit": "2.2-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/d4b7555b73bc7ce6540aa628ff5666407c6a757d/mingw-w64-jbigkit/PKGBUILD",
+    "sha256": "fff2daca31edcd0201dca11e72bc5921e9cb75f93fa0b7a4ee432ee0ea71cd23"
+  },
+  {
+    "file": "mingw-w64-lcms2-2.20-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-lcms2": "2.20-1",
+      "mingw-w64-clang-x86_64-lcms2": "2.20-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/0bd271c7ee0d74c819361ba5a58e4950ee967bad/mingw-w64-lcms2/PKGBUILD",
+    "sha256": "5d04f419f4dfe7f53c97394ea49ef172781e57bf3151d464a1b8c6765d740272"
+  },
+  {
+    "file": "mingw-w64-lerc-4.3.1-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-lerc": "4.3.1-1",
+      "mingw-w64-clang-x86_64-lerc": "4.3.1-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/3c670641a3c63329b0a41503aac701c6e202c547/mingw-w64-lerc/PKGBUILD",
+    "sha256": "0e3ecb39d5b0a24927a461c66740c2510de14c79f86a9ad5b9a72aa06e58d278"
+  },
+  {
+    "file": "mingw-w64-libc++-23.1.8-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libc++-runtime": "23.1.8-1",
+      "mingw-w64-clang-aarch64-libunwind": "23.1.8-1",
+      "mingw-w64-clang-x86_64-libc++-runtime": "23.1.8-1",
+      "mingw-w64-clang-x86_64-libunwind": "23.1.8-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/03af4d729acb4e230be82888b4b7aa0047d596a1/mingw-w64-libc++/PKGBUILD",
+    "sha256": "827e7d7bf3fefcd6d6d870e2093c529c91068d9f39ff52918d6a9cfcead333cf"
+  },
+  {
+    "file": "mingw-w64-libdatrie-0.2.14-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libdatrie": "0.2.14-1",
+      "mingw-w64-clang-x86_64-libdatrie": "0.2.14-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/ed695baf97450b1f8642eb038b4f63af3891145b/mingw-w64-libdatrie/PKGBUILD",
+    "sha256": "42835aa7a2b10520e5e70d7e94553ac4abf724ca8b2a74da54da716727202cbc"
+  },
+  {
+    "file": "mingw-w64-libdeflate-1.27-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libdeflate": "1.27-1",
+      "mingw-w64-clang-x86_64-libdeflate": "1.27-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/8a0fb2a52ccd50cbe1f1b895bb5333f642498246/mingw-w64-libdeflate/PKGBUILD",
+    "sha256": "5b9ea8345227f80dc799b73dde8ad284ba0e6d5ad45bae9287138876ea5e3816"
+  },
+  {
+    "file": "mingw-w64-libepoxy-1.5.10-7.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libepoxy": "1.5.10-7",
+      "mingw-w64-clang-x86_64-libepoxy": "1.5.10-7"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/b980eade7660e4880dd14d647cc119da2fac267a/mingw-w64-libepoxy/PKGBUILD",
+    "sha256": "e7ad9fc9e402c64bb30acd3dc788d40732014b9006c71fc454d2da2f1a0d972d"
+  },
+  {
+    "file": "mingw-w64-libffi-3.8.3-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libffi": "3.8.3-1",
+      "mingw-w64-clang-x86_64-libffi": "3.8.3-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/6f914e259bf4247c542253d6380020bdf5898b0d/mingw-w64-libffi/PKGBUILD",
+    "sha256": "8c78adffc0f022a9cacb2a644458034b47845a36b290e4bf798ea5dcadc18ca1"
+  },
+  {
+    "file": "mingw-w64-libiconv-1.19.1-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libiconv": "1.19.1-1",
+      "mingw-w64-clang-x86_64-libiconv": "1.19.1-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/96afc8ce282c9ea7d5ac987b8139a0514e46d406/mingw-w64-libiconv/PKGBUILD",
+    "sha256": "a85b4fa2bee13a026e4fd35bd43e29ac7ee5fba4fa4bb40af695a432edc6a189"
+  },
+  {
+    "file": "mingw-w64-libidn2-2.3.8-5.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libidn2": "2.3.8-5",
+      "mingw-w64-clang-x86_64-libidn2": "2.3.8-5"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/4f961e99879fa5e6f38123399d06c3b016b17855/mingw-w64-libidn2/PKGBUILD",
+    "sha256": "90bf9dc3780c372f86026a97d5101e15a23dba86e9a87ab66dce9c4435484db0"
+  },
+  {
+    "file": "mingw-w64-libjpeg-turbo-3.2.2-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libjpeg-turbo": "3.2.2-1",
+      "mingw-w64-clang-x86_64-libjpeg-turbo": "3.2.2-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/69321772e94ce44926568ee4ea4877386769a661/mingw-w64-libjpeg-turbo/PKGBUILD",
+    "sha256": "2fd09e4398813ed3208a4be4d764777468562014742aaba70ce5a5267f9d3b43"
+  },
+  {
+    "file": "mingw-w64-libpng-1.6.59-2.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libpng": "1.6.59-2",
+      "mingw-w64-clang-x86_64-libpng": "1.6.59-2"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/433ce7b2cb3ff79751e4a125974f7dfa25f60d57/mingw-w64-libpng/PKGBUILD",
+    "sha256": "2fec2d9ae01a9faa6dbb3205024283021c461a46c331c932808d1c81447b779e"
+  },
+  {
+    "file": "mingw-w64-libpsl-0.23.3-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libpsl": "0.23.3-1",
+      "mingw-w64-clang-x86_64-libpsl": "0.23.3-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/76cbe0d76b647cae39c4dc01ddd1858c56b31563/mingw-w64-libpsl/PKGBUILD",
+    "sha256": "b377885a69aca86060fb137a42bbdbbe1898c577a753e369933c76e5d1617d4e"
+  },
+  {
+    "file": "mingw-w64-librsvg-2.63.5-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-librsvg": "2.63.5-1",
+      "mingw-w64-clang-x86_64-librsvg": "2.63.5-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/042aa8bf444671e714c0ae52fc34c8365efdc914/mingw-w64-librsvg/PKGBUILD",
+    "sha256": "9e6d88fb32154e13ac435c46f1d004db8535608ec6c83b37b93844d94e296016"
+  },
+  {
+    "file": "mingw-w64-libssh2-1.11.1-4.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libssh2": "1.11.1-4",
+      "mingw-w64-clang-x86_64-libssh2": "1.11.1-4"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/f6fe8c6a81c3f6e51c900d9b0ceb4bf87f615b17/mingw-w64-libssh2/PKGBUILD",
+    "sha256": "dd1b3208d784d594d2080d835f8b549b66ad450d6e16e8170d9c62f459be5045"
+  },
+  {
+    "file": "mingw-w64-libthai-0.1.30-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libthai": "0.1.30-1",
+      "mingw-w64-clang-x86_64-libthai": "0.1.30-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/c36e58bfc68b237d4a875080975a13d7e230fca9/mingw-w64-libthai/PKGBUILD",
+    "sha256": "68c4398430abfbcdd03ba562b8ba0756dc2ce5bad43105d174a79df859602911"
+  },
+  {
+    "file": "mingw-w64-libtiff-4.7.2-2.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libtiff": "4.7.2-2",
+      "mingw-w64-clang-x86_64-libtiff": "4.7.2-2"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/d1d5099e18544c1c221a7bf513d91e2ccfcb5bf7/mingw-w64-libtiff/PKGBUILD",
+    "sha256": "b70e3a924d47f631fa25aa80ff08cc48dc1ba56ec55778bf4997f85e77e2d261"
+  },
+  {
+    "file": "mingw-w64-libunistring-1.5-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libunistring": "1.5-1",
+      "mingw-w64-clang-x86_64-libunistring": "1.5-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/ea2360554d8f6d9cebc3d24a13beaaff8920b609/mingw-w64-libunistring/PKGBUILD",
+    "sha256": "039a0a3789f7a9ee3e64b1a1d1be29d91071ea9d7c6375c5ffab3f267efc6ad5"
+  },
+  {
+    "file": "mingw-w64-libwebp-1.6.0-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libwebp": "1.6.0-1",
+      "mingw-w64-clang-x86_64-libwebp": "1.6.0-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/b51e3e923e17c2f17a5f6feebe98d0e2fab25e23/mingw-w64-libwebp/PKGBUILD",
+    "sha256": "6c88aaadfe9b9c03a7d6231654c4fb54a362ee1529f34922ffebbe68405cea10"
+  },
+  {
+    "file": "mingw-w64-libxml2-2.15.4-3.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-libxml2": "2.15.4-3",
+      "mingw-w64-clang-x86_64-libxml2": "2.15.4-3"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/b70f4095dc6950d66c86dff9e949691894d6987e/mingw-w64-libxml2/PKGBUILD",
+    "sha256": "6df1f2c4ac3ece39df0ca15f8c177e025d765b8604d33093ca61150cc325fca9"
+  },
+  {
+    "file": "mingw-w64-lzo2-2.10-3.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-lzo2": "2.10-3",
+      "mingw-w64-clang-x86_64-lzo2": "2.10-3"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/de95a3869ec9a03a37f9553af998aa595c017963/mingw-w64-lzo2/PKGBUILD",
+    "sha256": "0b97e43efb7a2250042ba802681ea04336dc7270ae6f306b382e3aa0d4dcd350"
+  },
+  {
+    "file": "mingw-w64-nghttp2-1.72.0-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-nghttp2": "1.72.0-1",
+      "mingw-w64-clang-x86_64-nghttp2": "1.72.0-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/f9aabc36b8b59e88cf804f4f0d73e5eff2e6043e/mingw-w64-nghttp2/PKGBUILD",
+    "sha256": "43b31d19bc99a8c44af9c47c61cf99a6382f86d90e886ef6427df0696596ae44"
+  },
+  {
+    "file": "mingw-w64-nghttp3-1.20.0-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-nghttp3": "1.20.0-1",
+      "mingw-w64-clang-x86_64-nghttp3": "1.20.0-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/446a64cecd1d239e637108f78841cd2058611cbd/mingw-w64-nghttp3/PKGBUILD",
+    "sha256": "ae3373c489a3c8851248ad8e69f89ad5cb7844cf81e0eb01342c98c4e6093ec9"
+  },
+  {
+    "file": "mingw-w64-ngtcp2-1.27.0-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-ngtcp2": "1.27.0-1",
+      "mingw-w64-clang-x86_64-ngtcp2": "1.27.0-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/15e31c7f6762522e033d14865eea4ca454635317/mingw-w64-ngtcp2/PKGBUILD",
+    "sha256": "eb5a4227988d3bf4a092e38ee1110459e54540aefcedd888d638c5e01061a2f4"
+  },
+  {
+    "file": "mingw-w64-nspr-4.41-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-nspr": "4.41-1",
+      "mingw-w64-clang-x86_64-nspr": "4.41-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/9869bc45a0cb72f96c5d536d6b5a8952da746e10/mingw-w64-nspr/PKGBUILD",
+    "sha256": "400989955587f63c237550c7b0e48d365b4acbc46a8dd24edcd6daf7aff2d358"
+  },
+  {
+    "file": "mingw-w64-nss-3.135-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-nss": "3.135-1",
+      "mingw-w64-clang-x86_64-nss": "3.135-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/f7dbe877eb348c830895fd4202cabcbc26535b05/mingw-w64-nss/PKGBUILD",
+    "sha256": "e1e24ed07f75cbe39c4108dcaee4c7a99db52e83c26846144c93ee2e220789c4"
+  },
+  {
+    "file": "mingw-w64-openjpeg2-2.5.4-2.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-openjpeg2": "2.5.4-2",
+      "mingw-w64-clang-x86_64-openjpeg2": "2.5.4-2"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/04c47e52b6a95a3bec8211a7acaa20f18c7cffce/mingw-w64-openjpeg2/PKGBUILD",
+    "sha256": "af8def7b6b31d1259b102f8b8dec399b044a1fe721e42e41543a4426f2994b9b"
+  },
+  {
+    "file": "mingw-w64-openssl-4.1.1-3.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-openssl": "4.1.1-3",
+      "mingw-w64-clang-x86_64-openssl": "4.1.1-3"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/a02d69b0364ac64faaa811c79979afeb2e2d2a04/mingw-w64-openssl/PKGBUILD",
+    "sha256": "2e5b22f13f6a89d0455e4574a0533e4eb8bc05eff8ec955a150f817aae7af836"
+  },
+  {
+    "file": "mingw-w64-pcre2-10.50-2.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-pcre2": "10.50-2",
+      "mingw-w64-clang-x86_64-pcre2": "10.50-2"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/8a3587c31a467f4d7e7461d864bd29ca9a97b454/mingw-w64-pcre2/PKGBUILD",
+    "sha256": "9bcd56378875b2535e534f0d3a201c02ed6886f850c7e91e938c719227b551f5"
+  },
+  {
+    "file": "mingw-w64-pixman-0.46.4-3.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-pixman": "0.46.4-3",
+      "mingw-w64-clang-x86_64-pixman": "0.46.4-3"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/82bcf47d0ae2621e1cd00fb82c8ee5db02b91955/mingw-w64-pixman/PKGBUILD",
+    "sha256": "0eadc29330143a26e8cd4b9e6449fc21e29abffee8cd0239a45390137e976ffb"
+  },
+  {
+    "file": "mingw-w64-poppler-26.12.0-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-poppler": "26.12.0-1",
+      "mingw-w64-clang-x86_64-poppler": "26.12.0-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/9f41345d017e5cef3a15f660e2c1494c6b6be1d9/mingw-w64-poppler/PKGBUILD",
+    "sha256": "6dba64bbfd9512ac99b4bfa1c6394e985642d7bb6885e622c3a17ec58379139a"
+  },
+  {
+    "file": "mingw-w64-xz-5.8.5-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-xz": "5.8.5-1",
+      "mingw-w64-clang-x86_64-xz": "5.8.5-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/b50cc38618e4ecd7289e6b3324be6563abe8de4e/mingw-w64-xz/PKGBUILD",
+    "sha256": "4c0d54eb2ce7d8ef7c45f4b1df580240f429ae3b32d923231c56b54702bebc6e"
+  },
+  {
+    "file": "mingw-w64-zlib-1.4-3.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-zlib": "1.4-3",
+      "mingw-w64-clang-x86_64-zlib": "1.4-3"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/de1e63fecb795bcf3e83f617f23b063cd2a5a720/mingw-w64-zlib/PKGBUILD",
+    "sha256": "579c1ed024c6574bc90ec13a8c67fb2bbfae513a195431b0f443c55abc71c25d"
+  },
+  {
+    "file": "mingw-w64-zstd-1.6.0-1.src.tar.gz",
+    "packages": {
+      "mingw-w64-clang-aarch64-zstd": "1.6.0-1",
+      "mingw-w64-clang-x86_64-zstd": "1.6.0-1"
+    },
+    "recipe": "https://github.com/msys2/MINGW-packages/blob/5f8a6789fa61f2e431eebb671f55809b80d0a5ce/mingw-w64-zstd/PKGBUILD",
+    "sha256": "e717c221166688b9485ac31362285de081102a349b0be5aa88bed3a198af9b1b"
+  }
+]
