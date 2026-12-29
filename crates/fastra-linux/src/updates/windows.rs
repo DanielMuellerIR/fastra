@@ -982,28 +982,56 @@ pub(crate) fn repair_on_start() {
     if scripts_current(&installed.marker) {
         return;
     }
-    match InstallLock::wait(0) {
-        Ok(Some(lock)) => finish_startup_repair(Ok(lock)),
-        Ok(None) => {
-            std::thread::spawn(|| finish_startup_repair(InstallLock::acquire()));
-        }
-        Err(error) => finish_startup_repair(Err(error)),
+    // Eine weiterleitende Instanz beendet sich sofort. Ein eigener Prozess
+    // überlebt das Ende beider Editoren und wartet außerhalb des UI-Threads.
+    let started = std::env::current_exe().and_then(|path| {
+        std::process::Command::new(path)
+            .arg("--repair-install-scripts")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    });
+    if let Err(error) = started {
+        repair_failed(&error.to_string());
     }
 }
 
-fn finish_startup_repair(lock: Result<InstallLock, String>) {
+fn repair_failed(error: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK};
+    eprintln!("Fastra: could not refresh uninstall scripts: {error}");
+    let title = crate::windows_native::wide("Fastra");
+    let message = crate::windows_native::wide(concat!(
+        "Die Deinstallationsskripte konnten nicht erneuert werden. ",
+        "Bitte Fastra vor der Deinstallation erneut starten.\n\n",
+        "Could not refresh the uninstall scripts. Please restart Fastra before uninstalling."
+    ));
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), message.as_ptr(), title.as_ptr(), MB_OK | MB_ICONWARNING);
+    }
+}
+
+pub(crate) fn repair_worker() -> i32 {
     let repair = || -> Result<(), String> {
-        let _lock = lock?;
-        // Nach dem Warten den aktiven Pfad, Versionszeiger und Besitznachweis erneut prüfen.
-        let mut active = install_root()?;
-        if active.current == version(env!("FASTRA_PRODUCT_VERSION"))? {
-            repair_scripts(&active.root, &mut active.marker)?;
+        // Die aktive Installation kann sich während der Wartezeit ändern.
+        // Niemals Vorlagen einer inzwischen abgelösten Version schreiben.
+        for _ in 0..12 {
+            let Some(_lock) = InstallLock::wait(10_000)? else {
+                continue;
+            };
+            let mut active = install_root()?;
+            if active.current == version(env!("FASTRA_PRODUCT_VERSION"))? {
+                repair_scripts(&active.root, &mut active.marker)?;
+            }
+            return Ok(());
         }
-        Ok(())
+        Err("Another Fastra install or uninstall is running".into())
     };
     if let Err(error) = repair() {
-        eprintln!("Fastra: could not refresh uninstall scripts: {error}");
+        repair_failed(&error);
+        return 1;
     }
+    0
 }
 
 struct RegistryKey(HKEY);

@@ -1204,6 +1204,10 @@ impl Ui {
         let worker_cancel = cancellation.clone();
         std::thread::spawn(move || {
             let loaded = viewer::load(&path, encoding, &worker_cancel);
+            #[cfg(all(debug_assertions, unix))]
+            if path.file_name().is_some_and(|name| name == "a.txt") {
+                application_lifecycle::hold_worker("selection-open");
+            }
             let loaded = loaded.and_then(|loaded| {
                 if validate.is_some_and(|check| !check(&loaded)) {
                     Err(viewer::Error::Stale)
@@ -1222,6 +1226,11 @@ impl Ui {
             if !ui.window.is_visible() || !owner() {
                 cancellation.cancel();
                 return glib::ControlFlow::Break;
+            }
+            // Jeder Tab besitzt einen eigenen Kanal. Bis zur Entscheidung
+            // bleibt sein Ergebnis dort, ohne die geprüfte Tabmenge zu ändern.
+            if application_lifecycle::quit_in_progress() {
+                return glib::ControlFlow::Continue;
             }
             match rx.try_recv() {
                 Ok(Ok((path, loaded))) => {
@@ -3077,6 +3086,10 @@ fn main() {
         eprintln!("Fastra: {error}");
         std::process::exit(2);
     }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--repair-install-scripts") {
+        std::process::exit(updates::repair_worker());
+    }
     if std::env::var_os("FASTRA_NATIVE_RUNTIME").is_some()
         && !matches!(fastra_process::host::is_active(), Ok(true))
     {
@@ -3109,6 +3122,7 @@ fn main() {
     match application_lifecycle::windows_instance() {
         Ok(application_lifecycle::ForwardOutcome::Primary) => {}
         Ok(application_lifecycle::ForwardOutcome::Forwarded(code)) => {
+            updates::repair_on_start();
             std::process::exit(code.get().into());
         }
         Err(error) => {

@@ -93,6 +93,13 @@ ihn leer mit den üblichen Profilrechten an.
 Fastra erteilt dem Sprachserver dort keine zusätzlichen Schreibrechte.
 Die temporäre Projektkopie liegt in einem eigenen Arbeitsordner.
 
+Bei einem Startfehler die betroffene API mitprotokollieren. Fehler 5 allein
+unterscheidet eine fehlgeschlagene Pipe-Erzeugung nicht von einem gescheiterten
+Prozessstart. Die Rust-Fixture deckt auch die Initialisierung von `GUI.dll`
+und `user32.dll` nicht ab. Deshalb den isolierten Lauf mit einer echten Engine
+bis zu einer inhaltlichen LSP-Diagnose prüfen. Bei Exit 0 ohne Diagnose zuerst
+das tatsächliche Roaming-Profil und den oben genannten Ordner kontrollieren.
+
 ## Lizenz und Nutzungsbedingungen (Stand 2026-07-18)
 
 tool4d ist laut offiziellen 4D-Quellen frei und benötigt keine Lizenz:

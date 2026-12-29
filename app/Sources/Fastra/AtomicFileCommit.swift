@@ -213,30 +213,18 @@ enum AtomicFileCommit {
             // Diesen unveränderten Stand binden wir vor dem Test-Hook. Er ist die
             // einzige sichere Rücktauschbasis; eine spätere Momentaufnahme könnte
             // bereits die Version eines gleichzeitigen Fremd-Writes festhalten.
-            var validation: PostSwapValidation
-            do {
-                var preparedRollbackVersion = stat()
-                guard fstat(preparedFD, &preparedRollbackVersion) == 0 else {
-                    throw currentPOSIXError()
-                }
-                let preparedAtPath = try childStat(directoryFD, targetName)
-                // Den Inhalt prüft der Abschluss ohnehin nach der
-                // Metadatenübernahme. Hier wird nur die unveränderte Inode-Version
-                // als Rücktauschbasis gebunden; ein dritter Vollscan würde bei
-                // großen Ordner-Apply-Läufen jedes Ersatzbyte nochmals lesen.
-                guard sameIdentity(preparedAtPath, preparedRollbackVersion),
-                      sameVersion(preparedAtPath, preparedRollbackVersion),
-                      sameVersionAcrossRename(preparation.preparedVersion,
-                                              preparedRollbackVersion) else {
-                    throw recoveryRequired(target: targetURL,
-                                                   displaced: preparedURL)
-                }
-                validation = PostSwapValidation(rollbackVersion: preparedRollbackVersion)
-            } catch {
+            var preparedRollbackVersion = stat()
+            guard fstat(preparedFD, &preparedRollbackVersion) == 0,
+                  let preparedAtPath = try? childStat(directoryFD, targetName),
+                  sameVersion(preparedAtPath, preparedRollbackVersion),
+                  sameVersionAfterSwap(preparation.preparedVersion, preparedRollbackVersion,
+                                       replacing: preparation.targetVersion) else {
                 shouldFinishRecoveryJournal = false
-                throw recoveryRequired(target: targetURL,
-                                               displaced: preparedURL)
+                throw recoveryRequired(target: targetURL, displaced: preparedURL)
             }
+            // Die Inhaltsprüfung folgt nach der Metadatenübernahme. Ein
+            // weiterer Vollscan wäre gerade bei großen Ersetzungen teuer.
+            var validation = PostSwapValidation(rollbackVersion: preparedRollbackVersion)
             // Ab hier enthält der Temp-Name den tatsächlich verdrängten Zielstand.
             // Jede Validierungs- oder Metadatenpanne versucht zuerst den gebundenen
             // Rücktausch. Nur wenn dessen Vorbedingungen nicht mehr gelten, müssen
@@ -287,30 +275,11 @@ enum AtomicFileCommit {
                     sha256: replacementContent.sha256,
                     byteCount: replacementContent.byteCount,
                     identity: FileIdentity(stat: verifiedSwap.installedVersion))
-            } catch let failure as Failure {
-                if case .recoveryRequired = failure {
+            } catch {
+                if let failure = error as? Failure, failure.mustPreservePreparedPath {
                     shouldFinishRecoveryJournal = false
                     throw failure
                 }
-                do {
-                    try rollbackSwap(
-                        directoryFD: directoryFD,
-                        targetName: targetName,
-                        preparedName: preparedName,
-                        preparedFD: preparedFD,
-                        expectedPreparedVersion: validation.rollbackVersion,
-                        replacementContent: replacementContent,
-                        preparedSnapshotReader: readPreparedSnapshot,
-                        flags: flags,
-                        cleanupName: recoveryHandle.cleanupName,
-                        targetURL: targetURL,
-                        preparedURL: preparedURL)
-                } catch let recovery as Failure {
-                    shouldFinishRecoveryJournal = false
-                    throw recovery
-                }
-                throw failure
-            } catch {
                 do {
                     try rollbackSwap(
                         directoryFD: directoryFD,
@@ -389,8 +358,11 @@ enum AtomicFileCommit {
             var preparedAfterMetadata = stat()
             var displacedAfterMetadata = stat()
             for attempt in 0...1 {
+                // Die Dokument-ID gehört nach dem Tausch bereits zum Ziel.
+                // Eine normale Kopie vom Altstand würde UF_TRACKED löschen.
                 let metadataResult = copyDisplacedMetadata?(targetFD, preparedFD)
-                    ?? fcopyfile(targetFD, preparedFD, nil, UInt32(COPYFILE_METADATA))
+                    ?? fcopyfile(targetFD, preparedFD, nil,
+                                 UInt32(COPYFILE_METADATA | COPYFILE_PRESERVE_DST_TRACKED))
                 guard metadataResult == 0 else { throw currentPOSIXError() }
                 let refreshedTimes = [preparation.preparedAccessTime,
                                       preparation.preparedModificationTime]
@@ -663,15 +635,14 @@ enum AtomicFileCommit {
         }
         var preparedAfterRollback = stat()
         guard fstat(preparedFD, &preparedAfterRollback) == 0,
-              sameIdentity(restoredTarget, displacedVersion),
-              sameVersionAcrossRename(displacedVersion, restoredTarget),
-              sameIdentity(restoredPrepared, preparedAfterRollback),
-              sameVersionAcrossRename(expectedPreparedVersion,
-                                      preparedAfterRollback) else {
+              sameVersionAfterSwap(displacedVersion, restoredTarget, replacing: preparedVersion),
+              sameVersion(restoredPrepared, preparedAfterRollback),
+              sameVersionAfterSwap(preparedVersion, preparedAfterRollback,
+                                   replacing: displacedVersion) else {
             throw recoveryRequired(target: targetURL,
                                            displaced: preparedURL)
         }
-        // `sameVersionAcrossRename` blendet die vom Rücktausch selbst
+        // `sameVersionAfterSwap` blendet die vom Rücktausch selbst
         // geänderte ctime bewusst aus; ein Fremd-Write über einen offenen
         // Deskriptor mit zurückgesetzter mtime wäre daran nicht erkennbar.
         // Deshalb wird der Inhalt der eigenen Ersatz-Inode nach dem
@@ -805,6 +776,17 @@ enum AtomicFileCommit {
             recoveryLogger.error("Dateiversion abweichend: Identität \(sameIdentity(lhs, rhs), privacy: .public), Größe \(lhs.st_size == rhs.st_size, privacy: .public), mtime \(lhs.st_mtimespec.tv_sec == rhs.st_mtimespec.tv_sec && lhs.st_mtimespec.tv_nsec == rhs.st_mtimespec.tv_nsec, privacy: .public), ctime \(lhs.st_ctimespec.tv_sec == rhs.st_ctimespec.tv_sec && lhs.st_ctimespec.tv_nsec == rhs.st_ctimespec.tv_nsec, privacy: .public), Rechte \(lhs.st_mode == rhs.st_mode, privacy: .public), Flags \(lhs.st_flags == rhs.st_flags, privacy: .public)")
         }
         return matches
+    }
+
+    /// Auf APFS folgt die Dokument-ID beim Namenstausch dem bisherigen
+    /// Pfad. Nur ihr Kennzeichen UF_TRACKED kommt deshalb vom Vorgänger
+    /// an diesem Pfad. Alle anderen Flags bleiben an die Inode gebunden.
+    private static func sameVersionAfterSwap(_ before: stat, _ after: stat,
+                                             replacing previous: stat) -> Bool {
+        let tracked = UInt32(UF_TRACKED)
+        var expected = before
+        expected.st_flags = (before.st_flags & ~tracked) | (previous.st_flags & tracked)
+        return sameVersionAcrossRename(expected, after)
     }
 
     /// Rename ändert ctime selbst. Inhalt und alle übrigen für einen

@@ -272,8 +272,7 @@ impl Coordinator {
 }
 /// Verborgene Fenster bleiben bis zum tatsächlichen window-removed im Inventar.
 pub(crate) fn ordinary_windows()->Option<Vec<Rc<Ui>>> {COORDINATOR.with_borrow(|owner|owner.upgrade().and_then(|owner|owner.windows.try_borrow().ok().map(|windows|windows.clone())))}
-#[cfg(all(debug_assertions, unix))]
-pub(super) fn in_progress() -> bool {
+pub(crate) fn in_progress() -> bool {
     COORDINATOR.with_borrow(|owner| owner.upgrade().is_some_and(|owner| owner.attempt.borrow().is_some()))
 }
 fn live_attempt() -> Option<Rc<Attempt>> {

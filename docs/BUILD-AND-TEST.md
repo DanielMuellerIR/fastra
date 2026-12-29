@@ -2072,7 +2072,12 @@ sichtbaren Editor, speichert über ⌘S, schließt den Tab und öffnet ihn neu;
 anschließend wiederholt er den Ablauf. Die fünf Ordnerzustände sind: ohne
 Temp-Rest, unveränderte alte Temp-Datei, beschädigte Binärdaten, Ordner unter
 einem Temp-Namen und Symlink unter einem Temp-Namen. Diese Pfade müssen
-unverändert bleiben. Vor den Änderungen prüft der Test in allen drei Modi außerdem ⌘⇧←/→ bis zur sichtbaren Zeilengrenze und die unveränderte wortweise Auswahl mit ⌥⇧→. Die Auswahl darf das Dokument nicht verändern. Insgesamt entstehen 30 Speichervorgänge. Sichtbarer Inhalt und tatsächliche
+unverändert bleiben. Die drei Dateien ohne Temp-Rest tragen vor dem Öffnen
+das macOS-Kennzeichen `UF_TRACKED`. Der Runner prüft es nach dem zweiten
+Speichern erneut. Die Swift-Tests vergleichen zusätzlich die Dokument-ID
+vor und nach Speichern und Rücktausch, prüfen konkurrierende Schreibvorgänge
+und die Fremdänderungserkennung beim Zurückwechseln.
+Vor den Änderungen prüft der Test in allen drei Modi außerdem ⌘⇧←/→ bis zur sichtbaren Zeilengrenze und die unveränderte wortweise Auswahl mit ⌥⇧→. Die Auswahl darf das Dokument nicht verändern. Insgesamt entstehen 30 Speichervorgänge. Sichtbarer Inhalt und tatsächliche
 Plattenbytes müssen nach jedem Speichern und Wiederöffnen übereinstimmen. Der vollständige sichtbare
 WYSIWYG-Text wird zusätzlich vor und nach dem Öffnen exakt verglichen.
 Nach dem App-Prozess vergleicht zusätzlich der Runner alle drei Dateien mit
@@ -3129,6 +3134,13 @@ Auf GitHub-Runnern liefen Schließtests mit verdeckter WebView bei einer
 Fünf-Sekunden-Frist ab, obwohl sie lokal bestanden. Betroffene Schließtests
 nutzen die Zwölf-Sekunden-Frist und warten im Fall „Trotzdem sichern“ den
 abgeschlossenen Schreibvorgang ab, bevor der Tab geschlossen wird.
+
+Bei verdeckten Testfenstern kann ein Reload trotz `loading == false` und
+`estimatedProgress == 1` ohne JavaScript-Antwort bleiben. Die
+`MarkdownVisualTests` setzen beim Erzeugen ihrer Test-WebView
+`inactiveSchedulingPolicy = .none`. Die Bereitschaft durch eine Antwort
+aus dem Editor prüfen, nach dem Ausschneiden auch die nächste Eingabe.
+Die Einstellung auf die Testfenster beschränken.
 
 ## Windows 11 (x64 und ARM64): Build, Pakete und Tests
 

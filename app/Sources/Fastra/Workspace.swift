@@ -4109,7 +4109,7 @@ final class Workspace: ObservableObject {
             let targetExists = fm.fileExists(atPath: url.path)
             let observedState: ExpectedFileState
             if targetExists {
-                observedState = .present(try FileSnapshot.read(from: url).snapshot)
+                observedState = .present(try FileSnapshot.readSnapshotOnly(from: url))
             } else {
                 observedState = .absent
             }

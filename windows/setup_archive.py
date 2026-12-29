@@ -8,13 +8,13 @@ import tempfile
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/windows-native"))
-from package_json import read_json
+from package_json import SETUP_SCRIPTS, read_json
+from runtime_provenance import ACCESSKIT, WEBVIEW, runtime_dlls
 
 MAX_ARCHIVE = 512 * 1024 * 1024
 MAX_UNPACKED = 2 * 1024 * 1024 * 1024
 MAX_ENTRIES = 8192
 MAX_SCRIPT = 1024 * 1024
-SETUP_SCRIPTS = ("install.cmd", "install.ps1", "install-common.ps1", "uninstall.cmd", "uninstall.ps1")
 DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³])", re.ASCII)
 
 
@@ -54,6 +54,8 @@ def check_setup_entries(archive, size_limit):
     if not 0 < len(entries) <= MAX_ENTRIES:
         raise ValueError("Ungültige Anzahl Einträge im Windows-Archiv.")
     if any(not safe_name(entry.orig_filename)
+           or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+           or entry.flag_bits & 1
            or entry.external_attr >> 28 not in (0, 4, 8)
            or entry.file_size > size_limit
            or (entry.is_dir() and entry.file_size)
@@ -76,6 +78,33 @@ def check_payload(inner):
         parts = name.removesuffix("/").lower().split("/")
         if any("/".join(parts[:index]) in files for index in range(1, len(parts))):
             raise ValueError(f"Datei als Verzeichnis im Windows-Bundle: {name}")
+
+
+def check_program(inner, name, arch):
+    # Dieselben PE-Felder wie validate_binary im Windows-Updater.
+    with inner.open(name) as stream:
+        header = stream.read(64)
+        offset = int.from_bytes(header[60:64], "little")
+        if (len(header) != 64 or not header.startswith(b"MZ")
+                or offset + 6 > inner.getinfo(name).file_size):
+            raise ValueError(f"Ungültige Programmdatei: {name}")
+        stream.seek(offset)
+        machine = {"arm64": b"\x64\xaa", "x64": b"\x64\x86"}[arch]
+        if stream.read(6) != b"PE\0\0" + machine:
+            raise ValueError(f"Programmarchitektur passt nicht zum Release: {name}")
+
+
+def check_runtime(inner):
+    name = "version/runtime-manifest.json"
+    raw = read_member(inner, name, 1024 * 1024)
+    dlls = runtime_dlls(read_json(raw, name))
+    if not {ACCESSKIT, WEBVIEW}.issubset(dlls):
+        raise ValueError("Unvollständige Windows-Laufzeit.")
+    for dll, expected in dlls.items():
+        with inner.open(f"version/{dll}") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                raise ValueError(f"Falsche Prüfsumme der Runtime-DLL: {dll}")
+    return raw
 
 
 def verify_setup(path, version, date, arch, require_runtime=False):
@@ -102,7 +131,6 @@ def verify_setup(path, version, date, arch, require_runtime=False):
             if metadata(inner, "version/bundle.json") != release:
                 raise ValueError(f"Bundle-Daten passen nicht zum Release: {path.name}")
             for name in ("Fastra.exe", "version/fastra-app.exe"):
-                if not inner.getinfo(name).file_size:
-                    raise ValueError(f"Leere Programmdatei: {name}")
+                check_program(inner, name, arch)
             if require_runtime:
-                return read_member(inner, "version/runtime-manifest.json", 1024 * 1024)
+                return check_runtime(inner)

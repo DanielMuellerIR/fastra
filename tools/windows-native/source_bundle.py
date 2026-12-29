@@ -42,7 +42,7 @@ def verify_msys_archive(stream, name):
         raise ValueError(f"MSYS2-Archiv ohne Buildrezept oder Quellen: {name}")
 
 
-def msys_sources(lock, cache, packages):
+def msys_plan(lock, packages):
     if not isinstance(lock, list):
         raise ValueError("Die MSYS2-Quellliste muss ein JSON-Array sein.")
     used = {}
@@ -61,10 +61,9 @@ def msys_sources(lock, cache, packages):
         name = f"upstream/msys2/{row['file']}"
         if name in entries or matches.intersection(used):
             raise ValueError(f"Doppelte MSYS2-Quellzuordnung: {row['file']}")
-        source = checked_archive(cache, row["file"], row["sha256"])
-        with source.open("rb") as stream:
-            verify_msys_archive(stream, name)
-        entries[name] = source
+        if not valid_digest(row["sha256"]):
+            raise ValueError(f"Ungültige SHA-256 für {name}")
+        entries[name] = row["sha256"]
         used.update({match: (name, row["recipe"]) for match in matches})
     missing = expected.difference(used)
     if missing:
@@ -75,6 +74,17 @@ def msys_sources(lock, cache, packages):
         name: {"version": version, "archive": record[0], "recipe": record[1]}
         for (name, version), record in used.items()
     }
+
+
+def msys_sources(lock, cache, packages):
+    planned, assignments = msys_plan(lock, packages)
+    entries = {}
+    for name, digest in planned.items():
+        source = checked_archive(cache, Path(name).name, digest)
+        with source.open("rb") as stream:
+            verify_msys_archive(stream, name)
+        entries[name] = source
+    return entries, assignments
 
 
 def webview_source(package, arch, bundle):

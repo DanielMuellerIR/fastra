@@ -291,4 +291,4 @@ pub(super) use linux::button;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(super) use windows::{button, installation_pending, repair_on_start};
+pub(super) use windows::{button, installation_pending, repair_on_start, repair_worker};

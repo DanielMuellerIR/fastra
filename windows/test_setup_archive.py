@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile, ZipFile, ZIP_BZIP2, ZIP_DEFLATED
 
 from setup_archive import MAX_ARCHIVE, SETUP_SCRIPTS, verify_setup
 
@@ -19,27 +19,40 @@ spec.loader.exec_module(sign_feed)
 RELEASE = {"version": "1.244.8", "date": "2026-12-27", "arch": "x64"}
 
 
+def program(machine=0x8664):
+    return b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0" + machine.to_bytes(2, "little")
+
+
 class SetupArchiveTests(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.setup = Path(work.name) / "setup.zip"
 
-    def write_setup(self, bundle=None, extra=(), scripts=SETUP_SCRIPTS):
+    def write_setup(self, bundle=None, extra=(), scripts=SETUP_SCRIPTS, inner_method=0, outer_method=0, app=program()):
         payload = io.BytesIO()
-        with ZipFile(payload, "w") as inner:
-            inner.writestr("Fastra.exe", b"launcher")
-            inner.writestr("version/fastra-app.exe", b"editor")
+        with ZipFile(payload, "w", compression=inner_method) as inner:
+            inner.writestr("Fastra.exe", program())
+            inner.writestr("version/fastra-app.exe", app)
             inner.writestr("version/bundle.json", json.dumps(bundle or RELEASE))
             for name in extra:
                 inner.writestr(name, b"unexpected")
         data = payload.getvalue()
         manifest = {**RELEASE, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
-        with ZipFile(self.setup, "w") as outer:
+        with ZipFile(self.setup, "w", compression=outer_method) as outer:
             outer.writestr("payload.zip", data)
             outer.writestr("setup.json", json.dumps(manifest))
             for script in scripts:
                 outer.writestr(script, f"script for {script}".encode())
+
+    def test_client_formats_and_machine(self):
+        self.write_setup(inner_method=ZIP_DEFLATED, outer_method=ZIP_DEFLATED)
+        verify_setup(self.setup, **RELEASE)
+        for args in ({"inner_method": ZIP_BZIP2}, {"outer_method": ZIP_BZIP2},
+                     {"app": program(0xaa64)}, {"app": b"text"}):
+            self.write_setup(**args)
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                verify_setup(self.setup, **RELEASE)
 
     def test_inner_release_must_match_even_with_valid_outer_hashes(self):
         self.write_setup()
@@ -70,7 +83,7 @@ class SetupArchiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Eintrag"):
                     verify_setup(self.setup, **RELEASE)
         self.write_setup(extra=[f"version/{index}.txt" for index in range(10)])
-        limit = len(json.dumps(RELEASE)) + 1
+        limit = max(len(program()), len(json.dumps(RELEASE))) + 1
         with patch("setup_archive.MAX_UNPACKED", limit):
             with self.assertRaisesRegex(ValueError, "Größengrenze"):
                 verify_setup(self.setup, **RELEASE)

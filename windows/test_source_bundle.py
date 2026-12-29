@@ -99,6 +99,7 @@ class SourceBundleTests(unittest.TestCase):
             archive.write(self.licenses / "WebView2-SDK.txt", "LICENSE.txt")
         self.lock_file = self.work / "msys2.json"
         write_json(self.lock_file, [self.lock])
+        self.enterContext(patch.object(release_feed, "MSYS_LOCK", self.lock_file))
         self.args = SimpleNamespace(runtime=self.runtime, source_cache=self.cache,
                                     msys_source_lock=self.lock_file, webview2_package=self.sdk)
 
@@ -148,6 +149,15 @@ class SourceBundleTests(unittest.TestCase):
             release_feed.verify_sources(self.work, stem, {**release, "arch": "arm64"}, sums, runtime)
         with self.assertRaisesRegex(ValueError, "anderes Runtime-Manifest"):
             release_feed.verify_sources(self.work, stem, release, sums, b"{}")
+        for change in ({"recipe": self.lock["recipe"].replace("1" * 40, "2" * 40)},
+                       {"sha256": "0" * 64}):
+            write_json(self.lock_file, [{**self.lock, **change}])
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "MSYS2"):
+                release_feed.verify_sources(self.work, stem, release, sums, runtime)
+        write_json(self.lock_file, [self.lock])
+        with patch.object(release_feed, "recipe_hashes", return_value={}):
+            with self.assertRaisesRegex(ValueError, "Runtime-Manifest"):
+                release_feed.verify_sources(self.work, stem, release, sums, runtime)
         portable, setup = files
         original = portable.read_bytes()
         portable.unlink()
@@ -185,8 +195,9 @@ class SourceBundleTests(unittest.TestCase):
     def test_package_builder_adds_manifest_to_both_binary_packages(self):
         release = {"arch": self.arch, "version": self.version, "date": self.date}
         write_json(self.bundle / "bundle.json", release)
-        (self.bundle / "Fastra.exe").write_bytes(b"fixture launcher")
-        (self.bundle / "fastra-app.exe").write_bytes(b"fixture editor")
+        program = b"MZ" + bytes(58) + (64).to_bytes(4, "little") + b"PE\0\0\x64\x86"
+        for name in ("Fastra.exe", "fastra-app.exe"):
+            (self.bundle / name).write_bytes(program)
         self.args.binaries = self.work / "binaries"
         (self.args.binaries / self.arch).mkdir(parents=True)
         write_json(self.args.binaries / self.arch / "build.json", release)
@@ -212,6 +223,23 @@ class SourceBundleTests(unittest.TestCase):
         runtime = release_feed.verify_setup(setup, **release, require_runtime=True)
         sums = {path.name: sha256(path) for path in (portable, setup, sources)}
         release_feed.verify_sources(temp, f"Fastra-{self.version}-windows-{self.arch}", release, sums, runtime)
+
+        for replacement in (None, b"wrong bytes"):
+            with ZipFile(setup) as outer:
+                stream = io.BytesIO(outer.read("payload.zip"))
+            with ZipFile(stream) as before:
+                entries = {name: before.read(name) for name in before.namelist()}
+            dll = "version/" + GTK
+            if replacement is None:
+                del entries[dll]
+            else:
+                entries[dll] = replacement
+            with ZipFile(stream := io.BytesIO(), "w") as archive:
+                for name, value in entries.items():
+                    archive.writestr(name, value)
+            with ZipFile(stream) as inner, self.assertRaises((KeyError, ValueError)):
+                import setup_archive
+                setup_archive.check_runtime(inner)
 
     def test_bundle_verification_requires_runtime_manifest(self):
         (self.bundle / "runtime-manifest.json").unlink()

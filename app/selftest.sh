@@ -1564,6 +1564,11 @@ for t in "${TESTS[@]}"; do
                 chmod 640 "$existing_dir/$existing_name" || exit 2
                 touch -t 202001020304 "$existing_dir/$existing_name" || exit 2
                 xattr -w com.fastra.tests.existing preserved "$existing_dir/$existing_name" || exit 2
+                # Die drei Dateien ohne Temp-Rest stehen für vorhandene
+                # Dokumente mit macOS-Dokument-ID (UF_TRACKED, oktal 0100).
+                if [[ "$existing_variant" == clean ]]; then
+                    chflags 0100 "$existing_dir/$existing_name" || exit 2
+                fi
             done
             case "$existing_variant" in
                 stale) cp "$existing_dir/normal.txt" "$existing_dir/$existing_temp" || exit 2 ;;
@@ -1837,6 +1842,13 @@ for t in "${TESTS[@]}"; do
             existing_dir="$FASTRA_SAVEEXISTING_DIR/$existing_variant"
             for existing_name in normal.txt preview.md visual.md; do
                 existing_path="$existing_dir/$existing_name"
+                if [[ "$existing_variant" == clean ]]; then
+                    existing_flags="$(stat -f '%f' "$existing_path")" || exit 2
+                    if (( (existing_flags & 0100) == 0 )); then
+                        SELFTEST_RESULT_STATUS="FAIL"
+                        line="SELFTEST saveexisting: FAIL — Dokumentkennzeichen fehlt bei $existing_name"
+                    fi
+                fi
                 if ! cmp -s "$existing_expected" "$existing_path" \
                     || [ "$(stat -f '%Lp' "$existing_path")" != 640 ] \
                     || [ "$(xattr -p com.fastra.tests.existing "$existing_path" 2>/dev/null)" != preserved ]; then

@@ -338,6 +338,17 @@ def scenario():
             single.unlink()
             wait(lambda: state()["openDeferred"], "open result held during quit")
             assert len(state()["windows"]) == 4
+            selection = ROOT / "hold-selection-open"
+            selection.touch()
+            click(label=L("Abbrechen", "Cancel"))
+            wait(lambda: (ROOT / "ready-selection-open").exists(), "first selected tab held")
+            wait(lambda: ready(6), "window for selection created")
+            assert not paths(state()["windows"][-1]), "second tab overtook the first"
+            key(xid, "ctrl+shift+q")
+            reveal(label=L("Abbrechen", "Cancel"))
+            selection.unlink()
+            time.sleep(0.3)
+            assert not paths(state()["windows"][-1]), "late tab invalidated the quit dialog"
             click(label=L("Abbrechen", "Cancel"))
             wait(lambda: ready(6) and any(paths(w) == [list(os.fsencode(a)), list(os.fsencode(extra_two))]
                                          for w in state()["windows"]), "cancel resumes complete selection")
@@ -436,6 +447,25 @@ def scenario():
                 if MODE == "interrupt-project": assert first_after["project"] == list(os.fsencode(user_project))
             assert paths(current["windows"][1]) == [list(os.fsencode(c))]
         quit_all(state()["windows"][0]["xid"])
+        if MODE == "open":
+            # Während des letzten Restore-Workers wartet noch ein Aufruf ohne
+            # Dateinamen. Eine positive Beenden-Entscheidung verwirft auch ihn.
+            record = saved["windows"][0]
+            record["documents"] = [list(os.fsencode(a))]
+            record["active"] = record["documents"][0]
+            STATE.write_text(json.dumps({**saved, "windows": [record]}))
+            (ROOT / "startup-worker-ready").unlink(missing_ok=True)
+            hold.touch()
+            start()
+            remote()
+            wait(lambda: (ROOT / "startup-worker-ready").exists() and len(state()["windows"]) == 1,
+                 "last restore worker pending")
+            remote()
+            wait(lambda: state()["startup"]["queued"] == 1, "Activate waiting during restore")
+            current_xid = wait(lambda: state()["windows"][0]["xid"], "single restored window mapped")
+            key(current_xid, "ctrl+shift+q")
+            assert process.wait(15) == 0, "queued Activate interrupted quit"
+            hold.unlink()
         print("FASTRA_STARTUP_OK native", MODE, "held worker, exact once Open delivery or user-owned state retained, no late source insertion")
         return
     if MODE == "offscreen":

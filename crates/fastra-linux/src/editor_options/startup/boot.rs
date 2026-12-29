@@ -100,6 +100,14 @@ fn begin(state: &Rc<State>, app: &gtk::Application) {
     {
         return;
     }
+    // Auch ein wartendes Activate aus einer abgebrochenen Wiederherstellung
+    // darf während der Schließentscheidung kein Fenster erzeugen.
+    let state = state.clone();
+    let app = app.clone();
+    crate::application_lifecycle::finish_open(move || begin_ready(&state, &app));
+}
+
+fn begin_ready(state: &Rc<State>, app: &gtk::Application) {
     if !state.boot.started.replace(true) && !state.boot.windows.borrow().is_empty() {
         state.boot.restoring.set(true);
         *state.boot.hold.borrow_mut() = Some(app.hold());

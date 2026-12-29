@@ -14,8 +14,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from common import ENVIRONMENTS, LAUNCHER, ROOT, WEBVIEW, metadata, run_cli, sha256, write_json
 from source_bundle import source_entries
+from package_json import SETUP_SCRIPTS
 
-SCRIPTS = ("install.ps1", "install.cmd", "uninstall.ps1", "uninstall.cmd", "install-common.ps1")
 
 
 def write_zip(path, date, entries):
@@ -72,7 +72,7 @@ def create_packages(args, arch, version, date, temp):
     setup = temp / f"{name}-setup.zip"
     write_zip(setup, date, {
         "payload.zip": payload, "setup.json": manifest,
-        **{script: ROOT / "windows" / script for script in SCRIPTS},
+        **{script: ROOT / "windows" / script for script in SETUP_SCRIPTS},
     })
     result = [portable, setup]
     if args.msys_source_lock:

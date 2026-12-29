@@ -7,6 +7,19 @@ Versionsschema: `v0.x` bis zum produktiven Funktionsumfang, `v1.0` beim Release.
 
 ---
 
+## [v1.244.11] — 2026-12-29
+
+### Behoben
+
+- **Speichern unter macOS.** Fastra erhält die Dokument-ID beim Speichern bestehender Dateien. Der Tab zeigt den gesicherten Stand korrekt an. Beim Zurückwechseln entfällt die falsche Warnung vor einer externen Änderung.
+
+## [v1.244.10] — 2026-12-29
+
+### Behoben
+
+- **Linux und Windows.** Dateien einer Auswahl öffnen sich in der gewählten Reihenfolge. Während der Entscheidung über das Beenden warten auch ausstehende Tabs und Fenster.
+- **Windows.** Die Prüfung vor der Veröffentlichung gleicht Programme, Laufzeitbibliotheken und Quellen mit dem Release ab. Die Erneuerung der Deinstallationsskripte bleibt bei einer Übergabe an eine ältere Instanz aktiv.
+
 ## [v1.244.9] — 2026-12-28
 
 ### Behoben

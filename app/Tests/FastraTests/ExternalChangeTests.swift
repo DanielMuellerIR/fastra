@@ -6,6 +6,7 @@
 // (Fingerabdruck beim Laden/Speichern, stiller Reload sauberer Tabs,
 // Rückfrage bei dirty Tabs, „Behalten" fragt nicht erneut).
 
+import Darwin
 import Foundation
 import Testing
 @testable import Fastra
@@ -716,27 +717,40 @@ func workspace_autoReloadRejectsReboundTabAnswer(reload: Bool) async throws {
     #expect(try Data(contentsOf: second) == Data("Platte B\n".utf8))
 }
 
-@Test("Eigenes Speichern zieht das Basis-Datum nach → kein Fehlalarm")
+@Test("Eigenes Speichern aktualisiert den Plattenstand ohne Fremdänderungswarnung", arguments: [false, true])
 @MainActor
-func workspace_ownSaveIsNoExternalChange() async throws {
+func workspace_ownSaveIsNoExternalChange(tracked: Bool) async throws {
     let url = try writeTmpUTF8("alt\n")
     defer { try? FileManager.default.removeItem(at: url) }
-    let ws = await loadedWorkspace(url)
-    let idx = ws.tabs.firstIndex { $0.url == url }!
-    ws.activeTabID = ws.tabs[idx].id
+    if tracked { try #require(chflags(url.path, UInt32(UF_TRACKED)) == 0) }
+    let inspector = ExternalChangeInspector()
+    let ws = Workspace(defaults: makeFreshDefaults().0, externalChangeInspector: inspector)
+    var loaded = false
+    ws.loadFile(at: url) { loaded = $0 }
+    try #require(await waitUntil { loaded })
+    let idx = try #require(ws.tabs.firstIndex { $0.url == url })
+    let id = ws.tabs[idx].id
+    ws.activeTabID = id
     ws.tabs[idx].content = "gespeichert\n"
     ws.tabs[idx].isDirty = true
 
     var asked = false
-    ws.externalReloadConfirmHandler = { _ in asked = true; return true }
+    ws.externalReloadConfirmHandler = { _ in asked = true; return false }
+    ws.saveActiveTab()
+    try #require(!ws.tabs[idx].hasUnsavedChanges)
+    #expect(try Data(contentsOf: url) == Data("gespeichert\n".utf8))
+    let onDisk = try FileSnapshot.readSnapshotOnly(from: url)
+    #expect(ws.tabs[idx].diskSnapshot == onDisk)
 
-    ws.saveActiveTab()   // schreibt direkt (Tab hat URL) und zieht das Datum nach
-    ws.checkExternalChanges()
-    // Kurz warten: ein fälschlicher Reload wäre asynchron. Feste Pause mit
-    // echtem Schlafen — eine Yield-Schleife würde den Main-Actor belegen.
-    try? await Task.sleep(nanoseconds: 300_000_000)
-    #expect(asked == false)
-    #expect(ws.tabs[idx].content == "gespeichert\n")
+    // Beim Zurückwechseln darf auch ein inzwischen weiterbearbeiteter Tab
+    // den eigenen Schreibvorgang nicht für eine Fremdänderung halten.
+    ws.tabs[idx].content = "weitergeschrieben\n"
+    ws.tabs[idx].isDirty = true
+    ws.checkExternalChanges(only: id)
+    try #require(await waitUntil { !inspector.isInspecting(tabID: id) })
+    #expect(!asked)
+    #expect(ws.tabs[idx].content == "weitergeschrieben\n")
+    #expect(ws.tabs[idx].hasUnsavedChanges)
 }
 
 @Test("Manuelles Neuladen bleibt nach verschobener Tabliste am bestätigten Dokument")

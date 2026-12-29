@@ -105,13 +105,54 @@ fn open_items(
     if let Some(path) = items.project {
         super::import_view::route_open(ui, path, None, Rc::new(current.clone()), None);
     }
-    for path in items.files {
-        let ticket = startup.map(|startup| startup.track(&path, ui));
-        let current = current.clone();
+    // Alle Pfade sofort reservieren. Nur der jeweils erste Auftrag liest,
+    // damit weder das Importformat noch die Dateigröße die Tabfolge bestimmt.
+    let files = items
+        .files
+        .into_iter()
+        .map(|path| {
+            let ticket = startup.map(|startup| startup.track(&path, ui));
+            (path, ticket)
+        })
+        .collect();
+    Selection {
+        ui: Rc::downgrade(ui),
+        current: Rc::new(current),
+        files,
+    }
+    .next_file();
+}
+
+struct Selection {
+    ui: Weak<Ui>,
+    current: Rc<dyn Fn() -> bool>,
+    files: std::collections::VecDeque<(PathBuf, Option<Rc<()>>)>,
+}
+
+// Auch bei Lesefehlern und abgebrochenen Importdialogen gibt der letzte
+// Besitzer den nächsten Auftrag frei. Nicht in einem GTK-Abbau rückrufen.
+struct ContinueSelection(Option<Selection>);
+impl Drop for ContinueSelection {
+    fn drop(&mut self) {
+        if let Some(selection) = self.0.take() {
+            gtk::glib::idle_add_local_once(move || selection.next_file());
+        }
+    }
+}
+
+impl Selection {
+    fn next_file(mut self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !ui.window.is_visible() || !(self.current)() {
+            return;
+        }
+        let Some((path, ticket)) = self.files.pop_front() else { return };
+        let current = self.current.clone();
+        let pending = ContinueSelection((!self.files.is_empty()).then_some(self));
         ui.load_path_owned(
             path,
             Rc::new(move || {
-                let _ticket = &ticket;
+                let _keep = (&ticket, &pending);
                 current()
             }),
         );

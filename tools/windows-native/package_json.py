@@ -2,6 +2,8 @@
 
 import json
 
+SETUP_SCRIPTS = ("install.ps1", "install.cmd", "uninstall.ps1", "uninstall.cmd", "install-common.ps1")
+
 
 def read_json(raw, context):
     def unique_keys(pairs):

@@ -12,12 +12,14 @@ import sys
 from zipfile import ZipFile
 from setup_archive import MAX_ARCHIVE, check_names, read_json, read_member, verify_setup
 from common import ROOT, RUNTIME_PATCHES, RUNTIME_RECIPE, RUNTIME_SOURCES, runtime_source
-from runtime_provenance import valid_digest, valid_packages
-from source_bundle import MSYS_RECIPE, SOURCE_FILENAME, verify_msys_archive
+from runtime_provenance import recipe_hashes, valid_packages
+from source_bundle import msys_plan, read_source_lock, verify_msys_archive
 
 sys.path.insert(0, str(ROOT / "tools/linux-package"))
 from feed import PUBLIC_KEY, REPOSITORY, verify_signature, version
 from verify import digest
+
+MSYS_LOCK = ROOT / "windows/msys2-sources.json"
 
 
 def verify_source_contents(archive, report, release, runtime_raw):
@@ -32,7 +34,7 @@ def verify_source_contents(archive, report, release, runtime_raw):
     if (runtime.get("schema") != 1
             or any(runtime.get(key) != value for key, value in release.items())
             or runtime.get("sources") != sources or runtime.get("patches") != patches
-            or set(recipe) != set(RUNTIME_RECIPE) or not all(map(valid_digest, recipe.values()))
+            or recipe != recipe_hashes()
             or runtime.get("gtk_reuse_sha256") is not None
             or not valid_packages(packages)):
         raise ValueError("Das Runtime-Manifest enthält keine vollständigen Angaben zum Quellstand.")
@@ -49,20 +51,14 @@ def verify_source_contents(archive, report, release, runtime_raw):
             or not supporting.issubset(files)
             or any(not archive.getinfo(name).file_size for name in supporting)):
         raise ValueError("GNOME-Quellen, Build-Skripte oder Patches fehlen oder passen nicht zum Release.")
-    msys = report.get("msys2")
-    if not isinstance(msys, dict) or msys.keys() != packages.keys():
-        raise ValueError("MSYS2-Quellzuordnung ist unvollständig.")
-    archives = set()
-    for package, version in packages.items():
-        row = msys[package]
-        name = row.get("archive", "")
-        if (row.get("version") != version or not MSYS_RECIPE.fullmatch(row.get("recipe", ""))
-                or not name.startswith("upstream/msys2/")
-                or not SOURCE_FILENAME.fullmatch(name.removeprefix("upstream/msys2/"))
-                or name not in files):
-            raise ValueError(f"MSYS2-Quellen fehlen für {package} {version}.")
-        archives.add(name)
-    for name in sorted(archives):
+    # Die Zuordnung stammt aus dem geprüften Release-Tag. Die gemeinsame
+    # Planung lässt Split-Pakete nur mit demselben Buildrezept zu.
+    archives, expected = msys_plan(read_source_lock(MSYS_LOCK), packages)
+    if report.get("msys2") != expected:
+        raise ValueError("MSYS2-Quellzuordnung passt nicht zur geprüften Quellliste.")
+    for name, sha256 in archives.items():
+        if files.get(name) != sha256:
+            raise ValueError(f"MSYS2-Quellarchiv stimmt nicht mit der Quellliste überein: {name}")
         with archive.open(name) as stream:
             verify_msys_archive(stream, name)
 

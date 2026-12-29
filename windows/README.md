@@ -109,7 +109,10 @@ Nach einem In-App-Update von 1.244.7 oder älter Fastra vor der
 Deinstallation einmal starten. Der alte Updater übernimmt nur die
 Programmdateien. Beim ersten Start prüft der neue Editor den aktiven
 Installationspfad und die bisherigen Prüfsummen und erneuert die Skripte
-aus den eingebetteten Vorlagen. Das funktioniert offline. Bis dahin kann
+aus den eingebetteten Vorlagen. Ein eigener Prozess wartet bei laufender Installation
+bis zu zwei Minuten auf die Freigabe, auch wenn eine ältere Instanz die
+Dateiübergabe übernimmt. Bei einer Warnung Fastra nach Abschluss der Installation
+erneut starten. Das funktioniert offline. Bis dahin kann
 der alte Deinstaller bei laufendem Sitzungsbus die Installation nur
 teilweise entfernen. Das vollständige Setup aktualisiert die unveränderten
 Skripte direkt. Lokal geänderte Skripte bleiben in beiden Fällen erhalten.
@@ -152,7 +155,9 @@ Deinstallation vor dem Entfernen des Editors abbrechen. Nach Ende des
 Monitors muss sich die isolierte Installation entfernen lassen.
 Mit `-LegacyUpdate` stellt der Test den Zustand nach einem alten In-App-Update
 mit den bisherigen Skripten her und startet in einer interaktiven Sitzung
-den neuen Editor, um die Reparatur beim ersten Start zu prüfen.
+beide Versionen mit derselben isolierten Instanzkennung. Der neue Editor
+muss den Auftrag sofort weiterreichen. Die Reparatur muss nach Freigabe
+der zwölf Sekunden belegten Installationssperre abschließen.
 
 ```powershell
 .\windows\test-setup-upgrade.ps1 -PreviousSetup .\old -NewSetup .\new
@@ -196,6 +201,20 @@ Fehlende oder lokal geänderte Skripte verhindern die Aktivierung.
 Nach expliziter Nutzerfreigabe installiert er das Update über dasselbe
 atomare `versions/<version>`- und `current-version.txt`-Verfahren. Im
 portablen Modus (`FASTRA_DISABLE_UPDATES=1`) bleiben Updates deaktiviert.
+
+### Gegenproben für Start, Update und Deinstallation
+
+- Pro Prozess den ersten sichtbaren Tab prüfen. Ein später korrekt geöffnetes
+  zweites Fenster kann einen leeren ersten Tab verdecken. Den Update-Status
+  nach dem Wechsel der Meldung auch über UI Automation lesen. GTK konnte
+  sichtbar den neuen Text zeigen, während der alte Knoten noch den vorherigen
+  Namen meldete. Deshalb wird das Textelement in der Statuszeile ersetzt.
+- Installation und Deinstallation auch aus PowerShell 7 aufrufen. Die beiden
+  CMD-Starter setzen für Windows PowerShell den Systemmodulpfad lokal, damit
+  `Get-FileHash` verfügbar bleibt. Danach die Registrierung kontrollieren.
+  Für den namenlosen Standardwert unter Windows PowerShell 5.1
+  `RegistryKey.DeleteValue` mit leerem Namen verwenden. Vor dem Löschen des
+  Schlüssels die verbleibenden Werte prüfen und das Handle freigeben.
 
 ## Stabile Updates veröffentlichen
 
@@ -247,6 +266,9 @@ gemeinsamen JSON-Array speichern.
 Ein MSYS2-Split-Paket kann mehrere Binärpakete im selben Eintrag abdecken.
 Das Paketieren prüft je Architektur die vollständige Zuordnung. Der
 Cache kann dieselbe Quellliste für beide Architekturen enthalten.
+Vor dem Release-Tag die geprüfte gemeinsame Liste als
+`windows/msys2-sources.json` einchecken. Der Appcast gleicht unabhängig vom
+Quellarchiv Paketversionen, Rezepte und Prüfsummen mit dieser Liste ab.
 Zusätzlich das originale `Microsoft.Web.WebView2`-NuGet-Paket angeben.
 Der Paketbau gleicht daraus Version, Loader je Architektur und Lizenz
 mit den verwendeten Dateien ab.
@@ -257,7 +279,7 @@ vorher ohne `--reuse-gtk-dll` und `--skip-if-valid` neu bauen.
 .\windows\package.ps1 -WebView2Root inputs/webview2/runtimes `
     -WebView2License inputs/webview2/LICENSE.txt `
     -WebView2Package inputs/webview2.nupkg `
-    -SourceCache windows/out/sources -MsysSourceLock inputs/msys2-sources.json `
+    -SourceCache windows/out/sources -MsysSourceLock windows/msys2-sources.json `
     -BaseUrl https://example.org/fastra/releases/1.244.8
 ```
 

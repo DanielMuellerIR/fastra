@@ -4,3 +4,10 @@ crates/fastra-core/native/folding/**/LICENSE whitespace=-blank-at-eof
 crates/fastra-linux/native/cmark/vendor/** -text
 
 tools/windows-native/*.patch -text -whitespace
+
+# Prüfsummen im Runtime-Manifest gelten auf Windows und macOS für dieselben Bytes.
+tools/linux-native/*.patch -text
+tools/windows-native/build-runtime.py text eol=lf
+tools/windows-native/common.py text eol=lf
+tools/windows-native/pe.py text eol=lf
+tools/windows-native/probe-runtime.c text eol=lf

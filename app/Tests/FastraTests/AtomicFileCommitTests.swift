@@ -785,15 +785,16 @@ struct AtomicFileCommitTests {
         #expect(try Data(contentsOf: prepared) == replacement)
     }
 
-    @Test("Fehlende erste Rücktauschbindung erhält beide Stände und das Journal")
-    func initialRollbackBindingFailurePreservesJournal() throws {
+    @Test("Geänderte Größe oder fremdes Dateikennzeichen erhält beide Stände und das Journal",
+          arguments: [false, true])
+    func initialRollbackBindingFailurePreservesJournal(changeFlag: Bool) throws {
         let directory = try makeDirectory("initial-rollback-binding")
         defer { try? FileManager.default.removeItem(at: directory) }
         let target = directory.appendingPathComponent("target.txt")
         let prepared = directory.appendingPathComponent(".prepared.tmp")
         let original = Data("original\n".utf8)
         let replacement = Data("replacement\n".utf8)
-        let tampered = Data("changed replacement with another size\n".utf8)
+        let tampered = changeFlag ? replacement : Data("changed replacement with another size\n".utf8)
         try original.write(to: target)
         try replacement.write(to: prepared)
         let expected = try FileSnapshot.readSnapshotOnly(from: target)
@@ -810,13 +811,19 @@ struct AtomicFileCommitTests {
                 replacementContent: FileSnapshot(data: replacement, identity: nil),
                 recoveryStore: store,
                 beforeSwap: { _ in
-                    // Ohne Retention und bekannte Ersatzidentität erreicht die
-                    // Größenänderung erst die erste Bindung nach dem Swap.
-                    try writeInPlace(tampered, to: prepared)
+                    // Ohne bekannte Ersatzidentität sieht erst die Prüfung
+                    // nach dem Tausch die Änderung. Auch bei gleichen Bytes
+                    // darf sie andere Flags als UF_TRACKED nicht übergehen.
+                    if changeFlag {
+                        let flags = try fileStat(prepared).st_flags ^ UInt32(UF_HIDDEN)
+                        try #require(chflags(prepared.path, flags) == 0)
+                    } else {
+                        try writeInPlace(tampered, to: prepared)
+                    }
                     #expect(FileIdentity(url: prepared) == preparedIdentity)
                 },
                 afterSwap: { _, _ in afterSwapCalls += 1 })
-            Issue.record("Die veränderte Ersatzgröße muss vor afterSwap Recovery verlangen")
+            Issue.record("Der veränderte Ersatz muss vor afterSwap Recovery verlangen")
         } catch let failure as AtomicFileCommit.Failure {
             guard case .recoveryRequired(let reportedTarget,
                                          let reportedDisplaced) = failure else {
@@ -893,8 +900,8 @@ struct AtomicFileCommitTests {
             atPath: movedJournalDirectory.path) == [name])
     }
 
-    @Test("Erfolgreicher Tausch erhält Metadaten und entfernt den Altstand")
-    func successfulSwapPreservesMetadataAndCleansUp() throws {
+    @Test("Erfolgreicher Tausch erhält Metadaten und entfernt den Altstand", arguments: [false, true])
+    func successfulSwapPreservesMetadataAndCleansUp(tracked: Bool) throws {
         let directory = try makeDirectory("success")
         defer { try? FileManager.default.removeItem(at: directory) }
         let target = directory.appendingPathComponent("target.txt")
@@ -910,6 +917,7 @@ struct AtomicFileCommitTests {
         let extendedAttributeValue = Data("metadaten".utf8)
         try setExtendedAttribute(extendedAttributeValue,
                                  named: extendedAttributeName, at: target)
+        let documentID = tracked ? try trackDocument(at: target) : nil
         try replacement.write(to: prepared)
         let replacementDate = try #require(
             FileManager.default.attributesOfItem(atPath: prepared.path)[.modificationDate]
@@ -917,12 +925,13 @@ struct AtomicFileCommitTests {
         let expected = try FileSnapshot.readSnapshotOnly(from: target)
         var permissionsImmediatelyAfterSwap: Int?
 
+        let store = testRecoveryStore(in: directory)
         let written = try AtomicFileCommit.replaceExisting(
             at: target,
             withPreparedFile: prepared,
             expecting: expected,
             replacementContent: FileSnapshot(data: replacement, identity: nil),
-            recoveryStore: testRecoveryStore(in: directory),
+            recoveryStore: store,
             afterSwap: { installed, _ in
                 let attributes = try FileManager.default.attributesOfItem(
                     atPath: installed.path)
@@ -933,6 +942,10 @@ struct AtomicFileCommitTests {
         #expect(try Data(contentsOf: target) == replacement)
         #expect(written == FileSnapshot(data: replacement, at: target))
         #expect(!FileManager.default.fileExists(atPath: prepared.path))
+        #expect(try store.inspectPending().isEmpty)
+        if let documentID {
+            #expect(try documentIdentifier(at: target) == documentID)
+        }
         let permissions = try FileManager.default.attributesOfItem(
             atPath: target.path)[.posixPermissions] as? NSNumber
         #expect(permissionsImmediatelyAfterSwap == 0o640,
@@ -1025,8 +1038,8 @@ struct AtomicFileCommitTests {
         if change == 1 { #expect(try extendedAttribute(named: attribute, at: target) == Data("Stand 2".utf8)) }
     }
 
-    @Test("Fehler vor der Nachprüfung tauscht mit der ersten gebundenen Version zurück")
-    func afterSwapFailureUsesInitialRollbackVersion() throws {
+    @Test("Fehler vor der Nachprüfung tauscht mit der ersten gebundenen Version zurück", arguments: [false, true])
+    func afterSwapFailureUsesInitialRollbackVersion(tracked: Bool) throws {
         let directory = try makeDirectory("after-swap-failure")
         defer { try? FileManager.default.removeItem(at: directory) }
         let target = directory.appendingPathComponent("target.txt")
@@ -1034,6 +1047,7 @@ struct AtomicFileCommitTests {
         let original = Data("original\n".utf8)
         let replacement = Data("replacement\n".utf8)
         try original.write(to: target)
+        let documentID = tracked ? try trackDocument(at: target) : nil
         try replacement.write(to: prepared)
         let expected = try FileSnapshot.readSnapshotOnly(from: target)
         let originalIdentity = try #require(FileIdentity(url: target))
@@ -1064,6 +1078,9 @@ struct AtomicFileCommitTests {
         #expect(metadataCopies == 0)
         #expect(try Data(contentsOf: target) == original)
         #expect(FileIdentity(url: target) == originalIdentity)
+        if let documentID {
+            #expect(try documentIdentifier(at: target) == documentID)
+        }
         #expect(!FileManager.default.fileExists(atPath: prepared.path))
         #expect(try store.inspectPending().isEmpty)
     }
@@ -1162,8 +1179,8 @@ struct AtomicFileCommitTests {
                 "Die eigene Ersatzdatei muss nach dem sicheren Rücktausch verschwinden")
     }
 
-    @Test("In-place-Fremdwrite im Commit-Fenster wird zurückgetauscht")
-    func inPlaceWriteAfterPreflightIsRolledBack() throws {
+    @Test("In-place-Fremdwrite im Commit-Fenster wird zurückgetauscht", arguments: [false, true])
+    func inPlaceWriteAfterPreflightIsRolledBack(tracked: Bool) throws {
         let directory = try makeDirectory("in-place")
         defer { try? FileManager.default.removeItem(at: directory) }
         let target = directory.appendingPathComponent("target.txt")
@@ -1173,6 +1190,7 @@ struct AtomicFileCommitTests {
         let external = Data("omega\n".utf8)
         try original.write(to: target)
         try replacement.write(to: prepared)
+        let documentID = tracked ? try trackDocument(at: target) : nil
         let expected = try FileSnapshot.readSnapshotOnly(from: target)
         let originalIdentity = FileIdentity(url: target)
         let originalDate = try #require(
@@ -1201,6 +1219,9 @@ struct AtomicFileCommitTests {
         #expect(hookIdentity == originalIdentity,
                 "Der Test muss dieselbe Inode verändern, nicht den Pfad ersetzen")
         #expect(FileIdentity(url: target) == originalIdentity)
+        if let documentID {
+            #expect(try documentIdentifier(at: target) == documentID)
+        }
         #expect(try Data(contentsOf: target) == external)
         #expect(!FileManager.default.fileExists(atPath: prepared.path))
     }
@@ -1481,6 +1502,23 @@ struct AtomicFileCommitTests {
         var info = stat()
         guard lstat(url.path, &info) == 0 else { throw currentPOSIXError() }
         return info
+    }
+
+    // Ein frisch angelegtes Testdokument hat meist noch keine Dokument-ID.
+    // Auf APFS muss diese auch nach einem Wechsel der Inode dieselbe bleiben.
+    private func trackDocument(at url: URL) throws -> Int {
+        let flags = try fileStat(url).st_flags | UInt32(UF_TRACKED)
+        try #require(chflags(url.path, flags) == 0)
+        return try documentIdentifier(at: url)
+    }
+
+    private func documentIdentifier(at url: URL) throws -> Int {
+        try #require(try fileStat(url).st_flags & UInt32(UF_TRACKED) != 0)
+        // Eine neue URL verhindert den Rückgriff auf gecachte Ressourcenwerte.
+        let values = try URL(fileURLWithPath: url.path).resourceValues(forKeys: [.documentIdentifierKey])
+        let identifier = try #require(values.documentIdentifier)
+        try #require(identifier != 0)
+        return identifier
     }
 
     private func testRecoveryStore(in directory: URL) -> AtomicCommitRecovery.Store {

@@ -16,6 +16,7 @@ $failure = $null
 $legacy = "$root-legacy"
 try {
     & (Join-Path $PreviousSetup 'install.ps1') -TestRoot $root
+    $oldVersion = [IO.File]::ReadAllText("$root/current-version.txt").Trim()
     $upgrade = $NewSetup
     $scripts = @('install-common.ps1', 'uninstall.ps1', 'uninstall.cmd')
     if ($LegacyUpdate) {
@@ -38,7 +39,9 @@ try {
         if ((Get-FileHash "$root/uninstall.ps1").Hash -ceq (Get-FileHash "$NewSetup/uninstall.ps1").Hash) {
             throw 'Test requires an older uninstaller.'
         }
-        $info = [Diagnostics.ProcessStartInfo]::new($editor)
+        # Dieselbe isolierte Pipe für beide Versionen. Die alte Instanz
+        # muss die Übergabe annehmen, ohne selbst die Reparatur zu kennen.
+        $info = [Diagnostics.ProcessStartInfo]::new("$root/versions/$oldVersion/fastra-app.exe")
         $info.UseShellExecute = $false
         $info.EnvironmentVariables['FASTRA_WINDOWS_UPDATE_ROOT'] = $root
         $info.EnvironmentVariables['FASTRA_WINDOWS_UPDATE_FEED'] = "$legacy/offline.json"
@@ -54,6 +57,36 @@ try {
             if ($app.HasExited) { throw "Editor exited: $($app.ExitCode)" }
             if ([DateTime]::UtcNow -gt $deadline) { throw 'Editor window missing.' }
         } until ($app.MainWindowHandle -ne [IntPtr]::Zero -and $app.MainWindowTitle -eq 'Fastra')
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $mutex = [Threading.Mutex]::new($false, "Global\Fastra.Install.$sid")
+        $locked = $false
+        try {
+            $locked = $mutex.WaitOne(0)
+            if (!$locked) { throw 'Another installation is running.' }
+            $info.FileName = $editor
+            $forward = [Diagnostics.Process]::Start($info)
+            try {
+                if (!$forward.WaitForExit(9000) -or $forward.ExitCode -ne 0) {
+                    throw 'The updated editor did not promptly forward the request.'
+                }
+            } finally {
+                if (!$forward.HasExited) { $forward.Kill(); $forward.WaitForExit() }
+                $forward.Dispose()
+            }
+            # Die frühere einmalige Wartefrist von zehn Sekunden überschreiten.
+            Start-Sleep -Seconds 12
+        } finally {
+            if ($locked) { $mutex.ReleaseMutex() }
+            $mutex.Dispose()
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        do {
+            Start-Sleep -Milliseconds 100
+            if ([DateTime]::UtcNow -gt $deadline) { throw 'Background repair did not finish.' }
+            $pending = @($scripts | Where-Object {
+                (Get-FileHash "$root/$_").Hash -cne (Get-FileHash "$NewSetup/$_").Hash
+            })
+        } until ($pending.Count -eq 0)
         if (!$app.CloseMainWindow() -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) {
             throw 'Editor did not close normally.'
         }
@@ -96,11 +129,14 @@ try {
             if (!$monitor.HasExited) { $monitor.Kill(); $monitor.WaitForExit() }
             $monitor.Dispose()
         }
-        if (Test-Path -LiteralPath "$root/uninstall.ps1") {
-            & "$root/uninstall.ps1" -TestRoot $root
-        }
-        if ($LegacyUpdate -and (Test-Path -LiteralPath $legacy)) {
-            Remove-Item -LiteralPath $legacy -Recurse -Force
+        try {
+            if (Test-Path -LiteralPath "$root/uninstall.ps1") {
+                & "$root/uninstall.ps1" -TestRoot $root
+            }
+        } finally {
+            if ($LegacyUpdate -and (Test-Path -LiteralPath $legacy)) {
+                Remove-Item -LiteralPath $legacy -Recurse -Force
+            }
         }
     } catch {
         if (!$failure) { throw }
